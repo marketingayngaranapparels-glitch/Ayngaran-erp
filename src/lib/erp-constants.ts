@@ -1,0 +1,342 @@
+export const ERP_ROLES = [
+  'Managing Director',
+  'General Manager',
+  'Merchandising Manager',
+  'Merchandiser',
+  'Purchase Manager',
+  'Purchase Executive',
+  'Fabric Manager',
+  'Stores In-charge',
+  'Sampling Manager',
+  'Production Manager',
+  'Cutting Supervisor',
+  'Sewing Supervisor',
+  'Quality Manager',
+  'Accounts Manager',
+  'HR Manager',
+  'Buyer',
+] as const;
+
+export type ErpRole = (typeof ERP_ROLES)[number];
+
+export const ERP_MODULES = [
+  { key: 'dashboard', label: 'Dashboard' },
+  { key: 'buyers', label: 'Buyers' },
+  { key: 'suppliers', label: 'Suppliers' },
+  { key: 'orders', label: 'Orders' },
+  { key: 'costing', label: 'Costing' },
+  { key: 'fabric', label: 'Fabric' },
+  { key: 'trims', label: 'Trims & Accessories' },
+  { key: 'sampling', label: 'Sampling' },
+  { key: 'purchasing', label: 'Purchasing' },
+  { key: 'production', label: 'Production' },
+  { key: 'quality', label: 'Quality & Finishing' },
+  { key: 'inventory', label: 'Inventory Ledger' },
+  { key: 'ocr', label: 'AI OCR Documents' },
+  { key: 'shipments', label: 'Packing & Shipment' },
+  { key: 'accounts', label: 'Accounts & Finance' },
+  { key: 'hr', label: 'HR & Payroll' },
+  { key: 'reports', label: 'Reports' },
+  { key: 'admin', label: 'Users & Permissions' },
+] as const;
+
+export type ModuleKey = (typeof ERP_MODULES)[number]['key'];
+
+export const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'AED'] as const;
+
+export const ORDER_STATUSES = [
+  'Enquiry',
+  'Confirmed',
+  'Sampling',
+  'Fabric & Trims',
+  'Cutting',
+  'Sewing',
+  'Finishing',
+  'Packed',
+  'Shipped',
+  'Cancelled',
+] as const;
+
+export const FABRIC_SUBCATEGORIES = [
+  'Single Jersey',
+  'Rib',
+  'Interlock',
+  'Pique',
+  'Fleece',
+  'French Terry',
+  'Lycra',
+  'Cotton',
+  'Polyester',
+  'Cotton Polyester',
+  'Other',
+] as const;
+
+export const TRIM_TYPES = [
+  'Main Label',
+  'Size Label',
+  'Care Label',
+  'Brand Label',
+  'Hangtag',
+  'Price Tag',
+  'Button',
+  'Zipper',
+  'Elastic',
+  'Sewing Thread',
+  'Drawcord',
+  'Polybag',
+  'Carton',
+  'Sticker',
+  'Other Accessory',
+] as const;
+
+export const SAMPLE_TYPES = [
+  'Development',
+  'Proto',
+  'Fit',
+  'Size Set',
+  'Photo',
+  'PP',
+  'Shipment',
+] as const;
+
+export const PRODUCTION_STAGES = [
+  'Cutting',
+  'Printing',
+  'Embroidery',
+  'Sewing',
+  'Finishing',
+  'Ironing',
+  'Quality',
+  'Folding',
+  'Packing',
+  'Final Inspection',
+  'Shipment',
+] as const;
+
+export const INVENTORY_CATEGORIES = [
+  'Raw Fabric',
+  'Trims',
+  'Accessories',
+  'Packing Materials',
+  'Work in Progress',
+  'Finished Garments',
+  'Rejected Materials',
+] as const;
+
+export const PURCHASE_STATUSES = [
+  'Requisition',
+  'Enquiry',
+  'Quotation',
+  'Approved',
+  'Issued',
+  'GRN Received',
+  'Invoiced',
+  'Paid',
+  'Cancelled',
+] as const;
+
+export const OCR_DOC_TYPES = [
+  'Supplier Invoice',
+  'Purchase Order',
+  'Delivery Challan',
+  'Fabric Bill',
+  'Trims Invoice',
+  'GRN',
+  'Stock Statement',
+  'Packing List',
+  'Other',
+] as const;
+
+export const FINANCE_ENTRY_TYPES = [
+  'Buyer Invoice',
+  'Supplier Bill',
+  'Buyer Receipt',
+  'Supplier Payment',
+  'Petty Cash',
+  'Factory Expense',
+  'Salary Expense',
+  'Job Work Expense',
+] as const;
+
+export interface PermissionSet {
+  canView: boolean;
+  canCreate: boolean;
+  canEdit: boolean;
+  canApprove: boolean;
+  canDelete: boolean;
+  canExport: boolean;
+}
+
+export function getDefaultPermissionForRole(role: string, moduleKey: string): PermissionSet {
+  if (role === 'Managing Director') {
+    return {
+      canView: true,
+      canCreate: true,
+      canEdit: true,
+      canApprove: true,
+      canDelete: true,
+      canExport: true,
+    };
+  }
+  if (role === 'General Manager') {
+    return {
+      canView: true,
+      canCreate: moduleKey !== 'admin',
+      canEdit: moduleKey !== 'admin',
+      canApprove: moduleKey !== 'admin',
+      canDelete: false,
+      canExport: true,
+    };
+  }
+  const base: PermissionSet = {
+    canView: moduleKey === 'dashboard',
+    canCreate: false,
+    canEdit: false,
+    canApprove: false,
+    canDelete: false,
+    canExport: false,
+  };
+
+  const allow = (mods: string[], p: Partial<PermissionSet>) => {
+    if (mods.includes(moduleKey)) {
+      Object.assign(base, { canView: true, ...p });
+    }
+  };
+
+  switch (role) {
+    case 'Merchandising Manager':
+      allow(['buyers', 'orders', 'costing', 'sampling', 'trims', 'shipments', 'reports'], {
+        canCreate: true,
+        canEdit: true,
+        canApprove: true,
+        canExport: true,
+      });
+      allow(['fabric', 'production', 'quality', 'inventory'], { canView: true });
+      break;
+    case 'Merchandiser':
+      allow(['buyers', 'orders', 'costing', 'sampling', 'trims'], {
+        canCreate: true,
+        canEdit: true,
+      });
+      allow(['shipments', 'fabric', 'production'], { canView: true });
+      break;
+    case 'Purchase Manager':
+      allow(['suppliers', 'purchasing', 'ocr', 'reports'], {
+        canCreate: true,
+        canEdit: true,
+        canApprove: true,
+        canExport: true,
+      });
+      allow(['fabric', 'trims', 'inventory', 'orders'], { canView: true });
+      break;
+    case 'Purchase Executive':
+      allow(['suppliers', 'purchasing', 'ocr'], { canCreate: true, canEdit: true });
+      allow(['fabric', 'trims', 'inventory'], { canView: true });
+      break;
+    case 'Fabric Manager':
+      allow(['fabric', 'inventory', 'reports'], {
+        canCreate: true,
+        canEdit: true,
+        canApprove: true,
+        canExport: true,
+      });
+      allow(['orders', 'suppliers', 'purchasing'], { canView: true });
+      break;
+    case 'Stores In-charge':
+      allow(['inventory', 'fabric', 'trims', 'ocr'], {
+        canCreate: true,
+        canEdit: true,
+        canExport: true,
+      });
+      allow(['orders', 'purchasing', 'shipments'], { canView: true });
+      break;
+    case 'Sampling Manager':
+      allow(['sampling', 'trims', 'reports'], {
+        canCreate: true,
+        canEdit: true,
+        canApprove: true,
+        canExport: true,
+      });
+      allow(['orders', 'buyers', 'fabric'], { canView: true });
+      break;
+    case 'Production Manager':
+      allow(['production', 'quality', 'shipments', 'reports'], {
+        canCreate: true,
+        canEdit: true,
+        canApprove: true,
+        canExport: true,
+      });
+      allow(['orders', 'fabric', 'trims', 'inventory'], { canView: true });
+      break;
+    case 'Cutting Supervisor':
+    case 'Sewing Supervisor':
+      allow(['production'], { canCreate: true, canEdit: true });
+      allow(['orders', 'inventory'], { canView: true });
+      break;
+    case 'Quality Manager':
+      allow(['quality', 'production', 'reports'], {
+        canCreate: true,
+        canEdit: true,
+        canApprove: true,
+        canExport: true,
+      });
+      allow(['orders', 'shipments', 'fabric', 'trims'], { canView: true });
+      break;
+    case 'Accounts Manager':
+      allow(['accounts', 'ocr', 'reports'], {
+        canCreate: true,
+        canEdit: true,
+        canApprove: true,
+        canExport: true,
+      });
+      allow(['buyers', 'suppliers', 'orders', 'purchasing', 'shipments', 'costing'], {
+        canView: true,
+        canExport: true,
+      });
+      break;
+    case 'HR Manager':
+      allow(['hr', 'reports'], {
+        canCreate: true,
+        canEdit: true,
+        canApprove: true,
+        canExport: true,
+      });
+      break;
+    case 'Buyer':
+      allow(['dashboard', 'buyers', 'orders', 'sampling', 'shipments'], {
+        canView: true,
+      });
+      break;
+  }
+  return base;
+}
+
+export function formatCurrency(amount: number, currency = 'INR'): string {
+  const safeAmount = Number.isFinite(amount) ? amount : 0;
+  try {
+    return new Intl.NumberFormat(currency === 'INR' ? 'en-IN' : 'en-US', {
+      style: 'currency',
+      currency,
+      maximumFractionDigits: Math.abs(safeAmount) >= 1000 ? 0 : 2,
+    }).format(safeAmount);
+  } catch {
+    return `${currency} ${safeAmount.toLocaleString()}`;
+  }
+}
+
+export function formatNumber(value: number, decimals = 0): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  return new Intl.NumberFormat('en-IN', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  }).format(safe);
+}
+
+export function safeJsonParse<T>(json: string | null | undefined, fallback: T): T {
+  if (!json) return fallback;
+  try {
+    return JSON.parse(json) as T;
+  } catch {
+    return fallback;
+  }
+}

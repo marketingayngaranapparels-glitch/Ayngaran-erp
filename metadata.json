@@ -1,0 +1,6 @@
+{
+  "name": "Ayngaran Apparels ERP",
+  "description": "Integrated garment manufacturing ERP for Ayngaran Apparels, Tiruppur — covering buyers, suppliers, orders, costing, fabric, trims, sampling, purchasing, production, quality, inventory ledger, AI OCR, packing, accounts, HR, and management reports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

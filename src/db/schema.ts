@@ -1,0 +1,422 @@
+import {
+  boolean,
+  doublePrecision,
+  integer,
+  pgTable,
+  serial,
+  text,
+  timestamp,
+  uniqueIndex,
+} from 'drizzle-orm/pg-core';
+
+export const users = pgTable('users', {
+  id: serial('id').primaryKey(),
+  uid: text('uid').notNull().unique(),
+  username: text('username'),
+  passwordHash: text('password_hash').notNull().default(''),
+  email: text('email').notNull(),
+  fullName: text('full_name').notNull().default(''),
+  role: text('role').notNull().default('Merchandiser'),
+  department: text('department').notNull().default('Merchandising'),
+  buyerId: integer('buyer_id'),
+  authProvider: text('auth_provider').notNull().default('google'),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const rolePermissions = pgTable(
+  'role_permissions',
+  {
+    id: serial('id').primaryKey(),
+    role: text('role').notNull(),
+    moduleKey: text('module_key').notNull(),
+    canView: boolean('can_view').notNull().default(false),
+    canCreate: boolean('can_create').notNull().default(false),
+    canEdit: boolean('can_edit').notNull().default(false),
+    canApprove: boolean('can_approve').notNull().default(false),
+    canDelete: boolean('can_delete').notNull().default(false),
+    canExport: boolean('can_export').notNull().default(false),
+  },
+  (table) => [uniqueIndex('role_module_idx').on(table.role, table.moduleKey)],
+);
+
+export const activityLogs = pgTable('activity_logs', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+  userEmail: text('user_email').notNull(),
+  userRole: text('user_role').notNull().default(''),
+  moduleKey: text('module_key').notNull(),
+  action: text('action').notNull(),
+  entityType: text('entity_type').notNull().default(''),
+  entityId: text('entity_id').notNull().default(''),
+  details: text('details').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const buyers = pgTable('buyers', {
+  id: serial('id').primaryKey(),
+  buyerCode: text('buyer_code').notNull().unique(),
+  companyName: text('company_name').notNull(),
+  contactPerson: text('contact_person').notNull().default(''),
+  email: text('email').notNull().default(''),
+  phone: text('phone').notNull().default(''),
+  billingAddress: text('billing_address').notNull().default(''),
+  shippingAddress: text('shipping_address').notNull().default(''),
+  country: text('country').notNull().default('India'),
+  paymentTerms: text('payment_terms').notNull().default('LC 60 Days'),
+  currency: text('currency').notNull().default('USD'),
+  requirements: text('requirements').notNull().default(''),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const suppliers = pgTable('suppliers', {
+  id: serial('id').primaryKey(),
+  supplierCode: text('supplier_code').notNull().unique(),
+  companyName: text('company_name').notNull(),
+  category: text('category').notNull().default('Fabric'),
+  contactPerson: text('contact_person').notNull().default(''),
+  email: text('email').notNull().default(''),
+  phone: text('phone').notNull().default(''),
+  address: text('address').notNull().default(''),
+  city: text('city').notNull().default('Tiruppur'),
+  gstNumber: text('gst_number').notNull().default(''),
+  paymentTerms: text('payment_terms').notNull().default('Net 30'),
+  currency: text('currency').notNull().default('INR'),
+  rating: doublePrecision('rating').notNull().default(4.5),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const orders = pgTable('orders', {
+  id: serial('id').primaryKey(),
+  orderNo: text('order_no').notNull().unique(),
+  buyerId: integer('buyer_id')
+    .references(() => buyers.id, { onDelete: 'restrict' })
+    .notNull(),
+  buyerPoNumber: text('buyer_po_number').notNull().default(''),
+  styleNumber: text('style_number').notNull(),
+  description: text('description').notNull().default(''),
+  category: text('category').notNull().default('T-Shirt'),
+  fabricComposition: text('fabric_composition').notNull().default('100% Cotton Single Jersey'),
+  gsm: integer('gsm').notNull().default(180),
+  colour: text('colour').notNull().default('Navy Blue'),
+  sizeRatio: text('size_ratio').notNull().default('S:1 M:2 L:2 XL:1'),
+  orderQty: integer('order_qty').notNull().default(0),
+  unitPrice: doublePrecision('unit_price').notNull().default(0),
+  currency: text('currency').notNull().default('USD'),
+  deliveryDate: text('delivery_date').notNull().default(''),
+  shipmentDate: text('shipment_date').notNull().default(''),
+  status: text('status').notNull().default('Confirmed'),
+  merchandiserName: text('merchandiser_name').notNull().default(''),
+  notes: text('notes').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const orderItems = pgTable('order_items', {
+  id: serial('id').primaryKey(),
+  orderId: integer('order_id')
+    .references(() => orders.id, { onDelete: 'cascade' })
+    .notNull(),
+  styleNumber: text('style_number').notNull(),
+  colour: text('colour').notNull(),
+  size: text('size').notNull(),
+  qty: integer('qty').notNull().default(0),
+  unitPrice: doublePrecision('unit_price').notNull().default(0),
+});
+
+export const costingSheets = pgTable('costing_sheets', {
+  id: serial('id').primaryKey(),
+  orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+  styleNumber: text('style_number').notNull(),
+  versionNo: integer('version_no').notNull().default(1),
+  currency: text('currency').notNull().default('INR'),
+  orderQty: integer('order_qty').notNull().default(1000),
+  fabricItemsJson: text('fabric_items_json').notNull().default('[]'),
+  trimsItemsJson: text('trims_items_json').notNull().default('[]'),
+  printingItemsJson: text('printing_items_json').notNull().default('[]'),
+  manufacturingItemsJson: text('manufacturing_items_json').notNull().default('[]'),
+  otherCostsJson: text('other_costs_json').notNull().default('[]'),
+  fabricTotal: doublePrecision('fabric_total').notNull().default(0),
+  trimsTotal: doublePrecision('trims_total').notNull().default(0),
+  printingTotal: doublePrecision('printing_total').notNull().default(0),
+  manufacturingTotal: doublePrecision('manufacturing_total').notNull().default(0),
+  otherTotal: doublePrecision('other_total').notNull().default(0),
+  totalProductionCost: doublePrecision('total_production_cost').notNull().default(0),
+  costPerGarment: doublePrecision('cost_per_garment').notNull().default(0),
+  profitMarginPct: doublePrecision('profit_margin_pct').notNull().default(18),
+  sellingPrice: doublePrecision('selling_price').notNull().default(0),
+  fobPrice: doublePrecision('fob_price').notNull().default(0),
+  orderTotalValue: doublePrecision('order_total_value').notNull().default(0),
+  status: text('status').notNull().default('Draft'),
+  approvedBy: text('approved_by').notNull().default(''),
+  approvedAt: text('approved_at').notNull().default(''),
+  notes: text('notes').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const inventoryItems = pgTable('inventory_items', {
+  id: serial('id').primaryKey(),
+  itemCode: text('item_code').notNull().unique(),
+  itemName: text('item_name').notNull(),
+  category: text('category').notNull().default('Raw Fabric'),
+  subCategory: text('sub_category').notNull().default('Single Jersey'),
+  supplierId: integer('supplier_id').references(() => suppliers.id, { onDelete: 'set null' }),
+  composition: text('composition').notNull().default(''),
+  gsm: integer('gsm').notNull().default(0),
+  colour: text('colour').notNull().default(''),
+  lotNumber: text('lot_number').notNull().default(''),
+  rollNumber: text('roll_number').notNull().default(''),
+  unit: text('unit').notNull().default('kg'),
+  unitRate: doublePrecision('unit_rate').notNull().default(0),
+  minStockLevel: doublePrecision('min_stock_level').notNull().default(0),
+  reorderLevel: doublePrecision('reorder_level').notNull().default(0),
+  receivedTotal: doublePrecision('received_total').notNull().default(0),
+  issuedTotal: doublePrecision('issued_total').notNull().default(0),
+  balanceQty: doublePrecision('balance_qty').notNull().default(0),
+  rejectedQty: doublePrecision('rejected_qty').notNull().default(0),
+  location: text('location').notNull().default('Main Store'),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const inventoryTransactions = pgTable('inventory_transactions', {
+  id: serial('id').primaryKey(),
+  txnCode: text('txn_code').notNull().unique(),
+  txnDate: text('txn_date').notNull(),
+  itemId: integer('item_id')
+    .references(() => inventoryItems.id, { onDelete: 'restrict' })
+    .notNull(),
+  itemCode: text('item_code').notNull(),
+  orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+  supplierOrDept: text('supplier_or_dept').notNull().default(''),
+  txnType: text('txn_type').notNull().default('Inward'),
+  inwardQty: doublePrecision('inward_qty').notNull().default(0),
+  outwardQty: doublePrecision('outward_qty').notNull().default(0),
+  balanceAfter: doublePrecision('balance_after').notNull().default(0),
+  referenceDoc: text('reference_doc').notNull().default(''),
+  userName: text('user_name').notNull().default(''),
+  approvalStatus: text('approval_status').notNull().default('Approved'),
+  allowNegativeOverride: boolean('allow_negative_override').notNull().default(false),
+  notes: text('notes').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const trimsApprovals = pgTable('trims_approvals', {
+  id: serial('id').primaryKey(),
+  orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+  itemName: text('item_name').notNull(),
+  trimType: text('trim_type').notNull().default('Main Label'),
+  supplierId: integer('supplier_id').references(() => suppliers.id, { onDelete: 'set null' }),
+  sampleImageUrl: text('sample_image_url').notNull().default(''),
+  submissionDate: text('submission_date').notNull().default(''),
+  approvalDate: text('approval_date').notNull().default(''),
+  status: text('status').notNull().default('Pending'),
+  comments: text('comments').notNull().default(''),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const samples = pgTable('samples', {
+  id: serial('id').primaryKey(),
+  orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+  buyerId: integer('buyer_id')
+    .references(() => buyers.id, { onDelete: 'restrict' })
+    .notNull(),
+  styleNumber: text('style_number').notNull(),
+  sampleType: text('sample_type').notNull().default('Proto'),
+  fabricStatus: text('fabric_status').notNull().default('Pending'),
+  trimsStatus: text('trims_status').notNull().default('Pending'),
+  printingStatus: text('printing_status').notNull().default('N/A'),
+  sampleQty: integer('sample_qty').notNull().default(2),
+  submissionDate: text('submission_date').notNull().default(''),
+  dueDate: text('due_date').notNull().default(''),
+  buyerComments: text('buyer_comments').notNull().default(''),
+  approvalStatus: text('approval_status').notNull().default('Pending'),
+  revisionNo: integer('revision_no').notNull().default(1),
+  finalApprovalDate: text('final_approval_date').notNull().default(''),
+  attachmentName: text('attachment_name').notNull().default(''),
+  attachmentDataUrl: text('attachment_data_url').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const purchaseOrders = pgTable('purchase_orders', {
+  id: serial('id').primaryKey(),
+  poNumber: text('po_number').notNull().unique(),
+  prNumber: text('pr_number').notNull().default(''),
+  department: text('department').notNull().default('Fabric'),
+  orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+  supplierId: integer('supplier_id')
+    .references(() => suppliers.id, { onDelete: 'restrict' })
+    .notNull(),
+  category: text('category').notNull().default('Raw Fabric'),
+  itemsJson: text('items_json').notNull().default('[]'),
+  quotationsJson: text('quotations_json').notNull().default('[]'),
+  subtotal: doublePrecision('subtotal').notNull().default(0),
+  taxPct: doublePrecision('tax_pct').notNull().default(5),
+  taxAmount: doublePrecision('tax_amount').notNull().default(0),
+  totalAmount: doublePrecision('total_amount').notNull().default(0),
+  currency: text('currency').notNull().default('INR'),
+  status: text('status').notNull().default('Requisition'),
+  expectedDelivery: text('expected_delivery').notNull().default(''),
+  grnNumber: text('grn_number').notNull().default(''),
+  invoiceNumber: text('invoice_number').notNull().default(''),
+  approvedBy: text('approved_by').notNull().default(''),
+  notes: text('notes').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const productionLogs = pgTable('production_logs', {
+  id: serial('id').primaryKey(),
+  logDate: text('log_date').notNull(),
+  orderId: integer('order_id')
+    .references(() => orders.id, { onDelete: 'restrict' })
+    .notNull(),
+  stage: text('stage').notNull().default('Sewing'),
+  lineNumber: text('line_number').notNull().default(''),
+  supervisorName: text('supervisor_name').notNull().default(''),
+  operatorCount: integer('operator_count').notNull().default(0),
+  markerNumber: text('marker_number').notNull().default(''),
+  markerEfficiency: doublePrecision('marker_efficiency').notNull().default(0),
+  bundleNumber: text('bundle_number').notNull().default(''),
+  sizeColourBreakdown: text('size_colour_breakdown').notNull().default(''),
+  fabricLot: text('fabric_lot').notNull().default(''),
+  fabricWastageKg: doublePrecision('fabric_wastage_kg').notNull().default(0),
+  targetQty: integer('target_qty').notNull().default(0),
+  actualQty: integer('actual_qty').notNull().default(0),
+  rejectedQty: integer('rejected_qty').notNull().default(0),
+  reworkQty: integer('rework_qty').notNull().default(0),
+  goodQty: integer('good_qty').notNull().default(0),
+  hourlyOutputJson: text('hourly_output_json').notNull().default('[]'),
+  efficiencyPct: doublePrecision('efficiency_pct').notNull().default(0),
+  notes: text('notes').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const qualityInspections = pgTable('quality_inspections', {
+  id: serial('id').primaryKey(),
+  inspectionDate: text('inspection_date').notNull(),
+  orderId: integer('order_id')
+    .references(() => orders.id, { onDelete: 'restrict' })
+    .notNull(),
+  inspectionType: text('inspection_type').notNull().default('Inline'),
+  checkedQty: integer('checked_qty').notNull().default(0),
+  passedQty: integer('passed_qty').notNull().default(0),
+  rejectedQty: integer('rejected_qty').notNull().default(0),
+  reworkQty: integer('rework_qty').notNull().default(0),
+  defectCategory: text('defect_category').notNull().default('None'),
+  defectDetails: text('defect_details').notNull().default(''),
+  defectImageUrl: text('defect_image_url').notNull().default(''),
+  correctiveAction: text('corrective_action').notNull().default(''),
+  responsibleDept: text('responsible_dept').notNull().default('Sewing'),
+  status: text('status').notNull().default('Pass'),
+  inspectorName: text('inspector_name').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const shipments = pgTable('shipments', {
+  id: serial('id').primaryKey(),
+  orderId: integer('order_id')
+    .references(() => orders.id, { onDelete: 'restrict' })
+    .notNull(),
+  buyerId: integer('buyer_id')
+    .references(() => buyers.id, { onDelete: 'restrict' })
+    .notNull(),
+  packingListNo: text('packing_list_no').notNull().unique(),
+  invoiceNo: text('invoice_no').notNull().default(''),
+  colour: text('colour').notNull().default(''),
+  sizeBreakdown: text('size_breakdown').notNull().default(''),
+  packedQty: integer('packed_qty').notNull().default(0),
+  cartonCount: integer('carton_count').notNull().default(0),
+  cartonDimensions: text('carton_dimensions').notNull().default('60 x 40 x 40 cm'),
+  grossWeightKg: doublePrecision('gross_weight_kg').notNull().default(0),
+  netWeightKg: doublePrecision('net_weight_kg').notNull().default(0),
+  shipmentDate: text('shipment_date').notNull().default(''),
+  transportMode: text('transport_mode').notNull().default('Sea Freight'),
+  carrierDetails: text('carrier_details').notNull().default(''),
+  dispatchStatus: text('dispatch_status').notNull().default('Packing'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const financeTransactions = pgTable('finance_transactions', {
+  id: serial('id').primaryKey(),
+  entryDate: text('entry_date').notNull(),
+  entryType: text('entry_type').notNull(),
+  partyType: text('party_type').notNull().default('Internal'),
+  partyName: text('party_name').notNull().default(''),
+  orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+  poId: integer('po_id').references(() => purchaseOrders.id, { onDelete: 'set null' }),
+  referenceNo: text('reference_no').notNull().default(''),
+  baseAmount: doublePrecision('base_amount').notNull().default(0),
+  gstPct: doublePrecision('gst_pct').notNull().default(0),
+  gstAmount: doublePrecision('gst_amount').notNull().default(0),
+  totalAmount: doublePrecision('total_amount').notNull().default(0),
+  currency: text('currency').notNull().default('INR'),
+  exchangeRate: doublePrecision('exchange_rate').notNull().default(1),
+  paymentStatus: text('payment_status').notNull().default('Unpaid'),
+  dueDate: text('due_date').notNull().default(''),
+  notes: text('notes').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const taxConfigs = pgTable('tax_configs', {
+  id: serial('id').primaryKey(),
+  taxName: text('tax_name').notNull().unique(),
+  ratePct: doublePrecision('rate_pct').notNull().default(5),
+  hsnSac: text('hsn_sac').notNull().default(''),
+  isDefault: boolean('is_default').notNull().default(false),
+  description: text('description').notNull().default(''),
+});
+
+export const employees = pgTable('employees', {
+  id: serial('id').primaryKey(),
+  empCode: text('emp_code').notNull().unique(),
+  fullName: text('full_name').notNull(),
+  department: text('department').notNull().default('Sewing'),
+  designation: text('designation').notNull().default('Tailor'),
+  joiningDate: text('joining_date').notNull().default(''),
+  phone: text('phone').notNull().default(''),
+  monthlySalary: doublePrecision('monthly_salary').notNull().default(0),
+  status: text('status').notNull().default('Active'),
+  efficiencyPct: doublePrecision('efficiency_pct').notNull().default(82),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const attendanceLogs = pgTable('attendance_logs', {
+  id: serial('id').primaryKey(),
+  logDate: text('log_date').notNull(),
+  employeeId: integer('employee_id')
+    .references(() => employees.id, { onDelete: 'cascade' })
+    .notNull(),
+  status: text('status').notNull().default('Present'),
+  overtimeHours: doublePrecision('overtime_hours').notNull().default(0),
+  notes: text('notes').notNull().default(''),
+});
+
+export const ocrDocuments = pgTable('ocr_documents', {
+  id: serial('id').primaryKey(),
+  fileName: text('file_name').notNull(),
+  mimeType: text('mime_type').notNull(),
+  docType: text('doc_type').notNull().default('Supplier Invoice'),
+  fileDataBase64: text('file_data_base64').notNull().default(''),
+  extractedJson: text('extracted_json').notNull().default('{}'),
+  supplierName: text('supplier_name').notNull().default(''),
+  invoiceNumber: text('invoice_number').notNull().default(''),
+  invoiceDate: text('invoice_date').notNull().default(''),
+  totalAmount: doublePrecision('total_amount').notNull().default(0),
+  currency: text('currency').notNull().default('INR'),
+  confidenceScore: doublePrecision('confidence_score').notNull().default(0),
+  status: text('status').notNull().default('Pending Review'),
+  postedModule: text('posted_module').notNull().default(''),
+  postedRefId: text('posted_ref_id').notNull().default(''),
+  correctionHistoryJson: text('correction_history_json').notNull().default('[]'),
+  uploadedBy: text('uploaded_by').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const appSettings = pgTable('app_settings', {
+  id: serial('id').primaryKey(),
+  settingKey: text('setting_key').notNull().unique(),
+  settingValue: text('setting_value').notNull().default(''),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
