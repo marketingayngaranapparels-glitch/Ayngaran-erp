@@ -96,41 +96,23 @@ export function LoginScreen({
 
   return (
     <div className="min-h-screen grid lg:grid-cols-12 bg-white">
-      {/* Left Architectural Textile Panel */}
-      <div className="hidden lg:flex lg:col-span-7 relative bg-[#0F223D] overflow-hidden items-end">
-        <img
-          src="/src/assets/images/login_textile_floor_1798079009387.jpg"
-          alt="Ayngaran Apparels knitting and fabric storage floor in Tiruppur"
-          referrerPolicy="no-referrer"
-          className="absolute inset-0 w-full h-full object-cover opacity-80"
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#0A1628]/95 via-[#0F223D]/45 to-[#0F223D]/25" />
-        <div className="relative z-10 p-10 max-w-2xl">
-          <div className="text-xs font-medium text-teal-300 tracking-wide mb-3">
-            Tiruppur, Tamil Nadu · Export & Domestic Manufacturing
+      {/* Left Solid Brand Panel */}
+      <div className="hidden lg:flex lg:col-span-7 bg-[#0F223D] items-center justify-center p-12">
+        <div className="flex flex-col items-center text-center max-w-md">
+          <div className="w-44 h-44 rounded-full bg-white p-2.5 shadow-xl flex items-center justify-center overflow-hidden">
+            <img
+              src="/assets/aistudio/ayngaran_logo_1bf2023c.jpeg"
+              alt="Ayngaran Apparels official logo"
+              className="w-full h-full object-contain rounded-full"
+            />
           </div>
-          <h1 className="font-display text-3xl font-semibold text-white leading-tight [text-wrap:balance]">
-            Integrated control from buyer enquiry to final container dispatch.
+          <h1 className="mt-8 font-display text-4xl font-bold tracking-[0.12em] text-white uppercase">
+            Ayngaran Apparels
           </h1>
-          <p className="mt-3 text-sm text-slate-200 leading-relaxed max-w-xl">
-            Manage merchandising, live costing sheets, fabric rolls, trims approvals,
-            purchasing, floor production, transactional stock ledgers, AI invoice OCR,
-            and dedicated buyer & merchandiser portals on a single database.
+          <div className="mt-3 h-0.5 w-16 bg-teal-400" />
+          <p className="mt-3 text-sm font-medium tracking-wide text-teal-300">
+            Tiruppur, Tamil Nadu · Since 2005
           </p>
-          <div className="mt-6 pt-5 border-t border-white/15 grid grid-cols-3 gap-6 text-xs">
-            <div>
-              <div className="font-mono text-lg font-semibold text-white tabular-nums">18</div>
-              <div className="text-slate-300">Connected modules</div>
-            </div>
-            <div>
-              <div className="font-mono text-lg font-semibold text-white tabular-nums">16</div>
-              <div className="text-slate-300">Configurable roles</div>
-            </div>
-            <div>
-              <div className="font-mono text-lg font-semibold text-white tabular-nums">22</div>
-              <div className="text-slate-300">Relational SQL tables</div>
-            </div>
-          </div>
         </div>
       </div>
 

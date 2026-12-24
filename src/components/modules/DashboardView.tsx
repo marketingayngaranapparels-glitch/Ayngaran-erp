@@ -22,7 +22,6 @@ import {
   StatusText,
 } from '../ui/Primitives.tsx';
 
-const OFFICIAL_LOGO = '/assets/aistudio/ayngaran_logo_1bf2023c.jpeg';
 const COMPANY_PROFILE_PDF = '/assets/aistudio/AYNGARAN_APPARELS_-_PROFILE._574b9bd1.pdf';
 
 interface DashboardData {
@@ -154,52 +153,18 @@ export function DashboardView({
         title="Executive Operations Dashboard"
         subtitle="Real-time consolidated snapshot across merchandising, fabric & trims stores, factory floor, and finance."
         actions={
-          <button type="button" onClick={loadDashboard} className={btnSecondary}>
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => setProfileOpen(true)} className={btnSecondary}>
+              <FileText className="w-3.5 h-3.5" />
+              Company Profile
+            </button>
+            <button type="button" onClick={loadDashboard} className={btnSecondary}>
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          </div>
         }
       />
-
-      {/* Solid Company Brand Banner */}
-      <div className="bg-[#0F223D] rounded-lg px-6 py-7 sm:px-8 sm:py-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-6">
-        <div className="flex items-center gap-5">
-          <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-white p-1.5 shrink-0 flex items-center justify-center overflow-hidden">
-            <img
-              src={OFFICIAL_LOGO}
-              alt="Ayngaran Apparels official logo"
-              className="w-full h-full object-contain rounded-full"
-            />
-          </div>
-          <div>
-            <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-wide text-white uppercase">
-              Ayngaran Apparels
-            </h2>
-            <p className="mt-1 text-xs sm:text-sm text-teal-300 font-medium">
-              Tiruppur, Tamil Nadu · Since 2005
-            </p>
-            <p className="mt-1.5 text-xs text-slate-300">
-              20+ Years · 6M Garments/Year · 400+ Skilled Team · Sedex · GOTS · Bureau Veritas
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setProfileOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <FileText className="w-3.5 h-3.5" /> View Profile
-          </button>
-          <a
-            href={COMPANY_PROFILE_PDF}
-            download="Ayngaran_Apparels_Company_Profile.pdf"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-white/25 hover:bg-white/10 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
-          >
-            <Download className="w-3.5 h-3.5" /> Download PDF
-          </a>
-        </div>
-      </div>
 
       {/* Filter Bar */}
       <div className="bg-white border border-slate-200 rounded-lg p-3.5 grid grid-cols-2 md:grid-cols-5 gap-3">
