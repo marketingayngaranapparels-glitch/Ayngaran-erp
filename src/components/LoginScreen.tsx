@@ -110,9 +110,6 @@ export function LoginScreen({
             Ayngaran Apparels
           </h1>
           <div className="mt-3 h-0.5 w-16 bg-teal-400" />
-          <p className="mt-3 text-sm font-medium tracking-wide text-teal-300">
-            Tiruppur, Tamil Nadu · Since 2005
-          </p>
         </div>
       </div>
 
