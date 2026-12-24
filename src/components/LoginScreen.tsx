@@ -65,9 +65,30 @@ export function LoginScreen({
     try {
       await signInWithGoogle();
     } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : 'Sign-in was cancelled or failed. Please try again.';
-      setLocalError(message);
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      if (code === 'auth/unauthorized-domain') {
+        setLocalError(
+          `This domain (${host}) is not authorised yet in Firebase. Open Firebase Console → Authentication → Settings → Authorised domains, click Add domain, paste "${host}", and try again.`,
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setLocalError(
+          'Your browser blocked the Google sign-in popup. Please allow popups for this site or open the app in a full browser tab, then try again.',
+        );
+      } else if (code === 'auth/operation-not-allowed') {
+        setLocalError(
+          'Google Sign-In is disabled in Firebase. Open Firebase Console → Authentication → Sign-in method and enable Google.',
+        );
+      } else if (code === 'auth/popup-closed-by-user') {
+        setLocalError('Google sign-in popup was closed before finishing. Please try again.');
+      } else {
+        const message =
+          err instanceof Error ? err.message : 'Sign-in was cancelled or failed. Please try again.';
+        setLocalError(message);
+      }
     } finally {
       setGoogleLoading(false);
     }
