@@ -71,22 +71,65 @@ export const FABRIC_SUBCATEGORIES = [
   'Other',
 ] as const;
 
+export const SUPPLIER_DEPARTMENTS = [
+  'Fabric',
+  'Trims',
+  'Packing',
+  'Printing',
+  'Embroidery',
+  'Washing',
+  'Job Work',
+  'Other',
+] as const;
+
+export const FABRIC_PROCESSES = [
+  'Yarn Purchase',
+  'Knitting',
+  'Heat Setting',
+  'Compacting',
+  'Dyeing',
+  'Yarn Dyeing',
+  'Stenter Finish',
+  'Brushing / Raising',
+  'Bio-Wash / Enzyme Wash',
+  'Mercerizing / Singeing',
+  'Rotary / All-Over Printing',
+  'Sueding / Peaching',
+] as const;
+
 export const TRIM_TYPES = [
   'Main Label',
   'Size Label',
   'Care Label',
   'Brand Label',
+  'Woven Patch / Badge',
   'Hangtag',
-  'Price Tag',
-  'Button',
-  'Zipper',
-  'Elastic',
+  'Price Tag / MRP Sticker',
+  'Barcode Sticker',
   'Sewing Thread',
-  'Drawcord',
+  'Button',
+  'Snap Button / Press Stud',
+  'Zipper',
+  'Drawcord / Cord',
+  'Eyelet / Grommet',
+  'Elastic',
+  'Rib / Collar Tape / Twill Tape',
+  'Piping / Lace / Interlining',
   'Polybag',
-  'Carton',
-  'Sticker',
-  'Other Accessory',
+  'Tissue Paper / Desiccant / Silica Gel',
+  'Master Carton & Packing Tape',
+] as const;
+
+export const TRIM_UNITS = [
+  'pcs',
+  'm',
+  'yds',
+  'cones',
+  'rolls',
+  'sets',
+  'kg',
+  'cartons',
+  'packets',
 ] as const;
 
 export const SAMPLE_TYPES = [

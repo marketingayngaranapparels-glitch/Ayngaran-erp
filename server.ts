@@ -155,6 +155,71 @@ async function checkPermission(
   return true;
 }
 
+async function checkAnyPermission(
+  req: AuthRequest,
+  res: Response,
+  checks: Array<{ moduleKey: string; action: keyof PermissionSet }>,
+): Promise<boolean> {
+  const role = req.erpUser?.role ?? 'Merchandiser';
+  if (role === 'Managing Director') return true;
+  for (const c of checks) {
+    const rows = await db
+      .select()
+      .from(rolePermissions)
+      .where(and(eq(rolePermissions.role, role), eq(rolePermissions.moduleKey, c.moduleKey)))
+      .limit(1);
+    const perm = rows[0] ?? getDefaultPermissionForRole(role, c.moduleKey);
+    if (perm[c.action]) return true;
+  }
+  res.status(403).json({
+    error: `Permission denied: your role (${role}) does not have access to perform this action.`,
+  });
+  return false;
+}
+
+function parseSubCategories(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((x) => String(x ?? '').trim())
+      .filter((x) => x.length > 0)
+      .slice(0, 100);
+  } catch {
+    return [];
+  }
+}
+
+function normalizeSubCategories(value: unknown): string {
+  let list: string[] = [];
+  if (Array.isArray(value)) {
+    list = value.map((x) => String(x ?? '').trim());
+  } else if (typeof value === 'string' && value.trim()) {
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) {
+        list = parsed.map((x) => String(x ?? '').trim());
+      } else {
+        list = value.split(',').map((x) => x.trim());
+      }
+    } catch {
+      list = value.split(',').map((x) => x.trim());
+    }
+  }
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const item of list) {
+    if (!item || item.length > 80) continue;
+    const key = item.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(item);
+    if (cleaned.length >= 100) break;
+  }
+  return JSON.stringify(cleaned);
+}
+
 function sendError(res: Response, err: unknown, fallback = 'Database operation failed.') {
   const pgErr = err as {
     code?: string;
@@ -792,8 +857,17 @@ app.delete('/api/buyers/:id', requireAuth, async (req: AuthRequest, res) => {
 app.get('/api/suppliers', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
-    const rows = await db.select().from(suppliers).orderBy(desc(suppliers.id));
-    res.json(rows);
+    const categoryQuery = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+    const rows =
+      categoryQuery && categoryQuery !== 'All'
+        ? await db.select().from(suppliers).where(eq(suppliers.category, categoryQuery)).orderBy(desc(suppliers.id))
+        : await db.select().from(suppliers).orderBy(desc(suppliers.id));
+    res.json(
+      rows.map((r) => ({
+        ...r,
+        subCategories: parseSubCategories(r.subCategories),
+      })),
+    );
   } catch (err) {
     sendError(res, err, 'Failed to fetch suppliers.');
   }
@@ -813,6 +887,7 @@ app.post('/api/suppliers', requireAuth, async (req: AuthRequest, res) => {
         supplierCode: s.supplierCode?.trim() || `SUP-${String(Date.now()).slice(-4)}`,
         companyName: s.companyName.trim(),
         category: String(s.category ?? 'Fabric'),
+        subCategories: normalizeSubCategories(s.subCategories),
         contactPerson: String(s.contactPerson ?? ''),
         email: String(s.email ?? ''),
         phone: String(s.phone ?? ''),
@@ -826,7 +901,10 @@ app.post('/api/suppliers', requireAuth, async (req: AuthRequest, res) => {
       })
       .returning();
     await logActivity(req, 'suppliers', 'CREATE', 'supplier', inserted[0].id, inserted[0].companyName);
-    res.status(201).json(inserted[0]);
+    res.status(201).json({
+      ...inserted[0],
+      subCategories: parseSubCategories(inserted[0].subCategories),
+    });
   } catch (err) {
     sendError(res, err, 'Failed to create supplier.');
   }
@@ -841,22 +919,24 @@ app.put('/api/suppliers/:id', requireAuth, async (req: AuthRequest, res) => {
       return;
     }
     const s = req.body ?? {};
+    const updatePayload: Record<string, unknown> = {};
+    if (s.companyName !== undefined) updatePayload.companyName = String(s.companyName).trim();
+    if (s.category !== undefined) updatePayload.category = String(s.category);
+    if (s.subCategories !== undefined) updatePayload.subCategories = normalizeSubCategories(s.subCategories);
+    if (s.contactPerson !== undefined) updatePayload.contactPerson = String(s.contactPerson ?? '');
+    if (s.email !== undefined) updatePayload.email = String(s.email ?? '');
+    if (s.phone !== undefined) updatePayload.phone = String(s.phone ?? '');
+    if (s.address !== undefined) updatePayload.address = String(s.address ?? '');
+    if (s.city !== undefined) updatePayload.city = String(s.city ?? '');
+    if (s.gstNumber !== undefined) updatePayload.gstNumber = String(s.gstNumber ?? '');
+    if (s.paymentTerms !== undefined) updatePayload.paymentTerms = String(s.paymentTerms ?? '');
+    if (s.currency !== undefined) updatePayload.currency = String(s.currency ?? 'INR');
+    if (s.rating !== undefined) updatePayload.rating = Number(s.rating ?? 4.5);
+    if (s.isActive !== undefined) updatePayload.isActive = Boolean(s.isActive);
+
     const updated = await db
       .update(suppliers)
-      .set({
-        companyName: s.companyName,
-        category: s.category,
-        contactPerson: s.contactPerson,
-        email: s.email,
-        phone: s.phone,
-        address: s.address,
-        city: s.city,
-        gstNumber: s.gstNumber,
-        paymentTerms: s.paymentTerms,
-        currency: s.currency,
-        rating: Number(s.rating ?? 4.5),
-        isActive: s.isActive,
-      })
+      .set(updatePayload)
       .where(eq(suppliers.id, id))
       .returning();
     if (!updated.length) {
@@ -864,7 +944,10 @@ app.put('/api/suppliers/:id', requireAuth, async (req: AuthRequest, res) => {
       return;
     }
     await logActivity(req, 'suppliers', 'UPDATE', 'supplier', id, updated[0].companyName);
-    res.json(updated[0]);
+    res.json({
+      ...updated[0],
+      subCategories: parseSubCategories(updated[0].subCategories),
+    });
   } catch (err) {
     sendError(res, err, 'Failed to update supplier.');
   }
@@ -940,12 +1023,19 @@ app.get('/api/orders', requireAuth, async (req: AuthRequest, res) => {
       res.json([]);
       return;
     }
-    const [allOrders, allBuyers, allItems] = await Promise.all([
+    const [allOrders, allBuyers, allItems, allTrims] = await Promise.all([
       scopedBuyer !== null
         ? db.select().from(orders).where(eq(orders.buyerId, scopedBuyer)).orderBy(desc(orders.id))
         : db.select().from(orders).orderBy(desc(orders.id)),
       db.select().from(buyers),
       db.select().from(orderItems),
+      db
+        .select({
+          orderId: trimsApprovals.orderId,
+          trimType: trimsApprovals.trimType,
+          status: trimsApprovals.status,
+        })
+        .from(trimsApprovals),
     ]);
     const buyerMap = new Map(allBuyers.map((b) => [b.id, b.companyName]));
     const itemsByOrder = new Map<number, typeof allItems>();
@@ -954,12 +1044,27 @@ app.get('/api/orders', requireAuth, async (req: AuthRequest, res) => {
       list.push(item);
       itemsByOrder.set(item.orderId, list);
     }
+    const trimsByOrder = new Map<number, { count: number; approved: number; types: string[] }>();
+    for (const tr of allTrims) {
+      if (!tr.orderId) continue;
+      const entry = trimsByOrder.get(tr.orderId) ?? { count: 0, approved: 0, types: [] };
+      entry.count += 1;
+      if (tr.status === 'Approved') entry.approved += 1;
+      if (tr.trimType && !entry.types.includes(tr.trimType)) entry.types.push(tr.trimType);
+      trimsByOrder.set(tr.orderId, entry);
+    }
     res.json(
-      allOrders.map((o) => ({
-        ...o,
-        buyerName: buyerMap.get(o.buyerId) ?? '—',
-        items: itemsByOrder.get(o.id) ?? [],
-      })),
+      allOrders.map((o) => {
+        const trimMeta = trimsByOrder.get(o.id) ?? { count: 0, approved: 0, types: [] };
+        return {
+          ...o,
+          buyerName: buyerMap.get(o.buyerId) ?? '—',
+          items: itemsByOrder.get(o.id) ?? [],
+          trimsCount: trimMeta.count,
+          trimsApprovedCount: trimMeta.approved,
+          trimsSummary: trimMeta.types,
+        };
+      }),
     );
   } catch (err) {
     sendError(res, err, 'Failed to fetch orders.');
@@ -1861,43 +1966,222 @@ app.post('/api/inventory/transactions', requireAuth, async (req: AuthRequest, re
 });
 
 // ================= TRIMS APPROVALS =================
+async function enrichTrimRows(rows: Array<typeof trimsApprovals.$inferSelect>) {
+  if (!rows.length) return [];
+  const [allOrders, allBuyers, allSuppliers] = await Promise.all([
+    db
+      .select({
+        id: orders.id,
+        orderNo: orders.orderNo,
+        styleNumber: orders.styleNumber,
+        orderQty: orders.orderQty,
+        buyerId: orders.buyerId,
+      })
+      .from(orders),
+    db.select({ id: buyers.id, companyName: buyers.companyName }).from(buyers),
+    db.select({ id: suppliers.id, companyName: suppliers.companyName }).from(suppliers),
+  ]);
+  const buyerMap = new Map(allBuyers.map((b) => [b.id, b.companyName]));
+  const orderMap = new Map(allOrders.map((o) => [o.id, o]));
+  const supplierMap = new Map(allSuppliers.map((s) => [s.id, s.companyName]));
+  return rows.map((r) => {
+    const ord = r.orderId ? orderMap.get(r.orderId) : undefined;
+    const computedTotal =
+      r.totalRequiredQty > 0
+        ? r.totalRequiredQty
+        : ord && r.qtyPerGarment > 0
+          ? Number((ord.orderQty * r.qtyPerGarment).toFixed(2))
+          : 0;
+    return {
+      ...r,
+      orderNo: ord?.orderNo ?? '',
+      orderStyleNumber: ord?.styleNumber ?? '',
+      orderQty: ord?.orderQty ?? 0,
+      buyerName: ord ? buyerMap.get(ord.buyerId) ?? '' : '',
+      supplierName: r.supplierId ? supplierMap.get(r.supplierId) ?? '' : '',
+      styleNumber: r.styleNumber || ord?.styleNumber || '',
+      totalRequiredQty: computedTotal,
+    };
+  });
+}
+
 app.get('/api/trims-approvals', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
-    const rows = await db.select().from(trimsApprovals).orderBy(desc(trimsApprovals.id));
-    res.json(rows);
+    const orderIdParam = req.query.orderId ? Number(req.query.orderId) : null;
+    if (orderIdParam !== null && (!Number.isInteger(orderIdParam) || orderIdParam <= 0)) {
+      res.status(400).json({ error: 'Invalid orderId filter.' });
+      return;
+    }
+    const rows = orderIdParam
+      ? await db.select().from(trimsApprovals).where(eq(trimsApprovals.orderId, orderIdParam)).orderBy(desc(trimsApprovals.id))
+      : await db.select().from(trimsApprovals).orderBy(desc(trimsApprovals.id));
+    res.json(await enrichTrimRows(rows));
   } catch (err) {
     sendError(res, err, 'Failed to fetch trims approvals.');
   }
 });
 
 app.post('/api/trims-approvals', requireAuth, async (req: AuthRequest, res) => {
-  if (!(await checkPermission(req, res, 'trims', 'canCreate'))) return;
+  if (
+    !(await checkAnyPermission(req, res, [
+      { moduleKey: 'trims', action: 'canCreate' },
+      { moduleKey: 'orders', action: 'canCreate' },
+      { moduleKey: 'orders', action: 'canEdit' },
+    ]))
+  ) {
+    return;
+  }
   try {
     const t = req.body ?? {};
+    const orderId = t.orderId ? Number(t.orderId) : null;
+    if (orderId !== null && (!Number.isInteger(orderId) || orderId <= 0)) {
+      res.status(400).json({ error: 'Invalid order ID.' });
+      return;
+    }
+    const supplierId = t.supplierId ? Number(t.supplierId) : null;
+    if (supplierId !== null && (!Number.isInteger(supplierId) || supplierId <= 0)) {
+      res.status(400).json({ error: 'Invalid supplier ID.' });
+      return;
+    }
+
+    let orderStyle = '';
+    let orderQty = 0;
+    if (orderId) {
+      const [ord] = await db
+        .select({ styleNumber: orders.styleNumber, orderQty: orders.orderQty })
+        .from(orders)
+        .where(eq(orders.id, orderId))
+        .limit(1);
+      if (ord) {
+        orderStyle = ord.styleNumber;
+        orderQty = ord.orderQty;
+      }
+    }
+
+    const qtyPerGarment = Number.isFinite(Number(t.qtyPerGarment)) && Number(t.qtyPerGarment) >= 0 ? Number(t.qtyPerGarment) : 1;
+    const explicitTotal = Number(t.totalRequiredQty ?? 0);
+    const totalRequiredQty =
+      Number.isFinite(explicitTotal) && explicitTotal > 0
+        ? explicitTotal
+        : orderQty > 0
+          ? Number((orderQty * qtyPerGarment).toFixed(2))
+          : 0;
+
+    const itemName = String(t.itemName ?? '').trim() || String(t.trimType ?? 'Trim Item').trim();
     const inserted = await db
       .insert(trimsApprovals)
       .values({
-        orderId: t.orderId ? Number(t.orderId) : null,
-        itemName: String(t.itemName ?? 'Trim Item'),
-        trimType: String(t.trimType ?? 'Main Label'),
-        supplierId: t.supplierId ? Number(t.supplierId) : null,
+        orderId,
+        styleNumber: String(t.styleNumber ?? '').trim() || orderStyle,
+        itemName,
+        trimType: String(t.trimType ?? 'Main Label').trim() || 'Main Label',
+        colourSpec: String(t.colourSpec ?? '').trim(),
+        unit: String(t.unit ?? 'pcs').trim() || 'pcs',
+        qtyPerGarment,
+        totalRequiredQty,
+        supplierId,
         sampleImageUrl: String(t.sampleImageUrl ?? ''),
         submissionDate: String(t.submissionDate ?? new Date().toISOString().slice(0, 10)),
-        approvalDate: String(t.approvalDate ?? ''),
+        approvalDate: t.status === 'Approved' ? String(t.approvalDate || new Date().toISOString().slice(0, 10)) : String(t.approvalDate ?? ''),
         status: String(t.status ?? 'Pending'),
         comments: String(t.comments ?? ''),
       })
       .returning();
     await logActivity(req, 'trims', 'CREATE', 'trim_approval', inserted[0].id, inserted[0].itemName);
-    res.status(201).json(inserted[0]);
+    const [enriched] = await enrichTrimRows(inserted);
+    res.status(201).json(enriched);
   } catch (err) {
     sendError(res, err, 'Failed to save trim approval.');
   }
 });
 
+app.post('/api/trims-approvals/bulk', requireAuth, async (req: AuthRequest, res) => {
+  if (
+    !(await checkAnyPermission(req, res, [
+      { moduleKey: 'trims', action: 'canCreate' },
+      { moduleKey: 'orders', action: 'canCreate' },
+      { moduleKey: 'orders', action: 'canEdit' },
+    ]))
+  ) {
+    return;
+  }
+  try {
+    const orderId = Number(req.body?.orderId ?? 0);
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      res.status(400).json({ error: 'Valid orderId is required.' });
+      return;
+    }
+    if (!rawItems.length) {
+      res.status(200).json([]);
+      return;
+    }
+    const [ord] = await db
+      .select({ id: orders.id, styleNumber: orders.styleNumber, orderQty: orders.orderQty })
+      .from(orders)
+      .where(eq(orders.id, orderId))
+      .limit(1);
+    if (!ord) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const existing = await db
+      .select({ trimType: trimsApprovals.trimType, itemName: trimsApprovals.itemName })
+      .from(trimsApprovals)
+      .where(eq(trimsApprovals.orderId, orderId));
+    const existingKeys = new Set(existing.map((e) => e.trimType.trim().toLowerCase()));
+    const today = new Date().toISOString().slice(0, 10);
+
+    const toInsert = rawItems
+      .map((item: { trimType?: string; itemName?: string; colourSpec?: string; unit?: string; qtyPerGarment?: number; supplierId?: number | null; comments?: string }) => {
+        const trimType = String(item?.trimType ?? '').trim();
+        if (!trimType || existingKeys.has(trimType.toLowerCase())) return null;
+        existingKeys.add(trimType.toLowerCase());
+        const qtyPerGarment =
+          Number.isFinite(Number(item?.qtyPerGarment)) && Number(item?.qtyPerGarment) >= 0
+            ? Number(item?.qtyPerGarment)
+            : 1;
+        return {
+          orderId,
+          styleNumber: ord.styleNumber,
+          itemName: String(item?.itemName ?? '').trim() || `${trimType} (${ord.styleNumber})`,
+          trimType,
+          colourSpec: String(item?.colourSpec ?? '').trim(),
+          unit: String(item?.unit ?? 'pcs').trim() || 'pcs',
+          qtyPerGarment,
+          totalRequiredQty: Number((ord.orderQty * qtyPerGarment).toFixed(2)),
+          supplierId: item?.supplierId && Number.isInteger(Number(item.supplierId)) ? Number(item.supplierId) : null,
+          sampleImageUrl: '',
+          submissionDate: today,
+          approvalDate: '',
+          status: 'Pending',
+          comments: String(item?.comments ?? '').trim(),
+        };
+      })
+      .filter((x: unknown): x is NonNullable<typeof x> => x !== null);
+
+    if (!toInsert.length) {
+      res.status(200).json([]);
+      return;
+    }
+    const inserted = await db.insert(trimsApprovals).values(toInsert).returning();
+    await logActivity(req, 'trims', 'BULK_CREATE', 'order', orderId, `Added ${inserted.length} trims`);
+    res.status(201).json(await enrichTrimRows(inserted));
+  } catch (err) {
+    sendError(res, err, 'Failed to add trims to order.');
+  }
+});
+
 app.put('/api/trims-approvals/:id', requireAuth, async (req: AuthRequest, res) => {
-  if (!(await checkPermission(req, res, 'trims', 'canEdit'))) return;
+  if (
+    !(await checkAnyPermission(req, res, [
+      { moduleKey: 'trims', action: 'canEdit' },
+      { moduleKey: 'orders', action: 'canEdit' },
+    ]))
+  ) {
+    return;
+  }
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
@@ -1908,8 +2192,19 @@ app.put('/api/trims-approvals/:id', requireAuth, async (req: AuthRequest, res) =
     const updatePayload: Record<string, unknown> = {
       updatedAt: new Date(),
     };
-    if (t.itemName !== undefined) updatePayload.itemName = String(t.itemName);
-    if (t.trimType !== undefined) updatePayload.trimType = String(t.trimType);
+    if (t.itemName !== undefined) updatePayload.itemName = String(t.itemName).trim();
+    if (t.trimType !== undefined) updatePayload.trimType = String(t.trimType).trim();
+    if (t.styleNumber !== undefined) updatePayload.styleNumber = String(t.styleNumber).trim();
+    if (t.colourSpec !== undefined) updatePayload.colourSpec = String(t.colourSpec).trim();
+    if (t.unit !== undefined) updatePayload.unit = String(t.unit).trim() || 'pcs';
+    if (t.qtyPerGarment !== undefined) {
+      const q = Number(t.qtyPerGarment);
+      updatePayload.qtyPerGarment = Number.isFinite(q) && q >= 0 ? q : 1;
+    }
+    if (t.totalRequiredQty !== undefined) {
+      const tot = Number(t.totalRequiredQty);
+      updatePayload.totalRequiredQty = Number.isFinite(tot) && tot >= 0 ? tot : 0;
+    }
     if (t.orderId !== undefined) updatePayload.orderId = t.orderId ? Number(t.orderId) : null;
     if (t.supplierId !== undefined) updatePayload.supplierId = t.supplierId ? Number(t.supplierId) : null;
     if (t.sampleImageUrl !== undefined) updatePayload.sampleImageUrl = String(t.sampleImageUrl);
@@ -1933,14 +2228,22 @@ app.put('/api/trims-approvals/:id', requireAuth, async (req: AuthRequest, res) =
       return;
     }
     await logActivity(req, 'trims', 'UPDATE', 'trim_approval', id, updated[0].itemName);
-    res.json(updated[0]);
+    const [enriched] = await enrichTrimRows(updated);
+    res.json(enriched);
   } catch (err) {
     sendError(res, err, 'Failed to update trim approval.');
   }
 });
 
 app.delete('/api/trims-approvals/:id', requireAuth, async (req: AuthRequest, res) => {
-  if (!(await checkPermission(req, res, 'trims', 'canDelete'))) return;
+  if (
+    !(await checkAnyPermission(req, res, [
+      { moduleKey: 'trims', action: 'canDelete' },
+      { moduleKey: 'orders', action: 'canDelete' },
+    ]))
+  ) {
+    return;
+  }
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {

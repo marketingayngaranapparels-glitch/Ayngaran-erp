@@ -18,12 +18,15 @@ import {
   formatCurrency,
   formatNumber,
   ORDER_STATUSES,
+  TRIM_TYPES,
+  TRIM_UNITS,
 } from '../../lib/erp-constants.ts';
 import { exportOrderSheetPdf, exportToCsv } from '../../lib/export-utils.ts';
 import {
   btnDanger,
   btnPrimary,
   btnSecondary,
+  ConfirmDeleteModal,
   DetailGrid,
   FormField,
   inputClass,
@@ -65,6 +68,33 @@ interface OrderRow {
   merchandiserName: string;
   notes: string;
   items: OrderItem[];
+  trimsCount?: number;
+  trimsApprovedCount?: number;
+  trimsSummary?: string[];
+}
+
+interface OrderTrimRow {
+  id: number;
+  orderId: number | null;
+  styleNumber: string;
+  itemName: string;
+  trimType: string;
+  colourSpec: string;
+  unit: string;
+  qtyPerGarment: number;
+  totalRequiredQty: number;
+  supplierId: number | null;
+  supplierName?: string;
+  submissionDate: string;
+  approvalDate: string;
+  status: string;
+  comments: string;
+}
+
+interface SupplierSummary {
+  id: number;
+  companyName: string;
+  category: string;
 }
 
 interface BuyerSummary {
@@ -123,6 +153,7 @@ export function OrdersView({
 }) {
   const [orders, setOrders] = useState<OrderRow[]>([]);
   const [buyers, setBuyers] = useState<BuyerSummary[]>([]);
+  const [suppliers, setSuppliers] = useState<SupplierSummary[]>([]);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
 
@@ -131,6 +162,11 @@ export function OrdersView({
   const [editingOrderNo, setEditingOrderNo] = useState('');
   const [form, setForm] = useState<Partial<OrderRow>>({});
   const [items, setItems] = useState<OrderItem[]>([]);
+
+  // Quick trims checklist inside Create/Edit Order modal
+  const [selectedOrderTrims, setSelectedOrderTrims] = useState<string[]>([]);
+  const [customChecklistTrim, setCustomChecklistTrim] = useState('');
+  const [trimsChecklistOpen, setTrimsChecklistOpen] = useState(true);
 
   const [createNewBuyer, setCreateNewBuyer] = useState(false);
   const [buyerDraft, setBuyerDraft] = useState<NewBuyerDraft>(EMPTY_BUYER_DRAFT);
@@ -143,20 +179,77 @@ export function OrdersView({
   const [deleteLinkedWarning, setDeleteLinkedWarning] = useState<string>('');
   const [deleting, setDeleting] = useState(false);
 
+  // Order-wise trims inside Order Details View modal
+  const [orderTrims, setOrderTrims] = useState<OrderTrimRow[]>([]);
+  const [orderTrimsLoading, setOrderTrimsLoading] = useState(false);
+  const [orderTrimsRestricted, setOrderTrimsRestricted] = useState(false);
+  const [orderTrimModalOpen, setOrderTrimModalOpen] = useState(false);
+  const [editingOrderTrimId, setEditingOrderTrimId] = useState<number | null>(null);
+  const [orderTrimCustomType, setOrderTrimCustomType] = useState(false);
+  const [orderTrimForm, setOrderTrimForm] = useState({
+    trimType: TRIM_TYPES[0] as string,
+    itemName: '',
+    styleNumber: '',
+    colourSpec: '',
+    unit: 'pcs',
+    qtyPerGarment: 1,
+    totalRequiredQty: 0,
+    supplierId: '',
+    status: 'Pending',
+    comments: '',
+  });
+  const [orderTrimSaving, setOrderTrimSaving] = useState(false);
+  const [orderTrimError, setOrderTrimError] = useState('');
+  const [viewingOrderTrim, setViewingOrderTrim] = useState<OrderTrimRow | null>(null);
+  const [deletingOrderTrim, setDeletingOrderTrim] = useState<OrderTrimRow | null>(null);
+  const [deletingOrderTrimBusy, setDeletingOrderTrimBusy] = useState(false);
+
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [modalError, setModalError] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   async function load() {
-    const [oRes, bRes] = await Promise.all([authFetch('/api/orders'), authFetch('/api/buyers')]);
+    const [oRes, bRes, sRes] = await Promise.all([
+      authFetch('/api/orders'),
+      authFetch('/api/buyers'),
+      authFetch('/api/suppliers'),
+    ]);
     if (oRes.ok) setOrders(await oRes.json());
     if (bRes.ok) setBuyers(await bRes.json());
+    if (sRes.ok) setSuppliers(await sRes.json());
+  }
+
+  async function loadOrderTrims(orderId: number) {
+    setOrderTrimsLoading(true);
+    setOrderTrimsRestricted(false);
+    try {
+      const res = await authFetch(`/api/trims-approvals?orderId=${orderId}`);
+      if (res.status === 403) {
+        setOrderTrims([]);
+        setOrderTrimsRestricted(true);
+        return;
+      }
+      if (res.ok) {
+        setOrderTrims(await res.json());
+      }
+    } finally {
+      setOrderTrimsLoading(false);
+    }
   }
 
   useEffect(() => {
     void load();
   }, []);
+
+  useEffect(() => {
+    if (viewingOrder) {
+      void loadOrderTrims(viewingOrder.id);
+    } else {
+      setOrderTrims([]);
+      setOrderTrimsRestricted(false);
+    }
+  }, [viewingOrder?.id]);
 
   function resetModalState() {
     setEditingOrderId(null);
@@ -164,6 +257,8 @@ export function OrdersView({
     setCreateNewBuyer(false);
     setBuyerDraft(EMPTY_BUYER_DRAFT);
     setExtractMeta(null);
+    setSelectedOrderTrims([]);
+    setCustomChecklistTrim('');
     setModalError('');
   }
 
@@ -219,6 +314,7 @@ export function OrdersView({
             },
           ],
     );
+    setSelectedOrderTrims(Array.isArray(order.trimsSummary) ? [...order.trimsSummary] : []);
     setModalOpen(true);
   }
 
@@ -402,11 +498,32 @@ export function OrdersView({
         return;
       }
 
+      const savedOrderId = editingOrderId ?? Number(json.id);
+      const pendingTrim = customChecklistTrim.trim();
+      const trimsToSave = [...selectedOrderTrims];
+      if (pendingTrim && !trimsToSave.some((t) => t.toLowerCase() === pendingTrim.toLowerCase())) {
+        trimsToSave.push(pendingTrim);
+      }
+      if (savedOrderId && trimsToSave.length > 0) {
+        await authFetch('/api/trims-approvals/bulk', {
+          method: 'POST',
+          body: JSON.stringify({
+            orderId: savedOrderId,
+            items: trimsToSave.map((trimType) => ({
+              trimType,
+              itemName: `${trimType} (${form.styleNumber || json.styleNumber || ''})`.trim(),
+              unit: trimType === 'Sewing Thread' ? 'cones' : trimType === 'Master Carton & Packing Tape' ? 'cartons' : 'pcs',
+              qtyPerGarment: 1,
+            })),
+          }),
+        }).catch(() => undefined);
+      }
+
       setModalOpen(false);
       setSuccessMsg(
         editingOrderId
           ? `Order ${editingOrderNo} updated successfully.`
-          : `Order ${json.orderNo || ''} created${extractMeta ? ' from PDF order sheet' : ''}.`,
+          : `Order ${json.orderNo || ''} created${extractMeta ? ' from PDF order sheet' : ''}${trimsToSave.length > 0 ? ` with ${trimsToSave.length} trims linked` : ''}.`,
       );
       await load();
     } catch (err) {
@@ -414,6 +531,111 @@ export function OrdersView({
     } finally {
       setSaving(false);
     }
+  }
+
+  function openAddOrderTrim(order: OrderRow) {
+    setEditingOrderTrimId(null);
+    setOrderTrimCustomType(false);
+    setOrderTrimError('');
+    setOrderTrimForm({
+      trimType: TRIM_TYPES[0],
+      itemName: '',
+      styleNumber: order.styleNumber || '',
+      colourSpec: order.colour || '',
+      unit: 'pcs',
+      qtyPerGarment: 1,
+      totalRequiredQty: order.orderQty || 0,
+      supplierId: '',
+      status: 'Pending',
+      comments: '',
+    });
+    setOrderTrimModalOpen(true);
+  }
+
+  function openEditOrderTrim(tr: OrderTrimRow) {
+    setEditingOrderTrimId(tr.id);
+    setOrderTrimCustomType(!(TRIM_TYPES as readonly string[]).includes(tr.trimType));
+    setOrderTrimError('');
+    setOrderTrimForm({
+      trimType: tr.trimType,
+      itemName: tr.itemName,
+      styleNumber: tr.styleNumber || viewingOrder?.styleNumber || '',
+      colourSpec: tr.colourSpec || '',
+      unit: tr.unit || 'pcs',
+      qtyPerGarment: Number(tr.qtyPerGarment ?? 1),
+      totalRequiredQty: Number(tr.totalRequiredQty ?? 0),
+      supplierId: tr.supplierId ? String(tr.supplierId) : '',
+      status: tr.status || 'Pending',
+      comments: tr.comments || '',
+    });
+    setOrderTrimModalOpen(true);
+  }
+
+  async function handleSaveOrderTrim(e: React.FormEvent) {
+    e.preventDefault();
+    if (!viewingOrder) return;
+    setOrderTrimSaving(true);
+    setOrderTrimError('');
+    try {
+      const autoTotal =
+        orderTrimForm.totalRequiredQty > 0
+          ? Number(orderTrimForm.totalRequiredQty)
+          : Number((viewingOrder.orderQty * Number(orderTrimForm.qtyPerGarment || 0)).toFixed(2));
+      const res = await authFetch(
+        editingOrderTrimId ? `/api/trims-approvals/${editingOrderTrimId}` : '/api/trims-approvals',
+        {
+          method: editingOrderTrimId ? 'PUT' : 'POST',
+          body: JSON.stringify({
+            ...orderTrimForm,
+            orderId: viewingOrder.id,
+            itemName: orderTrimForm.itemName.trim() || `${orderTrimForm.trimType} (${orderTrimForm.styleNumber || viewingOrder.styleNumber})`,
+            supplierId: orderTrimForm.supplierId ? Number(orderTrimForm.supplierId) : null,
+            qtyPerGarment: Number(orderTrimForm.qtyPerGarment || 0),
+            totalRequiredQty: autoTotal,
+          }),
+        },
+      );
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setOrderTrimError(json.error || 'Failed to save trim.');
+        return;
+      }
+      setOrderTrimModalOpen(false);
+      await Promise.all([loadOrderTrims(viewingOrder.id), load()]);
+    } finally {
+      setOrderTrimSaving(false);
+    }
+  }
+
+  async function confirmDeleteOrderTrim() {
+    if (!deletingOrderTrim || !viewingOrder) return;
+    setDeletingOrderTrimBusy(true);
+    try {
+      const res = await authFetch(`/api/trims-approvals/${deletingOrderTrim.id}`, { method: 'DELETE' });
+      if (res.ok) {
+        setDeletingOrderTrim(null);
+        await Promise.all([loadOrderTrims(viewingOrder.id), load()]);
+      }
+    } finally {
+      setDeletingOrderTrimBusy(false);
+    }
+  }
+
+  function toggleChecklistTrim(trimType: string) {
+    setSelectedOrderTrims((prev) =>
+      prev.some((t) => t.toLowerCase() === trimType.toLowerCase())
+        ? prev.filter((t) => t.toLowerCase() !== trimType.toLowerCase())
+        : [...prev, trimType],
+    );
+  }
+
+  function addCustomChecklistTrim() {
+    const val = customChecklistTrim.trim();
+    if (!val) return;
+    if (!selectedOrderTrims.some((t) => t.toLowerCase() === val.toLowerCase())) {
+      setSelectedOrderTrims((prev) => [...prev, val]);
+    }
+    setCustomChecklistTrim('');
   }
 
   async function updateStatus(order: OrderRow, nextStatus: string) {
@@ -602,6 +824,7 @@ export function OrdersView({
                 <th className="px-4 py-2.5 text-left">Order / PO</th>
                 <th className="px-4 py-2.5 text-left">Buyer &amp; Style</th>
                 <th className="px-4 py-2.5 text-left">Fabric Spec</th>
+                <th className="px-4 py-2.5 text-left">Trims</th>
                 <th className="px-4 py-2.5 text-right">Qty</th>
                 <th className="px-4 py-2.5 text-right">Value</th>
                 <th className="px-4 py-2.5 text-left">Shipment</th>
@@ -612,7 +835,7 @@ export function OrdersView({
             <tbody className="divide-y divide-slate-100">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-10 text-center text-sm text-slate-500">
+                  <td colSpan={9} className="px-4 py-10 text-center text-sm text-slate-500">
                     No orders found. Upload a buyer order sheet PDF or create a new order to get started.
                   </td>
                 </tr>
@@ -635,6 +858,23 @@ export function OrdersView({
                       <div>
                         {o.gsm} GSM{o.colour ? ` · ${o.colour}` : ''}
                       </div>
+                    </td>
+                    <td className="px-4 py-3 text-xs whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => setViewingOrder(o)}
+                        className="text-left hover:underline cursor-pointer"
+                        title="View and manage trims for this order"
+                      >
+                        <div className="font-mono font-semibold text-[#0F766E]">
+                          {o.trimsCount ?? 0} {(o.trimsCount ?? 0) === 1 ? 'trim' : 'trims'}
+                        </div>
+                        {(o.trimsCount ?? 0) > 0 && (
+                          <div className="text-[11px] text-slate-500">
+                            {o.trimsApprovedCount ?? 0}/{o.trimsCount ?? 0} approved
+                          </div>
+                        )}
+                      </button>
                     </td>
                     <td className="px-4 py-3 text-right font-mono tabular-nums text-xs whitespace-nowrap">
                       {formatNumber(o.orderQty)} pcs
@@ -1060,6 +1300,70 @@ export function OrdersView({
             </div>
           </div>
 
+          {/* Trims Involved Checklist */}
+          <div className="border-t border-slate-200 pt-4 space-y-2.5">
+            <button
+              type="button"
+              onClick={() => setTrimsChecklistOpen((v) => !v)}
+              className="w-full flex items-center justify-between text-left cursor-pointer"
+            >
+              <span className="text-xs font-semibold text-[#0F223D]">
+                Trims Involved in This Order / Style ({selectedOrderTrims.length} selected)
+              </span>
+              <span className="text-xs font-medium text-[#0F766E]">
+                {trimsChecklistOpen ? 'Hide list' : 'Show 20 standard trims'}
+              </span>
+            </button>
+            {trimsChecklistOpen && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-48 overflow-y-auto pr-1">
+                  {Array.from(new Set([...TRIM_TYPES, ...selectedOrderTrims])).map((trim) => {
+                    const checked = selectedOrderTrims.some((t) => t.toLowerCase() === trim.toLowerCase());
+                    return (
+                      <label
+                        key={trim}
+                        className={`flex items-center gap-2 px-2 py-1.5 rounded border text-xs cursor-pointer ${
+                          checked
+                            ? 'bg-teal-50 border-[#0F766E]/50 text-[#0F223D] font-medium'
+                            : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleChecklistTrim(trim)}
+                          className="rounded border-slate-300 text-[#0F766E]"
+                        />
+                        <span className="truncate">{trim}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    className={inputClass}
+                    value={customChecklistTrim}
+                    onChange={(e) => setCustomChecklistTrim(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addCustomChecklistTrim();
+                      }
+                    }}
+                    placeholder="Add custom trim item (e.g. Metal Rivet, Velvet Tape)..."
+                  />
+                  <button type="button" onClick={addCustomChecklistTrim} className={`${btnSecondary} whitespace-nowrap shrink-0`}>
+                    <Plus className="w-3.5 h-3.5" /> Add
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Checked trims are automatically linked to this order &amp; style. Set colour specs, suppliers, and qty/pc inside Order Details.
+                </p>
+              </div>
+            )}
+          </div>
+
           <FormField label="Production Notes">
             <textarea
               rows={2}
@@ -1155,7 +1459,7 @@ export function OrdersView({
         open={Boolean(viewingOrder)}
         title={viewingOrder ? `Order Details — ${viewingOrder.orderNo}` : 'Order Details'}
         onClose={() => setViewingOrder(null)}
-        maxWidth="max-w-2xl"
+        maxWidth="max-w-4xl"
       >
         {viewingOrder && (
           <div className="space-y-5">
@@ -1208,6 +1512,96 @@ export function OrdersView({
                 </div>
               </div>
             )}
+
+            {/* Order-Wise & Style-Wise Trims Involved */}
+            <div className="border-t border-slate-200 pt-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-[#0F223D]">
+                    Order-Wise &amp; Style-Wise Trims Involved
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Style {viewingOrder.styleNumber} · {formatNumber(viewingOrder.orderQty)} pcs total order qty
+                  </div>
+                </div>
+                {!orderTrimsRestricted && (canEdit || canCreate) && (
+                  <button
+                    type="button"
+                    onClick={() => openAddOrderTrim(viewingOrder)}
+                    className={`${btnSecondary} border-[#0F766E]/40 text-[#0F766E] hover:bg-teal-50`}
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add trim to order
+                  </button>
+                )}
+              </div>
+
+              {orderTrimsRestricted ? (
+                (viewingOrder.trimsSummary ?? []).length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {(viewingOrder.trimsSummary ?? []).map((t) => (
+                      <span key={t} className="px-2 py-1 rounded bg-slate-100 border border-slate-200 text-xs text-[#0F223D]">
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500">No trims listed for this order yet.</p>
+                )
+              ) : orderTrimsLoading ? (
+                <div className="py-4 text-xs text-slate-500 flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> Loading order trims...
+                </div>
+              ) : orderTrims.length === 0 ? (
+                <div className="p-4 rounded-md border border-dashed border-slate-300 bg-slate-50/50 text-xs text-slate-500 text-center">
+                  No trims assigned to this order yet. Click &ldquo;Add trim to order&rdquo; to list every label, thread, button, zipper, polybag, and carton required.
+                </div>
+              ) : (
+                <div className="border border-slate-200 rounded-md overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                      <tr>
+                        <th className="px-3 py-2 text-left">Trim Type / Item</th>
+                        <th className="px-3 py-2 text-left">Style</th>
+                        <th className="px-3 py-2 text-left">Colour / Spec</th>
+                        <th className="px-3 py-2 text-left">Supplier</th>
+                        <th className="px-3 py-2 text-right">Qty/pc · Total</th>
+                        <th className="px-3 py-2 text-left">Status</th>
+                        <th className="px-3 py-2 text-right whitespace-nowrap">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {orderTrims.map((tr) => (
+                        <tr key={tr.id} className="hover:bg-slate-50/60">
+                          <td className="px-3 py-2">
+                            <div className="font-semibold text-[#0F223D]">{tr.trimType}</div>
+                            <div className="text-slate-500">{tr.itemName}</div>
+                          </td>
+                          <td className="px-3 py-2 font-mono text-slate-600">{tr.styleNumber || viewingOrder.styleNumber}</td>
+                          <td className="px-3 py-2 text-slate-600">{tr.colourSpec || '—'}</td>
+                          <td className="px-3 py-2 text-slate-700">{tr.supplierName || '—'}</td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                            <div className="font-semibold text-[#0F223D]">
+                              {formatNumber(tr.totalRequiredQty, tr.unit === 'kg' ? 1 : 0)} {tr.unit || 'pcs'}
+                            </div>
+                            <div className="text-slate-400">{tr.qtyPerGarment}/pc</div>
+                          </td>
+                          <td className="px-3 py-2"><StatusText status={tr.status} /></td>
+                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                            <RowActionButtons
+                              label={tr.itemName}
+                              onView={() => setViewingOrderTrim(tr)}
+                              onEdit={canEdit ? () => openEditOrderTrim(tr) : undefined}
+                              onDelete={canDelete ? () => setDeletingOrderTrim(tr) : undefined}
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
             <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-200">
               <button type="button" onClick={() => exportOrderSheetPdf(viewingOrder)} className={btnSecondary}>
                 <FileDown className="w-3.5 h-3.5" /> Download PDF
@@ -1232,6 +1626,238 @@ export function OrdersView({
           </div>
         )}
       </Modal>
+
+      {/* Add / Edit Trim Inside Order Details */}
+      <Modal
+        open={orderTrimModalOpen}
+        title={editingOrderTrimId ? 'Edit Order Trim' : `Add Trim to ${viewingOrder?.orderNo ?? 'Order'}`}
+        onClose={() => setOrderTrimModalOpen(false)}
+        maxWidth="max-w-lg"
+      >
+        <form onSubmit={handleSaveOrderTrim} className="space-y-3.5">
+          {orderTrimError && (
+            <div className="p-2.5 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-800">{orderTrimError}</div>
+          )}
+          <div className="grid sm:grid-cols-2 gap-3">
+            <FormField label="Trim Type" required>
+              {!orderTrimCustomType ? (
+                <select
+                  className={selectClass}
+                  value={(TRIM_TYPES as readonly string[]).includes(orderTrimForm.trimType) ? orderTrimForm.trimType : ''}
+                  onChange={(e) => {
+                    if (e.target.value === '__CUSTOM__') {
+                      setOrderTrimCustomType(true);
+                      setOrderTrimForm({ ...orderTrimForm, trimType: '' });
+                    } else {
+                      setOrderTrimForm({
+                        ...orderTrimForm,
+                        trimType: e.target.value,
+                        itemName: orderTrimForm.itemName || `${e.target.value} (${orderTrimForm.styleNumber || viewingOrder?.styleNumber || ''})`.trim(),
+                      });
+                    }
+                  }}
+                >
+                  {TRIM_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+                  <option value="__CUSTOM__">+ Custom trim item...</option>
+                </select>
+              ) : (
+                <div className="flex gap-1.5">
+                  <input
+                    className={inputClass}
+                    required
+                    value={orderTrimForm.trimType}
+                    onChange={(e) => setOrderTrimForm({ ...orderTrimForm, trimType: e.target.value })}
+                    placeholder="Custom trim type"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOrderTrimCustomType(false);
+                      setOrderTrimForm({ ...orderTrimForm, trimType: TRIM_TYPES[0] });
+                    }}
+                    className={`${btnSecondary} px-2 shrink-0`}
+                  >
+                    List
+                  </button>
+                </div>
+              )}
+            </FormField>
+            <FormField label="Style Number">
+              <input
+                className={inputClass}
+                value={orderTrimForm.styleNumber}
+                onChange={(e) => setOrderTrimForm({ ...orderTrimForm, styleNumber: e.target.value })}
+              />
+            </FormField>
+          </div>
+          <FormField label="Item Name / Description" required>
+            <input
+              className={inputClass}
+              required
+              value={orderTrimForm.itemName}
+              onChange={(e) => setOrderTrimForm({ ...orderTrimForm, itemName: e.target.value })}
+              placeholder="e.g. Satin Care Label with Wash Symbols"
+            />
+          </FormField>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <FormField label="Colour / Size / Spec">
+              <input
+                className={inputClass}
+                value={orderTrimForm.colourSpec}
+                onChange={(e) => setOrderTrimForm({ ...orderTrimForm, colourSpec: e.target.value })}
+                placeholder="e.g. Black on White, 30x60mm"
+              />
+            </FormField>
+            <FormField label="Trims Supplier">
+              <select
+                className={selectClass}
+                value={orderTrimForm.supplierId}
+                onChange={(e) => setOrderTrimForm({ ...orderTrimForm, supplierId: e.target.value })}
+              >
+                <option value="">Select supplier</option>
+                {suppliers.filter((s) => s.category === 'Trims').length > 0 && (
+                  <optgroup label="Trims Department">
+                    {suppliers
+                      .filter((s) => s.category === 'Trims')
+                      .map((s) => <option key={s.id} value={String(s.id)}>{s.companyName}</option>)}
+                  </optgroup>
+                )}
+                {suppliers.filter((s) => s.category !== 'Trims').length > 0 && (
+                  <optgroup label="Other Departments">
+                    {suppliers
+                      .filter((s) => s.category !== 'Trims')
+                      .map((s) => <option key={s.id} value={String(s.id)}>{s.companyName} ({s.category})</option>)}
+                  </optgroup>
+                )}
+              </select>
+            </FormField>
+          </div>
+          <div className="grid sm:grid-cols-3 gap-3">
+            <FormField label="Qty / Garment">
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                className={inputClass}
+                value={orderTrimForm.qtyPerGarment}
+                onChange={(e) => {
+                  const q = Number(e.target.value);
+                  setOrderTrimForm({
+                    ...orderTrimForm,
+                    qtyPerGarment: q,
+                    totalRequiredQty: viewingOrder ? Number((viewingOrder.orderQty * q).toFixed(2)) : orderTrimForm.totalRequiredQty,
+                  });
+                }}
+              />
+            </FormField>
+            <FormField label="Unit">
+              <select
+                className={selectClass}
+                value={orderTrimForm.unit}
+                onChange={(e) => setOrderTrimForm({ ...orderTrimForm, unit: e.target.value })}
+              >
+                {TRIM_UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
+              </select>
+            </FormField>
+            <FormField label="Total Required Qty">
+              <input
+                type="number"
+                step="0.1"
+                min="0"
+                className={inputClass}
+                value={orderTrimForm.totalRequiredQty}
+                onChange={(e) => setOrderTrimForm({ ...orderTrimForm, totalRequiredQty: Number(e.target.value) })}
+              />
+            </FormField>
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <FormField label="Approval Status">
+              <select
+                className={selectClass}
+                value={orderTrimForm.status}
+                onChange={(e) => setOrderTrimForm({ ...orderTrimForm, status: e.target.value })}
+              >
+                <option>Pending</option>
+                <option>Submitted</option>
+                <option>Approved</option>
+                <option>Rejected</option>
+              </select>
+            </FormField>
+            <FormField label="Placement / Comments">
+              <input
+                className={inputClass}
+                value={orderTrimForm.comments}
+                onChange={(e) => setOrderTrimForm({ ...orderTrimForm, comments: e.target.value })}
+              />
+            </FormField>
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+            <button type="button" onClick={() => setOrderTrimModalOpen(false)} className={btnSecondary}>Cancel</button>
+            <button type="submit" disabled={orderTrimSaving} className={btnPrimary}>
+              {orderTrimSaving ? 'Saving...' : editingOrderTrimId ? 'Save changes' : 'Add trim'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* View Single Order Trim Details */}
+      <Modal
+        open={Boolean(viewingOrderTrim)}
+        title={viewingOrderTrim ? `Trim Details — ${viewingOrderTrim.trimType}` : 'Trim Details'}
+        onClose={() => setViewingOrderTrim(null)}
+        maxWidth="max-w-md"
+      >
+        {viewingOrderTrim && (
+          <div className="space-y-4">
+            <DetailGrid
+              items={[
+                { label: 'Order No', value: viewingOrder?.orderNo ?? '', mono: true },
+                { label: 'Style Number', value: viewingOrderTrim.styleNumber, mono: true },
+                { label: 'Trim Type', value: viewingOrderTrim.trimType },
+                { label: 'Status', value: <StatusText status={viewingOrderTrim.status} /> },
+                { label: 'Item Name', value: viewingOrderTrim.itemName, span: true },
+                { label: 'Colour / Spec', value: viewingOrderTrim.colourSpec },
+                { label: 'Supplier', value: viewingOrderTrim.supplierName },
+                { label: 'Qty / Garment', value: `${viewingOrderTrim.qtyPerGarment} ${viewingOrderTrim.unit}`, mono: true },
+                { label: 'Total Required Qty', value: `${formatNumber(viewingOrderTrim.totalRequiredQty, viewingOrderTrim.unit === 'kg' ? 1 : 0)} ${viewingOrderTrim.unit}`, mono: true },
+                { label: 'Submitted Date', value: viewingOrderTrim.submissionDate, mono: true },
+                { label: 'Approval Date', value: viewingOrderTrim.approvalDate, mono: true },
+                { label: 'Placement / Comments', value: viewingOrderTrim.comments, span: true },
+              ]}
+            />
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const t = viewingOrderTrim;
+                    setViewingOrderTrim(null);
+                    openEditOrderTrim(t);
+                  }}
+                  className={btnPrimary}
+                >
+                  <Pencil className="w-3.5 h-3.5" /> Edit trim
+                </button>
+              )}
+              <button type="button" onClick={() => setViewingOrderTrim(null)} className={btnSecondary}>Close</button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <ConfirmDeleteModal
+        open={Boolean(deletingOrderTrim)}
+        title="Remove Trim from Order"
+        entityLabel={
+          <>
+            trim <span className="font-semibold text-[#0F223D]">{deletingOrderTrim?.itemName}</span>
+          </>
+        }
+        buttonLabel="Remove trim"
+        busy={deletingOrderTrimBusy}
+        onClose={() => setDeletingOrderTrim(null)}
+        onConfirm={() => void confirmDeleteOrderTrim()}
+      />
     </div>
   );
 }
