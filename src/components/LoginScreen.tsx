@@ -141,21 +141,14 @@ export function LoginScreen({
         </div>
 
         <div className="my-auto py-8 max-w-sm w-full mx-auto">
-          <h2 className="font-display text-2xl font-semibold text-[#0F223D] tracking-tight">
-            Sign in to workspace
-          </h2>
-          <p className="mt-1.5 text-sm text-slate-500">
-            Buyers and merchandisers can sign in with their assigned username and password. Admins can also continue with Google.
-          </p>
-
           {(error || localError) && (
-            <div className="mt-4 p-3 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-800">
+            <div className="mb-4 p-3 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-800">
               {error || localError}
             </div>
           )}
 
           {/* Username + Password Login Form */}
-          <form onSubmit={handlePasswordSubmit} className="mt-6 space-y-3.5">
+          <form onSubmit={handlePasswordSubmit} className="space-y-3.5">
             <div>
               <label htmlFor="erp-username" className="block text-xs font-medium text-slate-700 mb-1">
                 Username or Email

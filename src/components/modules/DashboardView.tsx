@@ -22,7 +22,7 @@ import {
   StatusText,
 } from '../ui/Primitives.tsx';
 
-const COMPANY_PROFILE_COVER = '/assets/aistudio/company_profile_cover.jpg';
+const OFFICIAL_LOGO = '/assets/aistudio/ayngaran_logo_1bf2023c.jpeg';
 const COMPANY_PROFILE_PDF = '/assets/aistudio/AYNGARAN_APPARELS_-_PROFILE._574b9bd1.pdf';
 
 interface DashboardData {
@@ -161,69 +161,43 @@ export function DashboardView({
         }
       />
 
-      {/* Ayngaran Apparels Company Profile Cover Hero */}
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden shadow-xs grid lg:grid-cols-12">
-        <div className="lg:col-span-7 bg-[#0A1628] flex items-center justify-center overflow-hidden">
-          <img
-            src={COMPANY_PROFILE_COVER}
-            alt="Ayngaran Apparels Company Profile — Since 2005"
-            className="w-full h-full object-contain max-h-[380px]"
-          />
-        </div>
-        <div className="lg:col-span-5 bg-[#0F223D] text-white p-6 flex flex-col justify-between gap-5">
+      {/* Solid Company Brand Banner */}
+      <div className="bg-[#0F223D] rounded-lg px-6 py-7 sm:px-8 sm:py-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-6">
+        <div className="flex items-center gap-5">
+          <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-white p-1.5 shrink-0 flex items-center justify-center overflow-hidden">
+            <img
+              src={OFFICIAL_LOGO}
+              alt="Ayngaran Apparels official logo"
+              className="w-full h-full object-contain rounded-full"
+            />
+          </div>
           <div>
-            <div className="text-[11px] font-medium text-teal-300 tracking-wide uppercase">
-              Tiruppur, Tamil Nadu · Since 2005
-            </div>
-            <h2 className="mt-1.5 font-display text-2xl font-semibold tracking-tight text-white">
+            <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-wide text-white uppercase">
               Ayngaran Apparels
             </h2>
-            <p className="mt-2 text-xs text-slate-300 leading-relaxed">
-              Where quality meets innovation—manufacturing men&apos;s, women&apos;s, and kids&apos;
-              knitwear for global export brands with sustainable practices.
+            <p className="mt-1 text-xs sm:text-sm text-teal-300 font-medium">
+              Tiruppur, Tamil Nadu · Since 2005
+            </p>
+            <p className="mt-1.5 text-xs text-slate-300">
+              20+ Years · 6M Garments/Year · 400+ Skilled Team · Sedex · GOTS · Bureau Veritas
             </p>
           </div>
-
-          <div className="grid grid-cols-2 gap-3 border-t border-b border-white/15 py-4">
-            <div>
-              <div className="font-mono text-xl font-semibold text-white tabular-nums">20+</div>
-              <div className="text-[11px] text-slate-300">Years of expertise</div>
-            </div>
-            <div>
-              <div className="font-mono text-xl font-semibold text-teal-300 tabular-nums">6M</div>
-              <div className="text-[11px] text-slate-300">Garments per year</div>
-            </div>
-            <div>
-              <div className="font-mono text-xl font-semibold text-white tabular-nums">400+</div>
-              <div className="text-[11px] text-slate-300">Skilled professionals</div>
-            </div>
-            <div>
-              <div className="font-mono text-xl font-semibold text-white tabular-nums">300</div>
-              <div className="text-[11px] text-slate-300">Modern machines</div>
-            </div>
-          </div>
-
-          <div className="space-y-3">
-            <div className="text-[11px] text-slate-300">
-              <span className="text-slate-400">Certified:</span> Sedex · GOTS · Bureau Veritas · Disney FAMA · NBCU
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => setProfileOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <FileText className="w-3.5 h-3.5" /> View Profile
-              </button>
-              <a
-                href={COMPANY_PROFILE_PDF}
-                download="Ayngaran_Apparels_Company_Profile.pdf"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-white/25 hover:bg-white/10 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
-              >
-                <Download className="w-3.5 h-3.5" /> Download PDF
-              </a>
-            </div>
-          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setProfileOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <FileText className="w-3.5 h-3.5" /> View Profile
+          </button>
+          <a
+            href={COMPANY_PROFILE_PDF}
+            download="Ayngaran_Apparels_Company_Profile.pdf"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-white/25 hover:bg-white/10 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" /> Download PDF
+          </a>
         </div>
       </div>
 
