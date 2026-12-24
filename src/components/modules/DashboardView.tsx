@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Sparkles, RefreshCw, AlertTriangle, Loader2 } from 'lucide-react';
+import { Sparkles, RefreshCw, AlertTriangle, Loader2, FileText, Download } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { formatCurrency, formatNumber, PRODUCTION_STAGES } from '../../lib/erp-constants.ts';
 import {
@@ -16,10 +16,14 @@ import {
   btnTeal,
   inputClass,
   KpiCard,
+  Modal,
   PageHeader,
   selectClass,
   StatusText,
 } from '../ui/Primitives.tsx';
+
+const COMPANY_PROFILE_COVER = '/assets/aistudio/company_profile_cover.jpg';
+const COMPANY_PROFILE_PDF = '/assets/aistudio/AYNGARAN_APPARELS_-_PROFILE._574b9bd1.pdf';
 
 interface DashboardData {
   kpis: {
@@ -97,6 +101,7 @@ export function DashboardView({
   const [aiQuestion, setAiQuestion] = useState('');
   const [aiInsight, setAiInsight] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
 
   async function loadDashboard() {
     setLoading(true);
@@ -155,6 +160,72 @@ export function DashboardView({
           </button>
         }
       />
+
+      {/* Ayngaran Apparels Company Profile Cover Hero */}
+      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden shadow-xs grid lg:grid-cols-12">
+        <div className="lg:col-span-7 bg-[#0A1628] flex items-center justify-center overflow-hidden">
+          <img
+            src={COMPANY_PROFILE_COVER}
+            alt="Ayngaran Apparels Company Profile — Since 2005"
+            className="w-full h-full object-contain max-h-[380px]"
+          />
+        </div>
+        <div className="lg:col-span-5 bg-[#0F223D] text-white p-6 flex flex-col justify-between gap-5">
+          <div>
+            <div className="text-[11px] font-medium text-teal-300 tracking-wide uppercase">
+              Tiruppur, Tamil Nadu · Since 2005
+            </div>
+            <h2 className="mt-1.5 font-display text-2xl font-semibold tracking-tight text-white">
+              Ayngaran Apparels
+            </h2>
+            <p className="mt-2 text-xs text-slate-300 leading-relaxed">
+              Where quality meets innovation—manufacturing men&apos;s, women&apos;s, and kids&apos;
+              knitwear for global export brands with sustainable practices.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 border-t border-b border-white/15 py-4">
+            <div>
+              <div className="font-mono text-xl font-semibold text-white tabular-nums">20+</div>
+              <div className="text-[11px] text-slate-300">Years of expertise</div>
+            </div>
+            <div>
+              <div className="font-mono text-xl font-semibold text-teal-300 tabular-nums">6M</div>
+              <div className="text-[11px] text-slate-300">Garments per year</div>
+            </div>
+            <div>
+              <div className="font-mono text-xl font-semibold text-white tabular-nums">400+</div>
+              <div className="text-[11px] text-slate-300">Skilled professionals</div>
+            </div>
+            <div>
+              <div className="font-mono text-xl font-semibold text-white tabular-nums">300</div>
+              <div className="text-[11px] text-slate-300">Modern machines</div>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <div className="text-[11px] text-slate-300">
+              <span className="text-slate-400">Certified:</span> Sedex · GOTS · Bureau Veritas · Disney FAMA · NBCU
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setProfileOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <FileText className="w-3.5 h-3.5" /> View Profile
+              </button>
+              <a
+                href={COMPANY_PROFILE_PDF}
+                download="Ayngaran_Apparels_Company_Profile.pdf"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-white/25 hover:bg-white/10 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" /> Download PDF
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* Filter Bar */}
       <div className="bg-white border border-slate-200 rounded-lg p-3.5 grid grid-cols-2 md:grid-cols-5 gap-3">
@@ -493,6 +564,36 @@ export function DashboardView({
           )}
         </div>
       </div>
+
+      {/* Inline Company Profile PDF Modal */}
+      <Modal
+        open={profileOpen}
+        title="Ayngaran Apparels — Company Profile (Since 2005)"
+        onClose={() => setProfileOpen(false)}
+        maxWidth="max-w-5xl"
+      >
+        <div className="space-y-3">
+          <div className="w-full h-[70vh] border border-slate-200 rounded-md overflow-hidden bg-slate-100">
+            <iframe
+              src={COMPANY_PROFILE_PDF}
+              title="Ayngaran Apparels Company Profile PDF"
+              className="w-full h-full"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <a
+              href={COMPANY_PROFILE_PDF}
+              download="Ayngaran_Apparels_Company_Profile.pdf"
+              className={btnTeal}
+            >
+              <Download className="w-3.5 h-3.5" /> Download PDF
+            </a>
+            <button type="button" onClick={() => setProfileOpen(false)} className={btnSecondary}>
+              Close
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }
