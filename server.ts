@@ -87,7 +87,7 @@ async function logActivity(
   try {
     await db.insert(activityLogs).values({
       userId: req.erpUser?.id ?? null,
-      userEmail: req.erpUser?.email ?? req.user?.email ?? 'unknown',
+      userEmail: req.erpUser?.username || req.erpUser?.email || 'unknown',
       userRole: req.erpUser?.role ?? '',
       moduleKey,
       action,
@@ -284,7 +284,174 @@ const publicUserColumns = {
   updatedAt: users.updatedAt,
 };
 
-// Local username + password login for Buyer & Merchandiser / staff accounts
+// Check whether the single Admin Unique ID & password has been configured yet
+app.get('/api/auth/setup-status', async (_req, res) => {
+  try {
+    const admins = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(
+        sql`${users.role} = 'Managing Director' AND ${users.passwordHash} <> '' AND coalesce(${users.username}, '') <> ''`,
+      )
+      .limit(1);
+    res.json({ adminConfigured: admins.length > 0 });
+  } catch (err) {
+    sendError(res, err, 'Failed to check setup status.');
+  }
+});
+
+// One-time first-run Admin Unique ID + password setup (locks automatically once claimed)
+app.post('/api/auth/setup-admin', async (req, res) => {
+  try {
+    const existingAdmins = await db
+      .select()
+      .from(users)
+      .where(eq(users.role, 'Managing Director'))
+      .orderBy(users.id);
+
+    const alreadyConfigured = existingAdmins.some(
+      (u) => Boolean(u.passwordHash) && Boolean(u.username),
+    );
+    if (alreadyConfigured) {
+      res.status(403).json({
+        error: 'Admin login is already configured. Please sign in with your Unique ID and password.',
+      });
+      return;
+    }
+
+    const username = sanitizeUsername(String(req.body?.username ?? ''));
+    if (!isValidUsername(username)) {
+      res.status(400).json({
+        error: 'Admin Unique ID must be 3–48 characters using lowercase letters, numbers, dots, underscores, or hyphens.',
+      });
+      return;
+    }
+
+    const password = String(req.body?.password ?? '');
+    if (password.length < 6) {
+      res.status(400).json({ error: 'Admin password must be at least 6 characters.' });
+      return;
+    }
+
+    const fullName = String(req.body?.fullName ?? '').trim() || 'Ayngaran Admin';
+    const rawEmail = String(req.body?.email ?? '').trim().toLowerCase();
+    const email = rawEmail || `${username}@ayngaranapparels.local`;
+    const passwordHash = hashPassword(password);
+
+    const adminRow = await db.transaction(async (tx) => {
+      // Re-check inside transaction to avoid concurrent first-run claims
+      const lockedAdmins = await tx
+        .select()
+        .from(users)
+        .where(eq(users.role, 'Managing Director'))
+        .orderBy(users.id);
+
+      if (lockedAdmins.some((u) => Boolean(u.passwordHash) && Boolean(u.username))) {
+        return null;
+      }
+
+      const dupUser = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(sql`lower(coalesce(${users.username}, '')) = ${username}`)
+        .limit(1);
+      if (dupUser.length > 0 && (!lockedAdmins[0] || dupUser[0].id !== lockedAdmins[0].id)) {
+        throw new Error(`USERNAME_TAKEN:${username}`);
+      }
+
+      let primary: typeof users.$inferSelect;
+      if (lockedAdmins.length > 0) {
+        const [updated] = await tx
+          .update(users)
+          .set({
+            username,
+            passwordHash,
+            fullName,
+            email,
+            department: 'Management',
+            authProvider: 'local',
+            isActive: true,
+            updatedAt: new Date(),
+          })
+          .where(eq(users.id, lockedAdmins[0].id))
+          .returning();
+        primary = updated;
+
+        // Clean up any extra passwordless duplicate MD rows
+        for (const extra of lockedAdmins.slice(1)) {
+          if (!extra.passwordHash) {
+            await tx.update(activityLogs).set({ userId: primary.id }).where(eq(activityLogs.userId, extra.id));
+            await tx.delete(users).where(eq(users.id, extra.id));
+          }
+        }
+      } else {
+        const [inserted] = await tx
+          .insert(users)
+          .values({
+            uid: `local_${crypto.randomBytes(12).toString('hex')}`,
+            username,
+            passwordHash,
+            fullName,
+            email,
+            role: 'Managing Director',
+            department: 'Management',
+            authProvider: 'local',
+            isActive: true,
+          })
+          .returning();
+        primary = inserted;
+      }
+      return primary;
+    });
+
+    if (!adminRow) {
+      res.status(403).json({
+        error: 'Admin login is already configured. Please sign in with your Unique ID and password.',
+      });
+      return;
+    }
+
+    await ensureRolePermissionsSeeded();
+    const permissions = await getPermissionsForRole(adminRow.role);
+    const token = signLocalToken(adminRow.id, adminRow.uid, adminRow.passwordHash);
+
+    await db.insert(activityLogs).values({
+      userId: adminRow.id,
+      userEmail: adminRow.username || adminRow.email,
+      userRole: adminRow.role,
+      moduleKey: 'auth',
+      action: 'SETUP_ADMIN',
+      entityType: 'user',
+      entityId: String(adminRow.id),
+      details: `Configured single Admin Unique ID: ${username}`,
+    });
+
+    res.status(201).json({
+      token,
+      user: {
+        id: adminRow.id,
+        uid: adminRow.uid,
+        username: adminRow.username,
+        email: adminRow.email,
+        fullName: adminRow.fullName,
+        role: adminRow.role,
+        department: adminRow.department,
+        buyerId: adminRow.buyerId,
+        authProvider: adminRow.authProvider,
+        isActive: adminRow.isActive,
+      },
+      permissions,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('USERNAME_TAKEN:')) {
+      res.status(409).json({ error: `Unique ID "${err.message.split(':')[1]}" is already in use.` });
+      return;
+    }
+    sendError(res, err, 'Failed to set up Admin login.');
+  }
+});
+
+// Local Unique ID + password login for Admin & Merchandiser / staff accounts
 app.post('/api/auth/login', async (req, res) => {
   try {
     const rawUser = String(req.body?.username ?? '').trim().toLowerCase();
@@ -3580,6 +3747,21 @@ app.post('/api/admin/users', requireAuth, async (req: AuthRequest, res) => {
       return;
     }
 
+    // Enforce single Admin (Managing Director) account
+    if (role === 'Managing Director') {
+      const existingAdmin = await db
+        .select({ id: users.id, username: users.username })
+        .from(users)
+        .where(eq(users.role, 'Managing Director'))
+        .limit(1);
+      if (existingAdmin.length > 0) {
+        res.status(400).json({
+          error: 'Only 1 Admin (Managing Director) account is allowed. Create Merchandiser or staff Unique IDs instead.',
+        });
+        return;
+      }
+    }
+
     const fullName = String(body.fullName ?? '').trim();
     const email = String(body.email ?? `${username}@ayngaranapparels.local`).trim().toLowerCase();
     const department =
@@ -3649,6 +3831,91 @@ app.post('/api/admin/users', requireAuth, async (req: AuthRequest, res) => {
     });
   } catch (err) {
     sendError(res, err, 'Failed to create user login.');
+  }
+});
+
+// One-click generator: create unique Merchandiser IDs (default 15, max 50) with random salted passwords
+app.post('/api/admin/users/generate-merchandisers', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'admin', 'canCreate'))) return;
+  try {
+    const requestedCount = Number(req.body?.count ?? 15);
+    const count = Math.min(Math.max(Number.isFinite(requestedCount) ? Math.floor(requestedCount) : 15, 1), 50);
+    const rawPrefix = sanitizeUsername(String(req.body?.prefix ?? 'merch')).replace(/\.+$/g, '') || 'merch';
+
+    const existingUsers = await db
+      .select({ username: users.username })
+      .from(users);
+    const takenUsernames = new Set(
+      existingUsers.map((u) => (u.username || '').toLowerCase()).filter(Boolean),
+    );
+
+    const credentials: Array<{
+      id: number;
+      fullName: string;
+      username: string;
+      password: string;
+      email: string;
+      role: string;
+    }> = [];
+
+    let seq = 1;
+    for (let i = 0; i < count; i++) {
+      let candidate = '';
+      let displaySeq = '';
+      while (!candidate) {
+        const padded = String(seq).padStart(2, '0');
+        const nextId = sanitizeUsername(`${rawPrefix}.${padded}`);
+        seq += 1;
+        if (isValidUsername(nextId) && !takenUsernames.has(nextId)) {
+          candidate = nextId;
+          displaySeq = padded;
+        }
+      }
+      takenUsernames.add(candidate);
+
+      const plainPassword = generateStrongPassword(10);
+      const uid = `local_${crypto.randomBytes(12).toString('hex')}`;
+      const email = `${candidate}@ayngaranapparels.local`;
+      const fullName = `Merchandiser ${displaySeq}`;
+
+      const [created] = await db
+        .insert(users)
+        .values({
+          uid,
+          username: candidate,
+          passwordHash: hashPassword(plainPassword),
+          email,
+          fullName,
+          role: 'Merchandiser',
+          department: 'Merchandising',
+          buyerId: null,
+          authProvider: 'local',
+          isActive: true,
+        })
+        .returning(publicUserColumns);
+
+      credentials.push({
+        id: created.id,
+        fullName,
+        username: candidate,
+        password: plainPassword,
+        email,
+        role: 'Merchandiser',
+      });
+    }
+
+    await logActivity(
+      req,
+      'admin',
+      'BULK_CREATE_MERCH_USERS',
+      'user',
+      '',
+      `Generated ${credentials.length} Merchandiser Unique ID(s) with prefix "${rawPrefix}"`,
+    );
+
+    res.status(201).json({ credentials });
+  } catch (err) {
+    sendError(res, err, 'Failed to generate Merchandiser login IDs.');
   }
 });
 
@@ -3769,7 +4036,7 @@ app.put('/api/admin/users/:id', requireAuth, async (req: AuthRequest, res) => {
       return;
     }
 
-    // Prevent self-lockout for Managing Director
+    // Prevent self-lockout and enforce single Admin account
     if (req.erpUser?.id === id) {
       if (isActive === false) {
         res.status(400).json({ error: 'You cannot deactivate your own admin account.' });
@@ -3777,6 +4044,19 @@ app.put('/api/admin/users/:id', requireAuth, async (req: AuthRequest, res) => {
       }
       if (existing.role === 'Managing Director' && nextRole !== 'Managing Director') {
         res.status(400).json({ error: 'You cannot remove your own Managing Director role.' });
+        return;
+      }
+    }
+    if (existing.role !== 'Managing Director' && nextRole === 'Managing Director') {
+      const existingAdmin = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(sql`${users.role} = 'Managing Director' AND ${users.id} <> ${id}`)
+        .limit(1);
+      if (existingAdmin.length > 0) {
+        res.status(400).json({
+          error: 'Only 1 Admin (Managing Director) account is allowed.',
+        });
         return;
       }
     }
@@ -3904,6 +4184,19 @@ app.delete('/api/admin/users/:id', requireAuth, async (req: AuthRequest, res) =>
     }
     if (req.erpUser?.id === id) {
       res.status(400).json({ error: 'You cannot delete your own active admin account.' });
+      return;
+    }
+    const target = await db
+      .select({ id: users.id, role: users.role })
+      .from(users)
+      .where(eq(users.id, id))
+      .limit(1);
+    if (!target.length) {
+      res.status(404).json({ error: 'User account not found.' });
+      return;
+    }
+    if (target[0].role === 'Managing Director') {
+      res.status(400).json({ error: 'The primary Admin (Managing Director) account cannot be deleted.' });
       return;
     }
     const deleted = await db

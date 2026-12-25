@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
-import { ShieldCheck, ArrowRight, Loader2, Eye, EyeOff, KeyRound } from 'lucide-react';
-import { setLocalSessionToken, signInWithGoogle } from '../lib/firebase.ts';
+import React, { useEffect, useState } from 'react';
+import { ShieldCheck, ArrowRight, Loader2, Eye, EyeOff, KeyRound, UserCheck } from 'lucide-react';
+import { setLocalSessionToken } from '../lib/firebase.ts';
 import type { PermissionSet } from '../lib/erp-constants.ts';
 import { BrandLogo } from './BrandLogo.tsx';
 
@@ -24,21 +24,50 @@ export function LoginScreen({
   error?: string;
   onPasswordLogin: (payload: LoginSuccessPayload) => void;
 }) {
-  const [googleLoading, setGoogleLoading] = useState(false);
-  const [pwdLoading, setPwdLoading] = useState(false);
+  const [checkingSetup, setCheckingSetup] = useState(true);
+  const [adminConfigured, setAdminConfigured] = useState(true);
+
+  const [loading, setLoading] = useState(false);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [localError, setLocalError] = useState('');
 
+  // First-run Admin Setup fields (only shown once when no Admin password exists yet)
+  const [setupFullName, setSetupFullName] = useState('Ayngaran Admin');
+  const [setupUsername, setSetupUsername] = useState('admin');
+  const [setupEmail, setSetupEmail] = useState('marketing.ayngaranapparels@gmail.com');
+  const [setupPassword, setSetupPassword] = useState('');
+  const [setupConfirm, setSetupConfirm] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/setup-status')
+      .then((res) => res.json())
+      .then((json) => {
+        if (!active) return;
+        setAdminConfigured(Boolean(json?.adminConfigured));
+      })
+      .catch(() => {
+        if (!active) return;
+        setAdminConfigured(true);
+      })
+      .finally(() => {
+        if (active) setCheckingSetup(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   async function handlePasswordSubmit(e: React.FormEvent) {
     e.preventDefault();
     setLocalError('');
     if (!username.trim() || !password) {
-      setLocalError('Please enter both username and password.');
+      setLocalError('Please enter both your Unique ID and password.');
       return;
     }
-    setPwdLoading(true);
+    setLoading(true);
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
@@ -47,7 +76,7 @@ export function LoginScreen({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.token || !json.user) {
-        setLocalError(json.error || 'Invalid username or password.');
+        setLocalError(json.error || 'Invalid Unique ID or password.');
         return;
       }
       setLocalSessionToken(json.token);
@@ -55,42 +84,52 @@ export function LoginScreen({
     } catch {
       setLocalError('Unable to reach the server. Please try again.');
     } finally {
-      setPwdLoading(false);
+      setLoading(false);
     }
   }
 
-  async function handleGoogleLogin() {
+  async function handleSetupAdmin(e: React.FormEvent) {
+    e.preventDefault();
     setLocalError('');
-    setGoogleLoading(true);
+    if (!setupUsername.trim() || !setupPassword) {
+      setLocalError('Please enter an Admin Unique ID and password.');
+      return;
+    }
+    if (setupPassword.length < 6) {
+      setLocalError('Admin password must be at least 6 characters.');
+      return;
+    }
+    if (setupPassword !== setupConfirm) {
+      setLocalError('Passwords do not match.');
+      return;
+    }
+    setLoading(true);
     try {
-      await signInWithGoogle();
-    } catch (err: unknown) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code || '')
-          : '';
-      const host = typeof window !== 'undefined' ? window.location.hostname : '';
-      if (code === 'auth/unauthorized-domain') {
-        setLocalError(
-          `This domain (${host}) is not authorised yet in Firebase. Open Firebase Console → Authentication → Settings → Authorised domains, click Add domain, paste "${host}", and try again.`,
-        );
-      } else if (code === 'auth/popup-blocked') {
-        setLocalError(
-          'Your browser blocked the Google sign-in popup. Please allow popups for this site or open the app in a full browser tab, then try again.',
-        );
-      } else if (code === 'auth/operation-not-allowed') {
-        setLocalError(
-          'Google Sign-In is disabled in Firebase. Open Firebase Console → Authentication → Sign-in method and enable Google.',
-        );
-      } else if (code === 'auth/popup-closed-by-user') {
-        setLocalError('Google sign-in popup was closed before finishing. Please try again.');
-      } else {
-        const message =
-          err instanceof Error ? err.message : 'Sign-in was cancelled or failed. Please try again.';
-        setLocalError(message);
+      const res = await fetch('/api/auth/setup-admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fullName: setupFullName.trim() || 'Ayngaran Admin',
+          username: setupUsername.trim(),
+          email: setupEmail.trim(),
+          password: setupPassword,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.token || !json.user) {
+        setLocalError(json.error || 'Unable to create Admin login.');
+        if (res.status === 403) {
+          setAdminConfigured(true);
+        }
+        return;
       }
+      setLocalSessionToken(json.token);
+      setAdminConfigured(true);
+      onPasswordLogin({ user: json.user, permissions: json.permissions ?? {} });
+    } catch {
+      setLocalError('Unable to reach the server. Please try again.');
     } finally {
-      setGoogleLoading(false);
+      setLoading(false);
     }
   }
 
@@ -126,93 +165,181 @@ export function LoginScreen({
             </div>
           )}
 
-          {/* Username + Password Login Form */}
-          <form onSubmit={handlePasswordSubmit} className="space-y-3.5">
-            <div>
-              <label htmlFor="erp-username" className="block text-xs font-medium text-slate-700 mb-1">
-                Username or Email
-              </label>
-              <input
-                id="erp-username"
-                type="text"
-                autoComplete="username"
-                placeholder="e.g. buyer.nordic or revathi.merch"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                className="w-full h-10 px-3 text-sm rounded-md border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
-              />
+          {checkingSetup ? (
+            <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-500">
+              <Loader2 className="w-4 h-4 animate-spin text-[#0F766E]" />
+              Checking workspace login setup...
             </div>
-
-            <div>
-              <label htmlFor="erp-password" className="block text-xs font-medium text-slate-700 mb-1">
-                Password
-              </label>
-              <div className="relative">
-                <input
-                  id="erp-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="current-password"
-                  placeholder="Enter password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full h-10 pl-3 pr-10 text-sm rounded-md border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((v) => !v)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
+          ) : !adminConfigured ? (
+            <form onSubmit={handleSetupAdmin} className="space-y-3.5">
+              <div className="p-3 rounded-md bg-teal-50 border border-teal-200 text-xs text-teal-900">
+                <div className="font-semibold flex items-center gap-1.5 mb-0.5">
+                  <UserCheck className="w-4 h-4 text-[#0F766E]" />
+                  First-Time Admin Account Setup
+                </div>
+                Set your single Admin Unique ID and password. Once saved, you can create up to 15+ Merchandiser Unique IDs inside Admin.
               </div>
-            </div>
 
-            <button
-              type="submit"
-              disabled={pwdLoading || googleLoading}
-              className="w-full h-10 px-4 flex items-center justify-center gap-2 bg-[#0F766E] hover:bg-[#0D655E] text-white text-sm font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-60"
-            >
-              {pwdLoading ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <KeyRound className="w-4 h-4" />
-              )}
-              <span>{pwdLoading ? 'Signing in...' : 'Sign in with Username'}</span>
-              {!pwdLoading && <ArrowRight className="w-4 h-4 ml-auto opacity-80" />}
-            </button>
-          </form>
-
-          <div className="my-5 flex items-center gap-3 text-xs text-slate-400">
-            <div className="flex-1 h-px bg-slate-200" />
-            <span>or Admin Google Sign-In</span>
-            <div className="flex-1 h-px bg-slate-200" />
-          </div>
-
-          <button
-            type="button"
-            onClick={handleGoogleLogin}
-            disabled={googleLoading || pwdLoading}
-            className="w-full h-10 px-4 flex items-center justify-center gap-2.5 bg-[#0F223D] hover:bg-[#173054] text-white text-sm font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-60"
-          >
-            {googleLoading ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="#FFFFFF"
-                  d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81Z"
+              <div>
+                <label htmlFor="setup-fullname" className="block text-xs font-medium text-slate-700 mb-1">
+                  Admin Name
+                </label>
+                <input
+                  id="setup-fullname"
+                  type="text"
+                  required
+                  value={setupFullName}
+                  onChange={(e) => setSetupFullName(e.target.value)}
+                  className="w-full h-10 px-3 text-sm rounded-md border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
                 />
-              </svg>
-            )}
-            <span>{googleLoading ? 'Signing in...' : 'Continue with Google'}</span>
-          </button>
+              </div>
+
+              <div>
+                <label htmlFor="setup-username" className="block text-xs font-medium text-slate-700 mb-1">
+                  Admin Unique ID
+                </label>
+                <input
+                  id="setup-username"
+                  type="text"
+                  required
+                  autoComplete="username"
+                  placeholder="e.g. admin"
+                  value={setupUsername}
+                  onChange={(e) => setSetupUsername(e.target.value)}
+                  className="w-full h-10 px-3 text-sm font-mono rounded-md border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="setup-email" className="block text-xs font-medium text-slate-700 mb-1">
+                  Admin Email (Optional)
+                </label>
+                <input
+                  id="setup-email"
+                  type="email"
+                  value={setupEmail}
+                  onChange={(e) => setSetupEmail(e.target.value)}
+                  className="w-full h-10 px-3 text-sm rounded-md border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="setup-password" className="block text-xs font-medium text-slate-700 mb-1">
+                  Create Password
+                </label>
+                <div className="relative">
+                  <input
+                    id="setup-password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    placeholder="Minimum 6 characters"
+                    value={setupPassword}
+                    onChange={(e) => setSetupPassword(e.target.value)}
+                    className="w-full h-10 pl-3 pr-10 text-sm rounded-md border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="setup-confirm" className="block text-xs font-medium text-slate-700 mb-1">
+                  Confirm Password
+                </label>
+                <input
+                  id="setup-confirm"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  placeholder="Re-enter password"
+                  value={setupConfirm}
+                  onChange={(e) => setSetupConfirm(e.target.value)}
+                  className="w-full h-10 px-3 text-sm rounded-md border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full h-10 px-4 flex items-center justify-center gap-2 bg-[#0F223D] hover:bg-[#173054] text-white text-sm font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserCheck className="w-4 h-4" />}
+                <span>{loading ? 'Creating Admin...' : 'Set Up Admin Login'}</span>
+                {!loading && <ArrowRight className="w-4 h-4 ml-auto opacity-80" />}
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handlePasswordSubmit} className="space-y-3.5">
+              <div>
+                <label htmlFor="erp-username" className="block text-xs font-medium text-slate-700 mb-1">
+                  Unique ID / Username
+                </label>
+                <input
+                  id="erp-username"
+                  type="text"
+                  autoComplete="username"
+                  placeholder="e.g. admin or merch.01"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  className="w-full h-10 px-3 text-sm font-mono rounded-md border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 placeholder:font-sans focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="erp-password" className="block text-xs font-medium text-slate-700 mb-1">
+                  Password
+                </label>
+                <div className="relative">
+                  <input
+                    id="erp-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    placeholder="Enter password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full h-10 pl-3 pr-10 text-sm rounded-md border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full h-10 px-4 flex items-center justify-center gap-2 bg-[#0F766E] hover:bg-[#0D655E] text-white text-sm font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {loading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <KeyRound className="w-4 h-4" />
+                )}
+                <span>{loading ? 'Signing in...' : 'Sign in'}</span>
+                {!loading && <ArrowRight className="w-4 h-4 ml-auto opacity-80" />}
+              </button>
+            </form>
+          )}
 
           <div className="mt-6 pt-5 border-t border-slate-200 flex items-start gap-2.5 text-xs text-slate-500">
             <ShieldCheck className="w-4 h-4 text-[#0F766E] shrink-0 mt-0.5" />
             <span>
-              Passwords are stored securely using salted hashing, and each Buyer login is
-              restricted strictly to that buyer&apos;s own orders, samples, and shipments.
+              Protected Unique ID &amp; password access with salted hashing. Merchandiser IDs are
+              created and managed solely by the Admin.
             </span>
           </div>
         </div>

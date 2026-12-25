@@ -472,10 +472,10 @@ export function AdminView() {
       createdAt: string;
     }>
   >([]);
-  const [selectedRole, setSelectedRole] = useState<string>('Buyer');
+  const [selectedRole, setSelectedRole] = useState<string>('Merchandiser');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [roleFilter, setRoleFilter] = useState<'All' | 'Buyer' | 'Merchandiser' | 'Staff'>('All');
+  const [roleFilter, setRoleFilter] = useState<'All' | 'Merchandiser' | 'Buyer' | 'Staff'>('All');
 
   // Create / Edit User modal
   const [userModalOpen, setUserModalOpen] = useState(false);
@@ -485,6 +485,11 @@ export function AdminView() {
   const [deleting, setDeleting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
+
+  // Bulk Merchandiser Unique ID generator modal
+  const [merchBulkOpen, setMerchBulkOpen] = useState(false);
+  const [merchBulkCount, setMerchBulkCount] = useState(15);
+  const [merchBulkPrefix, setMerchBulkPrefix] = useState('merch');
 
   // One-time Credentials share modal
   const [issuedList, setIssuedList] = useState<IssuedCredential[]>([]);
@@ -529,18 +534,28 @@ export function AdminView() {
     users.filter((u) => u.role === 'Buyer' && u.buyerId).map((u) => Number(u.buyerId)),
   );
   const unlinkedBuyers = buyers.filter((b) => !linkedBuyerIds.has(b.id));
-  const buyerUsersCount = users.filter((u) => u.role === 'Buyer').length;
+  const adminUsersCount = users.filter((u) => u.role === 'Managing Director').length;
   const merchUsersCount = users.filter(
     (u) => u.role === 'Merchandiser' || u.role === 'Merchandising Manager',
   ).length;
   const activeCount = users.filter((u) => u.isActive).length;
 
-  function openCreateUser(presetRole: string = 'Buyer') {
+  function suggestNextMerchId(prefix = 'merch'): string {
+    const cleanPrefix = prefix.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '.') || 'merch';
+    const taken = new Set(users.map((u) => (u.username || '').toLowerCase()).filter(Boolean));
+    for (let i = 1; i <= 200; i++) {
+      const candidate = `${cleanPrefix}.${String(i).padStart(2, '0')}`;
+      if (!taken.has(candidate)) return candidate;
+    }
+    return `${cleanPrefix}.${Date.now().toString().slice(-4)}`;
+  }
+
+  function openCreateUser(presetRole: string = 'Merchandiser') {
     setEditingUser(null);
     setError('');
     setForm({
       fullName: '',
-      username: '',
+      username: presetRole === 'Merchandiser' ? suggestNextMerchId('merch') : '',
       email: '',
       password: generateClientPassword(10),
       role: presetRole,
@@ -554,6 +569,50 @@ export function AdminView() {
       isActive: true,
     });
     setUserModalOpen(true);
+  }
+
+  function openMerchBulkModal() {
+    setError('');
+    const remaining = Math.max(1, 15 - merchUsersCount);
+    setMerchBulkCount(merchUsersCount >= 15 ? 5 : remaining);
+    setMerchBulkPrefix('merch');
+    setMerchBulkOpen(true);
+  }
+
+  async function handleGenerateMerchandisers(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    setBulkBusy(true);
+    try {
+      const res = await authFetch('/api/admin/users/generate-merchandisers', {
+        method: 'POST',
+        body: JSON.stringify({
+          count: Math.min(Math.max(Number(merchBulkCount) || 15, 1), 50),
+          prefix: merchBulkPrefix.trim() || 'merch',
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(json.error || 'Failed to generate Merchandiser IDs.');
+        return;
+      }
+      const list = Array.isArray(json.credentials) ? json.credentials : [];
+      setMerchBulkOpen(false);
+      setIssuedList(
+        list.map((c: IssuedCredential) => ({
+          fullName: c.fullName,
+          email: c.email,
+          role: 'Merchandiser',
+          username: c.username,
+          password: c.password,
+        })),
+      );
+      setNotice(`Generated ${list.length} unique Merchandiser ID(s). Copy, email, or download the CSV now.`);
+      await load();
+    } finally {
+      setBulkBusy(false);
+    }
   }
 
   function openEditUser(u: AdminUserRow) {
@@ -810,40 +869,41 @@ export function AdminView() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Users, Buyer & Merchandiser Logins & Permissions"
-        subtitle="Create separate username/password logins for each Buyer (up to 15+ isolated buyer portals) and each Merchandiser, manage roles, reset passwords, and share credentials securely."
+        title="Admin & Merchandiser Unique IDs & Permissions"
+        subtitle="Manage your single Admin account and create up to 15+ unique Merchandiser IDs with salted password logins. No Google sign-in required."
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={openMerchBulkModal}
+              className={`${btnTeal} whitespace-nowrap shrink-0`}
+            >
+              {bulkBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Users className="w-3.5 h-3.5" />}
+              {merchUsersCount < 15 ? `Generate ${15 - merchUsersCount} Merch IDs` : 'Generate Merch IDs'}
+            </button>
+            <button
+              type="button"
+              onClick={() => openCreateUser('Merchandiser')}
+              className={`${btnPrimary} whitespace-nowrap shrink-0`}
+            >
+              <UserPlus className="w-3.5 h-3.5" /> Add Merch ID
+            </button>
             {unlinkedBuyers.length > 0 && (
               <button
                 type="button"
                 disabled={bulkBusy}
                 onClick={() => void handleGenerateBuyerLogins()}
-                className={`${btnTeal} whitespace-nowrap shrink-0`}
+                className={`${btnSecondary} whitespace-nowrap shrink-0`}
               >
-                {bulkBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Users className="w-3.5 h-3.5" />}
-                Generate {Math.min(unlinkedBuyers.length, 15)} Buyer Login{Math.min(unlinkedBuyers.length, 15) === 1 ? '' : 's'}
+                Generate Buyer Logins
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => openCreateUser('Merchandiser')}
-              className={`${btnSecondary} whitespace-nowrap shrink-0`}
-            >
-              <UserPlus className="w-3.5 h-3.5" /> Add Merchandiser
-            </button>
-            <button
-              type="button"
-              onClick={() => openCreateUser('Buyer')}
-              className={`${btnPrimary} whitespace-nowrap shrink-0`}
-            >
-              <Plus className="w-3.5 h-3.5" /> Create User Login
-            </button>
           </div>
         }
       />
 
-      {error && !userModalOpen && (
+      {error && !userModalOpen && !merchBulkOpen && (
         <div className="p-3 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center justify-between gap-3">
           <span>{error}</span>
           <button type="button" onClick={() => setError('')} className="font-semibold underline cursor-pointer shrink-0">
@@ -868,15 +928,18 @@ export function AdminView() {
           <div className="mt-1 font-mono text-2xl font-semibold text-[#0F223D] tabular-nums">{users.length}</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <div className="text-xs text-slate-500">Separate Buyer Logins</div>
-          <div className="mt-1 font-mono text-2xl font-semibold text-[#0F766E] tabular-nums">
-            {buyerUsersCount}
-            <span className="text-xs font-normal text-slate-500"> / {buyers.length} buyers</span>
+          <div className="text-xs text-slate-500">Admin Account</div>
+          <div className="mt-1 font-mono text-2xl font-semibold text-[#0F223D] tabular-nums">
+            {adminUsersCount}
+            <span className="text-xs font-normal text-slate-500"> / 1 max</span>
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <div className="text-xs text-slate-500">Merchandiser Logins</div>
-          <div className="mt-1 font-mono text-2xl font-semibold text-[#0F223D] tabular-nums">{merchUsersCount}</div>
+          <div className="text-xs text-slate-500">Merchandiser Unique IDs</div>
+          <div className="mt-1 font-mono text-2xl font-semibold text-[#0F766E] tabular-nums">
+            {merchUsersCount}
+            <span className="text-xs font-normal text-slate-500"> / 15 target</span>
+          </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-4">
           <div className="text-xs text-slate-500">Active Accounts</div>
@@ -887,9 +950,9 @@ export function AdminView() {
       {/* User Directory */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <h2 className="font-display text-sm font-semibold text-[#0F223D]">Registered ERP & Buyer Portal Users</h2>
+          <h2 className="font-display text-sm font-semibold text-[#0F223D]">Registered Admin &amp; Merchandiser Logins</h2>
           <div className="flex items-center gap-1 p-1 bg-slate-50 border border-slate-200 rounded-md text-xs">
-            {(['All', 'Buyer', 'Merchandiser', 'Staff'] as const).map((tab) => (
+            {(['All', 'Merchandiser', 'Buyer', 'Staff'] as const).map((tab) => (
               <button
                 key={tab}
                 type="button"
@@ -928,7 +991,7 @@ export function AdminView() {
                   <td className="px-4 py-3">
                     <div className="font-medium text-[#0F223D]">{u.fullName || '—'}</div>
                     <div className="text-[11px] text-slate-400">
-                      {u.authProvider === 'local' ? 'Username & Password' : 'Google Sign-In'}
+                      Unique ID &amp; Password
                     </div>
                   </td>
                   <td className="px-4 py-3">
@@ -943,10 +1006,11 @@ export function AdminView() {
                   <td className="px-4 py-3">
                     <select
                       value={u.role}
+                      disabled={u.role === 'Managing Director'}
                       onChange={(e) => void updateUserRole(u, e.target.value)}
-                      className={`${selectClass} w-48 h-8 text-xs`}
+                      className={`${selectClass} w-48 h-8 text-xs disabled:bg-slate-50 disabled:text-slate-500`}
                     >
-                      {ERP_ROLES.map((r) => (
+                      {ERP_ROLES.filter((r) => r !== 'Managing Director' || u.role === 'Managing Director').map((r) => (
                         <option key={r}>{r}</option>
                       ))}
                     </select>
@@ -959,7 +1023,7 @@ export function AdminView() {
                       label={`user ${u.username || u.email}`}
                       onView={() => setViewingUser(u)}
                       onEdit={() => openEditUser(u)}
-                      onDelete={u.authProvider === 'local' || u.role !== 'Managing Director' ? () => setDeleteTarget(u) : undefined}
+                      onDelete={u.role !== 'Managing Director' ? () => setDeleteTarget(u) : undefined}
                       extra={
                         <button
                           type="button"
@@ -1071,10 +1135,58 @@ export function AdminView() {
         </div>
       </div>
 
+      {/* Bulk Generate Merchandiser Unique IDs Modal */}
+      <Modal
+        open={merchBulkOpen}
+        title="Generate Merchandiser Unique IDs"
+        onClose={() => setMerchBulkOpen(false)}
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleGenerateMerchandisers} className="space-y-4">
+          {error && (
+            <div className="p-3 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-800">{error}</div>
+          )}
+          <p className="text-xs text-slate-600">
+            Creates sequential Unique IDs (for example <span className="font-mono font-semibold text-[#0F766E]">{merchBulkPrefix || 'merch'}.01</span>, <span className="font-mono font-semibold text-[#0F766E]">{merchBulkPrefix || 'merch'}.02</span>, …) with secure random passwords you can copy or export to CSV immediately.
+          </p>
+          <div className="grid grid-cols-2 gap-3">
+            <FormField label="Unique ID Prefix" required>
+              <input
+                className={`${inputClass} font-mono`}
+                required
+                placeholder="merch"
+                value={merchBulkPrefix}
+                onChange={(e) => setMerchBulkPrefix(e.target.value)}
+              />
+            </FormField>
+            <FormField label="How many IDs?" required>
+              <input
+                type="number"
+                min={1}
+                max={50}
+                required
+                className={`${inputClass} font-mono`}
+                value={merchBulkCount}
+                onChange={(e) => setMerchBulkCount(Number(e.target.value))}
+              />
+            </FormField>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setMerchBulkOpen(false)} className={btnSecondary}>
+              Cancel
+            </button>
+            <button type="submit" disabled={bulkBusy} className={btnTeal}>
+              {bulkBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Users className="w-3.5 h-3.5" />}
+              {bulkBusy ? 'Generating…' : `Generate ${merchBulkCount || 0} Unique IDs`}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
       {/* Create / Edit User Login Modal */}
       <Modal
         open={userModalOpen}
-        title={editingUser ? `Edit User — ${editingUser.username || editingUser.email}` : 'Create Spare User Login'}
+        title={editingUser ? `Edit User — ${editingUser.username || editingUser.email}` : 'Create Unique User Login'}
         onClose={() => setUserModalOpen(false)}
         maxWidth="max-w-xl"
       >
@@ -1087,6 +1199,7 @@ export function AdminView() {
               <select
                 className={selectClass}
                 value={form.role}
+                disabled={editingUser?.role === 'Managing Director'}
                 onChange={(e) => {
                   const r = e.target.value;
                   setForm((f) => ({
@@ -1097,7 +1210,7 @@ export function AdminView() {
                   }));
                 }}
               >
-                {ERP_ROLES.map((r) => (
+                {ERP_ROLES.filter((r) => r !== 'Managing Director' || editingUser?.role === 'Managing Director').map((r) => (
                   <option key={r} value={r}>{r}</option>
                 ))}
               </select>
@@ -1231,7 +1344,7 @@ export function AdminView() {
               items={[
                 { label: 'Full Name', value: viewingUser.fullName || '—' },
                 { label: 'Role', value: viewingUser.role },
-                { label: 'Username', value: viewingUser.username || 'Google Sign-In only', mono: true },
+                { label: 'Unique ID', value: viewingUser.username || 'Not set', mono: true },
                 { label: 'Email', value: viewingUser.email, mono: true },
                 { label: 'Department / Buyer', value: viewingUser.role === 'Buyer' ? getBuyerLabel(viewingUser.buyerId) : viewingUser.department },
                 { label: 'Status', value: <StatusText status={viewingUser.isActive ? 'Active' : 'Inactive'} /> },

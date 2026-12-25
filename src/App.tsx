@@ -1,7 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
-import { Loader2 } from 'lucide-react';
-import { auth, authFetch, getLocalSessionToken, logOut } from './lib/firebase.ts';
+import { useMemo, useState } from 'react';
+import { logOut } from './lib/firebase.ts';
 import type { ModuleKey, PermissionSet } from './lib/erp-constants.ts';
 import { LoginScreen, type LoginSuccessPayload } from './components/LoginScreen.tsx';
 import { ErpLayout } from './components/ErpLayout.tsx';
@@ -23,43 +21,15 @@ interface ErpUser {
   fullName: string;
   role: string;
   department: string;
+  username?: string | null;
+  buyerId?: number | null;
 }
 
 export default function App() {
-  const [authReady, setAuthReady] = useState(false);
   const [erpUser, setErpUser] = useState<ErpUser | null>(null);
   const [permissions, setPermissions] = useState<Record<string, PermissionSet>>({});
   const [bootError, setBootError] = useState('');
   const [activeModule, setActiveModule] = useState<ModuleKey>('dashboard');
-
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      if (!fbUser) {
-        if (!getLocalSessionToken()) {
-          setErpUser(null);
-          setPermissions({});
-        }
-        setAuthReady(true);
-        return;
-      }
-      try {
-        setBootError('');
-        const res = await authFetch('/api/bootstrap', { method: 'POST' });
-        const json = await res.json();
-        if (!res.ok) {
-          throw new Error(json.error || 'Failed to initialize ERP session.');
-        }
-        setErpUser(json.user);
-        setPermissions(json.permissions ?? {});
-      } catch (err) {
-        setBootError(err instanceof Error ? err.message : 'Unable to connect to ERP server.');
-        setErpUser(null);
-      } finally {
-        setAuthReady(true);
-      }
-    });
-    return () => unsub();
-  }, []);
 
   const allowedModules = useMemo(() => {
     const s = new Set<string>();
@@ -89,17 +59,6 @@ export default function App() {
         canDelete: false,
         canExport: false,
       }
-    );
-  }
-
-  if (!authReady) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F4F6F9]">
-        <div className="flex items-center gap-2.5 text-sm font-medium text-[#0F223D]">
-          <Loader2 className="w-5 h-5 animate-spin text-[#0F766E]" />
-          Loading Ayngaran Apparels ERP...
-        </div>
-      </div>
     );
   }
 
