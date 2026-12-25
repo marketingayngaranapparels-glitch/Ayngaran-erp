@@ -4,12 +4,14 @@ import express, { type Response } from 'express';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import { and, desc, eq, ilike, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, inArray, sql } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import {
   activityLogs,
   attendanceLogs,
   buyers,
+  costingAttachmentChunks,
+  costingAttachments,
   costingSheets,
   employees,
   financeTransactions,
@@ -2219,6 +2221,261 @@ app.get('/api/costing/order-budget/:orderId', requireAuth, async (req: AuthReque
   }
 });
 
+const MAX_TECHPACK_BYTES = 50 * 1024 * 1024; // 50 MB
+const UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB (safely under Cloud Run's 32 MB single-request limit)
+const ALLOWED_COSTING_DOC_MIMES = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+]);
+
+function sanitizeAttachmentFileName(name: string, fallback: string): string {
+  const cleaned = String(name || fallback)
+    .replace(/[\r\n"\\/:*?<>|]+/g, '_')
+    .trim()
+    .slice(0, 180);
+  return cleaned || fallback;
+}
+
+function verifyFileMagicBytes(buf: Buffer, mimeType: string): boolean {
+  const m = mimeType.toLowerCase();
+  if (m === 'application/pdf') {
+    return buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-';
+  }
+  if (m === 'image/png') {
+    return buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  }
+  if (m === 'image/jpeg' || m === 'image/jpg') {
+    return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (m === 'image/webp') {
+    return (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
+
+// Step 1: Initialize chunked upload (up to 50 MB)
+app.post('/api/costing/attachments/init', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const perms = await getPermissionsForRole(req.erpUser!.role);
+    const p = perms['costing'];
+    if (!p?.canCreate && !p?.canEdit) {
+      res.status(403).json({ error: 'You do not have permission to upload costing attachments.' });
+      return;
+    }
+    const { fileName, mimeType, fileSize, slot } = req.body ?? {};
+    const normalizedMime = String(mimeType ?? '').toLowerCase();
+    const resolvedMime =
+      normalizedMime === 'image/jpg'
+        ? 'image/jpeg'
+        : normalizedMime || (String(fileName ?? '').toLowerCase().endsWith('.pdf') ? 'application/pdf' : '');
+    if (!ALLOWED_COSTING_DOC_MIMES.has(resolvedMime)) {
+      res.status(400).json({ error: 'Attachment must be a PDF, PNG, JPG, or WEBP file.' });
+      return;
+    }
+    const size = Number(fileSize ?? 0);
+    if (!Number.isFinite(size) || size <= 0) {
+      res.status(400).json({ error: 'Attachment file appears empty.' });
+      return;
+    }
+    if (size > MAX_TECHPACK_BYTES) {
+      res.status(400).json({ error: 'Techpack file must be 50 MB or smaller.' });
+      return;
+    }
+    const safeSlot = ['techpack', 'cad1', 'cad2', 'cad3'].includes(String(slot)) ? String(slot) : 'techpack';
+    const safeName = sanitizeAttachmentFileName(
+      String(fileName ?? ''),
+      resolvedMime === 'application/pdf' ? `${safeSlot}.pdf` : `${safeSlot}.png`,
+    );
+    const [row] = await db
+      .insert(costingAttachments)
+      .values({
+        slot: safeSlot,
+        fileName: safeName,
+        mimeType: resolvedMime,
+        fileSize: Math.round(size),
+        chunkCount: Math.ceil(size / UPLOAD_CHUNK_BYTES),
+        isComplete: false,
+        createdBy: req.erpUser?.username || req.erpUser?.fullName || '',
+      })
+      .returning();
+
+    res.status(201).json({
+      attachmentId: row.id,
+      fileName: row.fileName,
+      mimeType: row.mimeType,
+      fileSize: row.fileSize,
+      chunkSize: UPLOAD_CHUNK_BYTES,
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to initialize file upload.');
+  }
+});
+
+// Step 2: Upload a single binary chunk (<= 5 MB)
+app.put(
+  '/api/costing/attachments/:id/chunk/:index',
+  requireAuth,
+  express.raw({ type: ['application/octet-stream'], limit: '6mb' }),
+  async (req: AuthRequest, res) => {
+    if (denyBuyer(req, res)) return;
+    try {
+      const id = Number(req.params.id);
+      const index = Number(req.params.index);
+      if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(index) || index < 0 || index > 20) {
+        res.status(400).json({ error: 'Invalid upload chunk parameters.' });
+        return;
+      }
+      const [meta] = await db.select().from(costingAttachments).where(eq(costingAttachments.id, id)).limit(1);
+      if (!meta) {
+        res.status(404).json({ error: 'Upload session not found.' });
+        return;
+      }
+      if (meta.isComplete) {
+        res.status(400).json({ error: 'Upload session is already finalized.' });
+        return;
+      }
+      const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (buf.length === 0 || buf.length > UPLOAD_CHUNK_BYTES + 1024 * 1024) {
+        res.status(400).json({ error: 'Invalid chunk size.' });
+        return;
+      }
+      if (index === 0 && !verifyFileMagicBytes(buf, meta.mimeType)) {
+        await db.delete(costingAttachments).where(eq(costingAttachments.id, id));
+        res.status(400).json({ error: 'File contents do not match the declared PDF/image type.' });
+        return;
+      }
+      await db
+        .delete(costingAttachmentChunks)
+        .where(and(eq(costingAttachmentChunks.attachmentId, id), eq(costingAttachmentChunks.chunkIndex, index)));
+      await db.insert(costingAttachmentChunks).values({
+        attachmentId: id,
+        chunkIndex: index,
+        chunkData: buf.toString('base64'),
+      });
+      res.json({ ok: true, index, bytes: buf.length });
+    } catch (err) {
+      sendError(res, err, 'Failed to store upload chunk.');
+    }
+  },
+);
+
+// Step 3: Finalize chunked upload
+app.post('/api/costing/attachments/:id/complete', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid attachment ID.' });
+      return;
+    }
+    const [meta] = await db.select().from(costingAttachments).where(eq(costingAttachments.id, id)).limit(1);
+    if (!meta) {
+      res.status(404).json({ error: 'Upload session not found.' });
+      return;
+    }
+    const chunkRows = await db
+      .select({ chunkIndex: costingAttachmentChunks.chunkIndex, chunkLen: sql<number>`length(${costingAttachmentChunks.chunkData})` })
+      .from(costingAttachmentChunks)
+      .where(eq(costingAttachmentChunks.attachmentId, id))
+      .orderBy(asc(costingAttachmentChunks.chunkIndex));
+
+    if (!chunkRows.length) {
+      res.status(400).json({ error: 'No uploaded chunks found.' });
+      return;
+    }
+    const approxBytes = chunkRows.reduce((s, r) => s + Math.floor((Number(r.chunkLen) * 3) / 4), 0);
+    if (approxBytes > MAX_TECHPACK_BYTES + 4096) {
+      await db.delete(costingAttachments).where(eq(costingAttachments.id, id));
+      res.status(400).json({ error: 'Uploaded file exceeds the 50 MB limit.' });
+      return;
+    }
+    const [updated] = await db
+      .update(costingAttachments)
+      .set({ isComplete: true, chunkCount: chunkRows.length })
+      .where(eq(costingAttachments.id, id))
+      .returning();
+
+    res.json({
+      attachmentId: updated.id,
+      fileName: updated.fileName,
+      mimeType: updated.mimeType,
+      fileSize: updated.fileSize,
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to finalize upload.');
+  }
+});
+
+// Stream completed attachment (up to 50 MB) without loading full file into RAM
+app.get('/api/costing/attachments/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid attachment ID.' });
+      return;
+    }
+    const [meta] = await db.select().from(costingAttachments).where(eq(costingAttachments.id, id)).limit(1);
+    if (!meta || !meta.isComplete) {
+      res.status(404).json({ error: 'Attachment not found.' });
+      return;
+    }
+    const safeName = sanitizeAttachmentFileName(meta.fileName, 'attachment.pdf');
+    res.setHeader('Content-Type', meta.mimeType || 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+
+    const chunkIds = await db
+      .select({ id: costingAttachmentChunks.id, chunkIndex: costingAttachmentChunks.chunkIndex })
+      .from(costingAttachmentChunks)
+      .where(eq(costingAttachmentChunks.attachmentId, id))
+      .orderBy(asc(costingAttachmentChunks.chunkIndex));
+
+    for (const c of chunkIds) {
+      const [row] = await db
+        .select({ chunkData: costingAttachmentChunks.chunkData })
+        .from(costingAttachmentChunks)
+        .where(eq(costingAttachmentChunks.id, c.id))
+        .limit(1);
+      if (row?.chunkData) {
+        res.write(Buffer.from(row.chunkData, 'base64'));
+      }
+    }
+    res.end();
+  } catch (err) {
+    if (!res.headersSent) {
+      sendError(res, err, 'Failed to download attachment.');
+    } else {
+      res.end();
+    }
+  }
+});
+
+// Delete an unlinked/replaced attachment cleanly
+app.delete('/api/costing/attachments/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid attachment ID.' });
+      return;
+    }
+    await db.delete(costingAttachments).where(eq(costingAttachments.id, id));
+    res.json({ deleted: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to delete attachment.');
+  }
+});
+
 app.get('/api/costing', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
@@ -2396,23 +2653,49 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
     const orderQty = Number(c.orderQty ?? 1000);
     const fobPrice = Number(c.fobPrice) > 0 ? Number(c.fobPrice) : sellingPrice;
 
-    const cadCheck = validateAttachmentDataUrl(
-      c.cadImageDataUrl,
-      ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg', 'image/webp'],
-      'CAD Image',
-    );
-    if (!cadCheck.ok) {
-      res.status(400).json({ error: cadCheck.error });
+    const allowedCadMimes = ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
+    const cad1Check = validateAttachmentDataUrl(c.cadImageDataUrl, allowedCadMimes, 'CAD 1');
+    if (!cad1Check.ok) {
+      res.status(400).json({ error: cad1Check.error });
       return;
     }
-    const techCheck = validateAttachmentDataUrl(
-      c.techpackDataUrl,
-      ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg', 'image/webp'],
-      'Techpack',
-    );
+    const cad2Check = validateAttachmentDataUrl(c.cadImage2DataUrl, allowedCadMimes, 'CAD 2');
+    if (!cad2Check.ok) {
+      res.status(400).json({ error: cad2Check.error });
+      return;
+    }
+    const cad3Check = validateAttachmentDataUrl(c.cadImage3DataUrl, allowedCadMimes, 'CAD 3');
+    if (!cad3Check.ok) {
+      res.status(400).json({ error: cad3Check.error });
+      return;
+    }
+    const techCheck = validateAttachmentDataUrl(c.techpackDataUrl, allowedCadMimes, 'Techpack');
     if (!techCheck.ok) {
       res.status(400).json({ error: techCheck.error });
       return;
+    }
+
+    let linkedTechId: number | null = null;
+    let linkedTechName = '';
+    let linkedTechSize = 0;
+    let linkedTechMime = '';
+    if (c.techpackAttachmentId) {
+      const candidateId = Number(c.techpackAttachmentId);
+      if (Number.isInteger(candidateId) && candidateId > 0) {
+        const [att] = await db
+          .select()
+          .from(costingAttachments)
+          .where(and(eq(costingAttachments.id, candidateId), eq(costingAttachments.isComplete, true)))
+          .limit(1);
+        if (!att) {
+          res.status(400).json({ error: 'Uploaded techpack attachment not found or incomplete.' });
+          return;
+        }
+        linkedTechId = att.id;
+        linkedTechName = att.fileName;
+        linkedTechSize = att.fileSize;
+        linkedTechMime = att.mimeType;
+      }
     }
 
     const inserted = await db
@@ -2441,15 +2724,37 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
         orderTotalValue: Number((sellingPrice * orderQty).toFixed(2)),
         status: String(c.status ?? 'Draft'),
         isLocked: String(c.status ?? 'Draft') === 'Approved',
-        cadImageName: cadCheck.value
-          ? String(c.cadImageName ?? (cadCheck.value.startsWith('data:application/pdf') ? 'cad-sketch.pdf' : 'cad-image.png')).slice(0, 200)
+        cadImageName: cad1Check.value
+          ? String(c.cadImageName ?? (cad1Check.value.startsWith('data:application/pdf') ? 'cad-1.pdf' : 'cad-1.png')).slice(0, 200)
           : '',
-        cadImageDataUrl: cadCheck.value,
-        techpackName: techCheck.value ? String(c.techpackName ?? 'techpack.pdf').slice(0, 200) : '',
-        techpackDataUrl: techCheck.value,
+        cadImageDataUrl: cad1Check.value,
+        cadImage2Name: cad2Check.value
+          ? String(c.cadImage2Name ?? (cad2Check.value.startsWith('data:application/pdf') ? 'cad-2.pdf' : 'cad-2.png')).slice(0, 200)
+          : '',
+        cadImage2DataUrl: cad2Check.value,
+        cadImage3Name: cad3Check.value
+          ? String(c.cadImage3Name ?? (cad3Check.value.startsWith('data:application/pdf') ? 'cad-3.pdf' : 'cad-3.png')).slice(0, 200)
+          : '',
+        cadImage3DataUrl: cad3Check.value,
+        techpackName: linkedTechId
+          ? linkedTechName
+          : techCheck.value
+            ? String(c.techpackName ?? 'techpack.pdf').slice(0, 200)
+            : '',
+        techpackDataUrl: linkedTechId ? '' : techCheck.value,
+        techpackAttachmentId: linkedTechId,
+        techpackSizeBytes: linkedTechId ? linkedTechSize : 0,
+        techpackMimeType: linkedTechId ? linkedTechMime : '',
         notes: String(c.notes ?? ''),
       })
       .returning();
+
+    if (linkedTechId) {
+      await db
+        .update(costingAttachments)
+        .set({ costingId: inserted[0].id })
+        .where(eq(costingAttachments.id, linkedTechId));
+    }
 
     await logActivity(req, 'costing', 'CREATE', 'costing_sheet', inserted[0].id, `${c.styleNumber} Rev ${nextVersion}`);
     res.status(201).json(inserted[0]);
@@ -2541,19 +2846,76 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
       res.status(400).json({ error: 'Style number is required.' });
       return;
     }
-    const cadCheck = c.cadImageDataUrl !== undefined
-      ? validateAttachmentDataUrl(c.cadImageDataUrl, ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg', 'image/webp'], 'CAD Image')
+    const allowedCadMimes = ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
+    const cad1Check = c.cadImageDataUrl !== undefined
+      ? validateAttachmentDataUrl(c.cadImageDataUrl, allowedCadMimes, 'CAD 1')
       : { ok: true as const, value: existingSheet.cadImageDataUrl };
-    if (!cadCheck.ok) {
-      res.status(400).json({ error: cadCheck.error });
+    if (!cad1Check.ok) {
+      res.status(400).json({ error: cad1Check.error });
+      return;
+    }
+    const cad2Check = c.cadImage2DataUrl !== undefined
+      ? validateAttachmentDataUrl(c.cadImage2DataUrl, allowedCadMimes, 'CAD 2')
+      : { ok: true as const, value: existingSheet.cadImage2DataUrl };
+    if (!cad2Check.ok) {
+      res.status(400).json({ error: cad2Check.error });
+      return;
+    }
+    const cad3Check = c.cadImage3DataUrl !== undefined
+      ? validateAttachmentDataUrl(c.cadImage3DataUrl, allowedCadMimes, 'CAD 3')
+      : { ok: true as const, value: existingSheet.cadImage3DataUrl };
+    if (!cad3Check.ok) {
+      res.status(400).json({ error: cad3Check.error });
       return;
     }
     const techCheck = c.techpackDataUrl !== undefined
-      ? validateAttachmentDataUrl(c.techpackDataUrl, ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg', 'image/webp'], 'Techpack')
+      ? validateAttachmentDataUrl(c.techpackDataUrl, allowedCadMimes, 'Techpack')
       : { ok: true as const, value: existingSheet.techpackDataUrl };
     if (!techCheck.ok) {
       res.status(400).json({ error: techCheck.error });
       return;
+    }
+
+    let linkedTechId: number | null = existingSheet.techpackAttachmentId ?? null;
+    let linkedTechName = existingSheet.techpackName;
+    let linkedTechSize = existingSheet.techpackSizeBytes ?? 0;
+    let linkedTechMime = existingSheet.techpackMimeType ?? '';
+    let replacedOldAttId: number | null = null;
+
+    if (c.techpackAttachmentId !== undefined) {
+      if (c.techpackAttachmentId === null || c.techpackAttachmentId === '' || c.techpackAttachmentId === 0) {
+        if (existingSheet.techpackAttachmentId) {
+          replacedOldAttId = existingSheet.techpackAttachmentId;
+        }
+        linkedTechId = null;
+        linkedTechSize = 0;
+        linkedTechMime = '';
+        linkedTechName = techCheck.value ? String(c.techpackName ?? 'techpack.pdf').slice(0, 200) : '';
+      } else {
+        const candidateId = Number(c.techpackAttachmentId);
+        if (!Number.isInteger(candidateId) || candidateId <= 0) {
+          res.status(400).json({ error: 'Invalid techpack attachment ID.' });
+          return;
+        }
+        if (candidateId !== existingSheet.techpackAttachmentId) {
+          const [att] = await db
+            .select()
+            .from(costingAttachments)
+            .where(and(eq(costingAttachments.id, candidateId), eq(costingAttachments.isComplete, true)))
+            .limit(1);
+          if (!att) {
+            res.status(400).json({ error: 'Uploaded techpack attachment not found or incomplete.' });
+            return;
+          }
+          if (existingSheet.techpackAttachmentId) {
+            replacedOldAttId = existingSheet.techpackAttachmentId;
+          }
+          linkedTechId = att.id;
+          linkedTechName = att.fileName;
+          linkedTechSize = att.fileSize;
+          linkedTechMime = att.mimeType;
+        }
+      }
     }
 
     const fabricItems = Array.isArray(c.fabricItems) ? c.fabricItems : [];
@@ -2612,18 +2974,27 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
         sellingPrice: Number(sellingPrice.toFixed(2)),
         fobPrice: Number(fobPrice.toFixed(2)),
         orderTotalValue: Number((sellingPrice * orderQty).toFixed(2)),
-        cadImageName: cadCheck.value
-          ? String(
-              c.cadImageName ??
-                existingSheet.cadImageName ??
-                (cadCheck.value.startsWith('data:application/pdf') ? 'cad-sketch.pdf' : 'cad-image.png'),
-            ).slice(0, 200)
+        cadImageName: cad1Check.value
+          ? String(c.cadImageName ?? existingSheet.cadImageName ?? (cad1Check.value.startsWith('data:application/pdf') ? 'cad-1.pdf' : 'cad-1.png')).slice(0, 200)
           : '',
-        cadImageDataUrl: cadCheck.value,
-        techpackName: techCheck.value
-          ? String(c.techpackName ?? existingSheet.techpackName ?? 'techpack.pdf').slice(0, 200)
+        cadImageDataUrl: cad1Check.value,
+        cadImage2Name: cad2Check.value
+          ? String(c.cadImage2Name ?? existingSheet.cadImage2Name ?? (cad2Check.value.startsWith('data:application/pdf') ? 'cad-2.pdf' : 'cad-2.png')).slice(0, 200)
           : '',
-        techpackDataUrl: techCheck.value,
+        cadImage2DataUrl: cad2Check.value,
+        cadImage3Name: cad3Check.value
+          ? String(c.cadImage3Name ?? existingSheet.cadImage3Name ?? (cad3Check.value.startsWith('data:application/pdf') ? 'cad-3.pdf' : 'cad-3.png')).slice(0, 200)
+          : '',
+        cadImage3DataUrl: cad3Check.value,
+        techpackName: linkedTechId
+          ? linkedTechName
+          : techCheck.value
+            ? String(c.techpackName ?? existingSheet.techpackName ?? 'techpack.pdf').slice(0, 200)
+            : '',
+        techpackDataUrl: linkedTechId ? '' : techCheck.value,
+        techpackAttachmentId: linkedTechId,
+        techpackSizeBytes: linkedTechId ? linkedTechSize : 0,
+        techpackMimeType: linkedTechId ? linkedTechMime : '',
         notes: String(c.notes ?? ''),
       })
       .where(eq(costingSheets.id, id))
@@ -2632,6 +3003,12 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
     if (!updated.length) {
       res.status(404).json({ error: 'Costing sheet not found.' });
       return;
+    }
+    if (linkedTechId) {
+      await db.update(costingAttachments).set({ costingId: id }).where(eq(costingAttachments.id, linkedTechId));
+    }
+    if (replacedOldAttId) {
+      await db.delete(costingAttachments).where(eq(costingAttachments.id, replacedOldAttId));
     }
     await logActivity(req, 'costing', 'UPDATE', 'costing_sheet', id, `${updated[0].styleNumber} Rev ${updated[0].versionNo}`);
     res.json(updated[0]);
@@ -2651,10 +3028,18 @@ app.delete('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
     const deleted = await db
       .delete(costingSheets)
       .where(eq(costingSheets.id, id))
-      .returning({ id: costingSheets.id, styleNumber: costingSheets.styleNumber, versionNo: costingSheets.versionNo });
+      .returning({
+        id: costingSheets.id,
+        styleNumber: costingSheets.styleNumber,
+        versionNo: costingSheets.versionNo,
+        techpackAttachmentId: costingSheets.techpackAttachmentId,
+      });
     if (!deleted.length) {
       res.status(404).json({ error: 'Costing sheet not found.' });
       return;
+    }
+    if (deleted[0].techpackAttachmentId) {
+      await db.delete(costingAttachments).where(eq(costingAttachments.id, deleted[0].techpackAttachmentId));
     }
     await logActivity(req, 'costing', 'DELETE', 'costing_sheet', id, `Deleted ${deleted[0].styleNumber} Rev ${deleted[0].versionNo}`);
     res.json({ deleted: true });

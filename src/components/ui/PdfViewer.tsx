@@ -7,6 +7,7 @@ import {
   renderPdfFirstPageToDataUrl,
   renderPdfPageToCanvas,
 } from '../../lib/pdf-renderer.ts';
+import { fetchAttachmentAsBlob } from '../../lib/costing-uploads.ts';
 
 export function PdfThumbnail({
   dataUrl,
@@ -55,10 +56,12 @@ export function PdfThumbnail({
 
 export function PdfCanvasViewer({
   dataUrl,
+  attachmentId,
   zoom = 100,
   fileName,
 }: {
-  dataUrl: string;
+  dataUrl?: string;
+  attachmentId?: number;
   zoom?: number;
   fileName?: string;
 }) {
@@ -72,35 +75,55 @@ export function PdfCanvasViewer({
 
   useEffect(() => {
     let cancelled = false;
+    let activeTask: ReturnType<typeof loadPdfTask> | null = null;
     setLoading(true);
     setError('');
     setPageNum(1);
     setNumPages(0);
     setPdf(null);
 
-    const task = loadPdfTask(dataUrl);
-    void task.promise
-      .then((doc) => {
+    async function boot() {
+      try {
+        let source: string | Uint8Array;
+        if (attachmentId && attachmentId > 0) {
+          const blob = await fetchAttachmentAsBlob(attachmentId);
+          if (cancelled) return;
+          source = new Uint8Array(await blob.arrayBuffer());
+        } else if (dataUrl) {
+          source = dataUrl;
+        } else {
+          setError('No PDF file source available.');
+          setLoading(false);
+          return;
+        }
+        if (cancelled) return;
+
+        activeTask = loadPdfTask(source);
+        const doc = await activeTask.promise;
         if (cancelled) {
-          void task.destroy().catch(() => undefined);
+          void activeTask.destroy().catch(() => undefined);
           return;
         }
         setPdf(doc);
         setNumPages(doc.numPages);
         setLoading(false);
-      })
-      .catch(() => {
+      } catch {
         if (!cancelled) {
           setError('Could not render this PDF directly. Please use the Download button above to open it.');
           setLoading(false);
         }
-      });
+      }
+    }
+
+    void boot();
 
     return () => {
       cancelled = true;
-      void task.destroy().catch(() => undefined);
+      if (activeTask) {
+        void activeTask.destroy().catch(() => undefined);
+      }
     };
-  }, [dataUrl]);
+  }, [dataUrl, attachmentId]);
 
   useEffect(() => {
     if (!pdf || !canvasRef.current) return;
@@ -128,7 +151,7 @@ export function PdfCanvasViewer({
     return (
       <div className="flex-1 flex flex-col items-center justify-center gap-2 text-slate-500 text-xs p-6">
         <Loader2 className="w-6 h-6 animate-spin text-[#0F766E]" />
-        <span>Rendering PDF{fileName ? ` (${fileName})` : ''}…</span>
+        <span>Loading PDF{fileName ? ` (${fileName})` : ''}…</span>
       </div>
     );
   }

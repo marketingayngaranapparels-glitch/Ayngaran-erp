@@ -28,9 +28,15 @@ function getCacheKey(dataUrl: string, maxWidth: number): string {
   return `${maxWidth}:${dataUrl.length}:${dataUrl.slice(0, 48)}:${dataUrl.slice(-32)}`;
 }
 
-export function loadPdfTask(dataUrl: string): pdfjsLib.PDFDocumentLoadingTask {
-  const data = dataUrlToUint8Array(dataUrl);
-  return pdfjsLib.getDocument({ data });
+export function loadPdfTask(source: string | Uint8Array): pdfjsLib.PDFDocumentLoadingTask {
+  if (typeof source !== 'string') {
+    return pdfjsLib.getDocument({ data: source });
+  }
+  if (source.startsWith('data:')) {
+    const data = dataUrlToUint8Array(source);
+    return pdfjsLib.getDocument({ data });
+  }
+  return pdfjsLib.getDocument({ url: source });
 }
 
 export async function renderPdfPageToCanvas(

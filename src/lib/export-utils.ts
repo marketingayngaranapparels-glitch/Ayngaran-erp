@@ -421,6 +421,7 @@ export async function exportCostingSheetPdf(sheet: {
   notes?: string;
   cadImageDataUrl?: string;
   cadImageName?: string;
+  cadImages?: Array<{ label: string; dataUrl: string; name?: string }>;
   techpackName?: string;
 }) {
   const logoDataUrl = await loadCircularLogoDataUrl();
@@ -442,8 +443,18 @@ export async function exportCostingSheetPdf(sheet: {
   doc.setFontSize(8.5);
   doc.text(`Rev ${sheet.versionNo} · ${sheet.status}`, pageWidth - 14, 20, { align: 'right' });
 
-  // Meta summary grid (leave right space for CAD sketch box when attached)
-  const hasCad = Boolean(sheet.cadImageDataUrl);
+  // Collect up to 3 CAD sketches (supports both new cadImages[] and legacy single cadImageDataUrl)
+  const cadList: Array<{ label: string; dataUrl: string; name?: string }> = (
+    sheet.cadImages && sheet.cadImages.length
+      ? sheet.cadImages
+      : sheet.cadImageDataUrl
+        ? [{ label: 'CAD 1', dataUrl: sheet.cadImageDataUrl, name: sheet.cadImageName }]
+        : []
+  )
+    .filter((c) => Boolean(c?.dataUrl))
+    .slice(0, 3);
+
+  const hasSingleCad = cadList.length === 1;
   const cadBoxX = pageWidth - 68;
   const cadBoxY = 34;
   const cadBoxW = 54;
@@ -451,7 +462,7 @@ export async function exportCostingSheetPdf(sheet: {
 
   autoTable(doc, {
     startY: 34,
-    margin: hasCad ? { left: 14, right: 72 } : { left: 14, right: 14 },
+    margin: hasSingleCad ? { left: 14, right: 72 } : { left: 14, right: 14 },
     theme: 'grid',
     styles: { fontSize: 8.2, cellPadding: 2.5, textColor: [15, 23, 42] },
     body: [
@@ -459,9 +470,9 @@ export async function exportCostingSheetPdf(sheet: {
       ['Linked Order', sheet.orderNo || 'Standalone', 'Order Qty', `${Number(sheet.orderQty || 0).toLocaleString('en-IN')} pcs`],
       ['Currency', cur, 'Status', sheet.status],
       ['Approved By', sheet.approvedBy ? `${sheet.approvedBy} (${sheet.approvedAt || ''})` : 'Pending', 'Date', new Date().toLocaleDateString('en-IN')],
-      ...(sheet.techpackName ? [['Techpack', sheet.techpackName, 'CAD File', sheet.cadImageName || '—']] : []),
+      ...(sheet.techpackName ? [['Techpack', sheet.techpackName, 'CAD Files', `${cadList.length} attached`]] : []),
     ],
-    columnStyles: hasCad
+    columnStyles: hasSingleCad
       ? {
           0: { fillColor: [241, 245, 249], fontStyle: 'bold', cellWidth: 24 },
           1: { cellWidth: 38 },
@@ -474,15 +485,21 @@ export async function exportCostingSheetPdf(sheet: {
         },
   });
 
-  if (hasCad && sheet.cadImageDataUrl) {
+  async function drawCadIntoBox(
+    cadItem: { label: string; dataUrl: string; name?: string },
+    bx: number,
+    by: number,
+    bw: number,
+    bh: number,
+  ) {
     doc.setDrawColor(203, 213, 225);
     doc.setFillColor(248, 250, 252);
-    doc.roundedRect(cadBoxX, cadBoxY, cadBoxW, cadBoxH, 1.5, 1.5, 'FD');
+    doc.roundedRect(bx, by, bw, bh, 1.5, 1.5, 'FD');
     doc.setFontSize(6.5);
     doc.setTextColor(71, 85, 105);
-    doc.text('CAD / GARMENT SKETCH', cadBoxX + cadBoxW / 2, cadBoxY + 4.5, { align: 'center' });
+    doc.text(cadItem.label.toUpperCase(), bx + bw / 2, by + 4.5, { align: 'center' });
 
-    const cadUrl = sheet.cadImageDataUrl;
+    const cadUrl = cadItem.dataUrl;
     if (cadUrl.startsWith('data:image/')) {
       try {
         const imgData = await new Promise<{ dataUrl: string; format: 'PNG' | 'JPEG'; w: number; h: number } | null>((resolve) => {
@@ -495,7 +512,6 @@ export async function exportCostingSheetPdf(sheet: {
                 resolve({ dataUrl: cadUrl, format: isJpeg ? 'JPEG' : 'PNG', w: img.naturalWidth || 1, h: img.naturalHeight || 1 });
                 return;
               }
-              // Convert WEBP / other raster formats to PNG for jsPDF compatibility
               const canvas = document.createElement('canvas');
               canvas.width = img.naturalWidth || 600;
               canvas.height = img.naturalHeight || 600;
@@ -517,51 +533,55 @@ export async function exportCostingSheetPdf(sheet: {
         });
 
         if (imgData) {
-          const maxW = cadBoxW - 4;
-          const maxH = cadBoxH - 9;
+          const maxW = bw - 4;
+          const maxH = bh - 9;
           const ratio = Math.min(maxW / imgData.w, maxH / imgData.h);
           const drawW = imgData.w * ratio;
           const drawH = imgData.h * ratio;
-          const drawX = cadBoxX + (cadBoxW - drawW) / 2;
-          const drawY = cadBoxY + 6.5 + (maxH - drawH) / 2;
-          doc.addImage(imgData.dataUrl, imgData.format, drawX, drawY, drawW, drawH);
+          doc.addImage(imgData.dataUrl, imgData.format, bx + (bw - drawW) / 2, by + 6.5 + (maxH - drawH) / 2, drawW, drawH);
         }
       } catch {
-        doc.setFontSize(7);
-        doc.text('Image preview unavailable', cadBoxX + cadBoxW / 2, cadBoxY + cadBoxH / 2, { align: 'center' });
+        doc.setFontSize(6.5);
+        doc.text('Image preview unavailable', bx + bw / 2, by + bh / 2, { align: 'center' });
       }
     } else if (cadUrl.startsWith('data:application/pdf')) {
       const rendered = await renderPdfFirstPageToDataUrl(cadUrl, 900);
       if (rendered) {
         try {
-          const maxW = cadBoxW - 4;
-          const maxH = cadBoxH - 9;
+          const maxW = bw - 4;
+          const maxH = bh - 9;
           const ratio = Math.min(maxW / rendered.width, maxH / rendered.height);
           const drawW = rendered.width * ratio;
           const drawH = rendered.height * ratio;
-          const drawX = cadBoxX + (cadBoxW - drawW) / 2;
-          const drawY = cadBoxY + 6.5 + (maxH - drawH) / 2;
-          doc.addImage(rendered.dataUrl, 'PNG', drawX, drawY, drawW, drawH);
+          doc.addImage(rendered.dataUrl, 'PNG', bx + (bw - drawW) / 2, by + 6.5 + (maxH - drawH) / 2, drawW, drawH);
         } catch {
           doc.setFontSize(6.5);
-          doc.setTextColor(71, 85, 105);
-          doc.text(sheet.cadImageName || 'CAD PDF attached', cadBoxX + cadBoxW / 2, cadBoxY + cadBoxH / 2, { align: 'center', maxWidth: cadBoxW - 6 });
+          doc.text(cadItem.name || 'CAD PDF', bx + bw / 2, by + bh / 2, { align: 'center', maxWidth: bw - 6 });
         }
       } else {
         doc.setFillColor(15, 34, 61);
-        doc.roundedRect(cadBoxX + 17, cadBoxY + 11, 20, 14, 1.5, 1.5, 'F');
+        doc.roundedRect(bx + bw / 2 - 9, by + bh / 2 - 6, 18, 12, 1.5, 1.5, 'F');
         doc.setTextColor(255, 255, 255);
-        doc.setFontSize(8.5);
-        doc.text('PDF', cadBoxX + 27, cadBoxY + 19.5, { align: 'center' });
-        doc.setTextColor(15, 23, 42);
-        doc.setFontSize(6.5);
-        doc.text('CAD attached in PDF format', cadBoxX + cadBoxW / 2, cadBoxY + 30.5, { align: 'center' });
-        if (sheet.cadImageName) {
-          doc.setTextColor(71, 85, 105);
-          doc.text(sheet.cadImageName, cadBoxX + cadBoxW / 2, cadBoxY + 35, { align: 'center', maxWidth: cadBoxW - 6 });
-        }
+        doc.setFontSize(7.5);
+        doc.text('PDF', bx + bw / 2, by + bh / 2 + 1.5, { align: 'center' });
       }
     }
+  }
+
+  let afterCadY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 70;
+  if (hasSingleCad) {
+    await drawCadIntoBox(cadList[0], cadBoxX, cadBoxY, cadBoxW, cadBoxH);
+    afterCadY = Math.max(afterCadY, cadBoxY + cadBoxH);
+  } else if (cadList.length >= 2) {
+    const gap = 4;
+    const totalW = pageWidth - 28;
+    const boxW = (totalW - gap * (cadList.length - 1)) / cadList.length;
+    const boxH = 44;
+    const stripY = afterCadY + 4;
+    for (let i = 0; i < cadList.length; i += 1) {
+      await drawCadIntoBox(cadList[i], 14 + i * (boxW + gap), stripY, boxW, boxH);
+    }
+    afterCadY = stripY + boxH;
   }
 
   const rows: Array<Array<string | number>> = [];
@@ -613,8 +633,7 @@ export async function exportCostingSheetPdf(sheet: {
     ]);
   }
 
-  const tableEndY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 70;
-  const metaEndY = hasCad ? Math.max(tableEndY, cadBoxY + cadBoxH) : tableEndY;
+  const metaEndY = afterCadY;
   autoTable(doc, {
     startY: metaEndY + 6,
     head: [['Section', 'Item / Specification', 'Qty / Cons.', `Rate (${cur})`, `Cost / pc (${cur})`]],

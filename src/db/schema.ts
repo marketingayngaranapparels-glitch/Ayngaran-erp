@@ -154,12 +154,41 @@ export const costingSheets = pgTable('costing_sheets', {
   isLocked: boolean('is_locked').notNull().default(false),
   cadImageName: text('cad_image_name').notNull().default(''),
   cadImageDataUrl: text('cad_image_data_url').notNull().default(''),
+  cadImage2Name: text('cad_image_2_name').notNull().default(''),
+  cadImage2DataUrl: text('cad_image_2_data_url').notNull().default(''),
+  cadImage3Name: text('cad_image_3_name').notNull().default(''),
+  cadImage3DataUrl: text('cad_image_3_data_url').notNull().default(''),
   techpackName: text('techpack_name').notNull().default(''),
   techpackDataUrl: text('techpack_data_url').notNull().default(''),
+  techpackAttachmentId: integer('techpack_attachment_id'),
+  techpackSizeBytes: integer('techpack_size_bytes').notNull().default(0),
+  techpackMimeType: text('techpack_mime_type').notNull().default(''),
   approvedBy: text('approved_by').notNull().default(''),
   approvedAt: text('approved_at').notNull().default(''),
   notes: text('notes').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const costingAttachments = pgTable('costing_attachments', {
+  id: serial('id').primaryKey(),
+  costingId: integer('costing_id').references(() => costingSheets.id, { onDelete: 'set null' }),
+  slot: text('slot').notNull().default('techpack'),
+  fileName: text('file_name').notNull(),
+  mimeType: text('mime_type').notNull(),
+  fileSize: integer('file_size').notNull().default(0),
+  chunkCount: integer('chunk_count').notNull().default(0),
+  isComplete: boolean('is_complete').notNull().default(false),
+  createdBy: text('created_by').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const costingAttachmentChunks = pgTable('costing_attachment_chunks', {
+  id: serial('id').primaryKey(),
+  attachmentId: integer('attachment_id')
+    .references(() => costingAttachments.id, { onDelete: 'cascade' })
+    .notNull(),
+  chunkIndex: integer('chunk_index').notNull(),
+  chunkData: text('chunk_data').notNull(),
 });
 
 export const inventoryItems = pgTable('inventory_items', {
