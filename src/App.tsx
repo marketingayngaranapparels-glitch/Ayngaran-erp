@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
 import { logOut } from './lib/firebase.ts';
-import type { ModuleKey, PermissionSet } from './lib/erp-constants.ts';
+import type { ModuleKey, NavModuleKey, PermissionSet } from './lib/erp-constants.ts';
 import { LoginScreen, type LoginSuccessPayload } from './components/LoginScreen.tsx';
 import { ErpLayout } from './components/ErpLayout.tsx';
 import { DashboardView } from './components/modules/DashboardView.tsx';
+import { OnHandBuyerStatusView } from './components/modules/OnHandBuyerStatusView.tsx';
 import { BuyersView, SuppliersView } from './components/modules/BuyersSuppliersView.tsx';
 import { OrdersView } from './components/modules/OrdersView.tsx';
 import { CostingView } from './components/modules/CostingView.tsx';
@@ -29,7 +30,7 @@ export default function App() {
   const [erpUser, setErpUser] = useState<ErpUser | null>(null);
   const [permissions, setPermissions] = useState<Record<string, PermissionSet>>({});
   const [bootError, setBootError] = useState('');
-  const [activeModule, setActiveModule] = useState<ModuleKey>('dashboard');
+  const [activeModule, setActiveModule] = useState<NavModuleKey>('dashboard');
 
   const allowedModules = useMemo(() => {
     const s = new Set<string>();
@@ -73,7 +74,7 @@ export default function App() {
     return <LoginScreen error={bootError} onPasswordLogin={handlePasswordLogin} />;
   }
 
-  const p = perm(activeModule);
+  const p = perm(activeModule === 'onhand' ? 'dashboard' : activeModule);
 
   return (
     <ErpLayout
@@ -90,7 +91,10 @@ export default function App() {
       }}
     >
       {activeModule === 'dashboard' && (
-        <DashboardView onNavigate={(k) => setActiveModule(k as ModuleKey)} />
+        <DashboardView onNavigate={(k) => setActiveModule(k as NavModuleKey)} />
+      )}
+      {activeModule === 'onhand' && (
+        <OnHandBuyerStatusView onNavigate={(k) => setActiveModule(k as NavModuleKey)} />
       )}
       {activeModule === 'buyers' && (
         <BuyersView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
@@ -102,7 +106,13 @@ export default function App() {
         <OrdersView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
       )}
       {activeModule === 'costing' && (
-        <CostingView canCreate={p.canCreate} canEdit={p.canEdit} canApprove={p.canApprove} canDelete={p.canDelete} />
+        <CostingView
+          canCreate={p.canCreate}
+          canEdit={p.canEdit}
+          canApprove={p.canApprove}
+          canDelete={p.canDelete}
+          isAdmin={erpUser.role === 'Managing Director'}
+        />
       )}
       {activeModule === 'fabric' && (
         <InventoryWorkspaceView mode="fabric" canCreate={p.canCreate} canEdit={p.canEdit} canApprove={p.canApprove} canDelete={p.canDelete} />

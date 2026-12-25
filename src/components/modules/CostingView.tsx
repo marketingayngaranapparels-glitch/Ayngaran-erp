@@ -8,6 +8,13 @@ import {
   Loader2,
   FileText,
   AlertTriangle,
+  Lock,
+  Unlock,
+  Paperclip,
+  Image as ImageIcon,
+  Download,
+  RefreshCw,
+  X,
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { formatCurrency, formatNumber, safeJsonParse } from '../../lib/erp-constants.ts';
@@ -72,9 +79,35 @@ interface CostingSheet {
   fobPrice: number;
   orderTotalValue: number;
   status: string;
+  isLocked?: boolean;
+  cadImageName?: string;
+  cadImageDataUrl?: string;
+  techpackName?: string;
+  techpackDataUrl?: string;
   approvedBy: string;
   approvedAt: string;
   notes: string;
+  budgetUsage?: {
+    totalBudgetInr: number;
+    committedPoInr: number;
+    billedInr: number;
+    remainingPoInr: number;
+    remainingBillInr: number;
+  };
+}
+
+interface OrderBudgetDetail {
+  hasFixedCost: boolean;
+  versionNo: number | null;
+  currency: string;
+  orderQty: number;
+  approvedBy: string;
+  approvedAt: string;
+  budgets: { fabric: number; trims: number; printing: number; mfg: number; other: number; total: number };
+  committedPos: { fabric: number; trims: number; printing: number; mfg: number; other: number; total: number };
+  billedFinanceInr: number;
+  remainingForPo: { fabric: number; trims: number; printing: number; mfg: number; other: number; total: number };
+  remainingTotalBillInr: number;
 }
 
 interface ExtractionBanner {
@@ -85,7 +118,10 @@ interface ExtractionBanner {
 }
 
 const DEFAULT_FABRICS: FabricCostItem[] = [
-  { fabricType: '', composition: '', gsm: 180, width: '180 cm', consumption: 0, wastagePct: 0, rate: 0 },
+  { fabricType: 'Body Fabric', composition: '', gsm: 180, width: '180 cm', consumption: 0, wastagePct: 5, rate: 0 },
+  { fabricType: 'Rib Fabric', composition: '', gsm: 220, width: '', consumption: 0, wastagePct: 5, rate: 0 },
+  { fabricType: 'Contrast Fabric', composition: '', gsm: 180, width: '', consumption: 0, wastagePct: 5, rate: 0 },
+  { fabricType: 'Trim Fabric', composition: '', gsm: 180, width: '', consumption: 0, wastagePct: 5, rate: 0 },
 ];
 const DEFAULT_TRIMS: QtyRateItem[] = [
   { name: 'Main Label', qty: 1, rate: 0 },
@@ -127,26 +163,32 @@ export function CostingView({
   canEdit,
   canApprove,
   canDelete,
+  isAdmin = false,
 }: {
   canCreate: boolean;
   canEdit: boolean;
   canApprove: boolean;
   canDelete: boolean;
+  isAdmin?: boolean;
 }) {
   const [sheets, setSheets] = useState<CostingSheet[]>([]);
-  const [orders, setOrders] = useState<Array<{ id: number; orderNo: string; styleNumber: string; orderQty: number }>>([]);
+  const [orders, setOrders] = useState<Array<{ id: number; orderNo: string; styleNumber: string; orderQty: number; currency?: string; fabricComposition?: string; gsm?: number; colour?: string }>>([]);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [viewingSheet, setViewingSheet] = useState<CostingSheet | null>(null);
+  const [viewBudget, setViewBudget] = useState<OrderBudgetDetail | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CostingSheet | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [fetchingOrder, setFetchingOrder] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [extractionBanner, setExtractionBanner] = useState<ExtractionBanner | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cadInputRef = useRef<HTMLInputElement | null>(null);
+  const techpackInputRef = useRef<HTMLInputElement | null>(null);
 
   const [styleNumber, setStyleNumber] = useState('');
   const [orderId, setOrderId] = useState('');
@@ -155,6 +197,12 @@ export function CostingView({
   const [fobOverride, setFobOverride] = useState('');
   const [currency, setCurrency] = useState('INR');
   const [notes, setNotes] = useState('');
+
+  // CAD Image & Techpack Attachments
+  const [cadImageName, setCadImageName] = useState('');
+  const [cadImageDataUrl, setCadImageDataUrl] = useState('');
+  const [techpackName, setTechpackName] = useState('');
+  const [techpackDataUrl, setTechpackDataUrl] = useState('');
 
   const [fabricRows, setFabricRows] = useState<FabricCostItem[]>(DEFAULT_FABRICS.map((x) => ({ ...x })));
   const [trimsRows, setTrimsRows] = useState<QtyRateItem[]>(DEFAULT_TRIMS.map((x) => ({ ...x })));
@@ -188,6 +236,111 @@ export function CostingView({
     return found ? `${found.orderNo} · ${found.styleNumber}` : `Order #${id}`;
   }
 
+  useEffect(() => {
+    if (!viewingSheet?.orderId) {
+      setViewBudget(null);
+      return;
+    }
+    let active = true;
+    authFetch(`/api/costing/order-budget/${viewingSheet.orderId}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (active && json) setViewBudget(json);
+      })
+      .catch(() => {
+        if (active) setViewBudget(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [viewingSheet]);
+
+  async function autoFetchFromOrder(selectedOrderId: string) {
+    if (!selectedOrderId) return;
+    setFetchingOrder(true);
+    setError('');
+    try {
+      const res = await authFetch(`/api/costing/order-budget/${selectedOrderId}`);
+      if (!res.ok) return;
+      const json = await res.json();
+      const ord = json.order;
+      if (ord) {
+        setStyleNumber(ord.styleNumber || '');
+        setOrderQty(Number(ord.orderQty || 1000));
+        if (ord.currency && (CURRENCIES as readonly string[]).includes(ord.currency)) {
+          setCurrency(ord.currency);
+        }
+        // Populate Body / Rib / Contrast / Trim Fabric while preserving any existing user rates
+        setFabricRows((prev) => {
+          const hasRates = prev.some((r) => r.rate > 0 || r.consumption > 0);
+          if (hasRates) {
+            return prev.map((r) =>
+              r.fabricType.toLowerCase().includes('body') && !r.composition
+                ? { ...r, composition: ord.fabricComposition || '', gsm: Number(ord.gsm || r.gsm || 180) }
+                : r,
+            );
+          }
+          return [
+            {
+              fabricType: `Body Fabric${ord.colour ? ` (${ord.colour})` : ''}`,
+              composition: ord.fabricComposition || '',
+              gsm: Number(ord.gsm || 180),
+              width: '180 cm',
+              consumption: 0,
+              wastagePct: 5,
+              rate: 0,
+            },
+            { fabricType: 'Rib Fabric', composition: '', gsm: 220, width: '', consumption: 0, wastagePct: 5, rate: 0 },
+            { fabricType: 'Contrast Fabric', composition: '', gsm: Number(ord.gsm || 180), width: '', consumption: 0, wastagePct: 5, rate: 0 },
+            { fabricType: 'Trim Fabric', composition: '', gsm: Number(ord.gsm || 180), width: '', consumption: 0, wastagePct: 5, rate: 0 },
+          ];
+        });
+      }
+      if (Array.isArray(json.trimsApprovals) && json.trimsApprovals.length > 0) {
+        setTrimsRows(
+          json.trimsApprovals.map((t: { itemName?: string; trimType?: string; qtyPerGarment?: number }) => ({
+            name: t.itemName || t.trimType || 'Trim',
+            qty: Number(t.qtyPerGarment || 1),
+            rate: 0,
+          })),
+        );
+      }
+      setNotice('Auto-fetched Style, Order Qty, Fabric (Body/Rib/Contrast/Trim), and Trims from the linked order.');
+    } finally {
+      setFetchingOrder(false);
+    }
+  }
+
+  async function handleCadFile(file: File) {
+    setError('');
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type.toLowerCase())) {
+      setError('CAD Image must be PNG, JPG, or WEBP.');
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setError('CAD Image must be under 8 MB.');
+      return;
+    }
+    const dataUrl = await fileToBase64(file);
+    setCadImageName(file.name);
+    setCadImageDataUrl(dataUrl);
+  }
+
+  async function handleTechpackFile(file: File) {
+    setError('');
+    if (!['application/pdf', 'image/png', 'image/jpeg', 'image/webp'].includes(file.type.toLowerCase())) {
+      setError('Techpack must be a PDF, PNG, JPG, or WEBP file.');
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setError('Techpack file must be under 8 MB.');
+      return;
+    }
+    const dataUrl = await fileToBase64(file);
+    setTechpackName(file.name);
+    setTechpackDataUrl(dataUrl);
+  }
+
   function resetFormToDefaults() {
     setStyleNumber('');
     setOrderId('');
@@ -196,6 +349,10 @@ export function CostingView({
     setFobOverride('');
     setCurrency('INR');
     setNotes('');
+    setCadImageName('');
+    setCadImageDataUrl('');
+    setTechpackName('');
+    setTechpackDataUrl('');
     setFabricRows(DEFAULT_FABRICS.map((x) => ({ ...x })));
     setTrimsRows(DEFAULT_TRIMS.map((x) => ({ ...x })));
     setPrintingRows(DEFAULT_PRINTING.map((x) => ({ ...x })));
@@ -224,6 +381,10 @@ export function CostingView({
     setFobOverride(s.fobPrice && s.fobPrice !== s.sellingPrice ? String(s.fobPrice) : '');
     setCurrency(s.currency || 'INR');
     setNotes(s.notes || '');
+    setCadImageName(s.cadImageName || '');
+    setCadImageDataUrl(s.cadImageDataUrl || '');
+    setTechpackName(s.techpackName || '');
+    setTechpackDataUrl(s.techpackDataUrl || '');
     const fab = safeJsonParse<FabricCostItem[]>(s.fabricItemsJson, []);
     const trims = safeJsonParse<QtyRateItem[]>(s.trimsItemsJson, []);
     const print = safeJsonParse<QtyRateItem[]>(s.printingItemsJson, []);
@@ -405,6 +566,10 @@ export function CostingView({
           printingItems: printingRows.filter((r) => r.name.trim() !== '' || r.rate > 0),
           manufacturingItems: mfgRows.filter((r) => r.stage.trim() !== '' || r.rate > 0),
           otherCosts: otherRows.filter((r) => r.stage.trim() !== '' || r.rate > 0),
+          cadImageName,
+          cadImageDataUrl,
+          techpackName,
+          techpackDataUrl,
           notes,
         }),
       });
@@ -428,14 +593,30 @@ export function CostingView({
     const res = await authFetch(`/api/costing/${id}/approve`, { method: 'POST' });
     if (!res.ok) {
       const json = await res.json().catch(() => ({}));
-      setError(json.error || 'Failed to approve costing sheet.');
+      setError(json.error || 'Failed to approve & lock costing sheet.');
       return;
     }
-    setNotice('Costing sheet approved.');
+    const updated = await res.json().catch(() => null);
+    setNotice('Costing sheet FIXED & LOCKED. Supplier POs and bills are now capped to this budget.');
     await load();
-    if (viewingSheet && viewingSheet.id === id) {
-      const updated = await res.json().catch(() => null);
-      if (updated) setViewingSheet(updated);
+    if (viewingSheet && viewingSheet.id === id && updated) {
+      setViewingSheet({ ...viewingSheet, ...updated });
+    }
+  }
+
+  async function unlockSheet(id: number) {
+    setError('');
+    const res = await authFetch(`/api/costing/${id}/unlock`, { method: 'POST' });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      setError(json.error || 'Failed to unlock costing sheet.');
+      return;
+    }
+    const updated = await res.json().catch(() => null);
+    setNotice('Costing sheet unlocked for Admin revision.');
+    await load();
+    if (viewingSheet && viewingSheet.id === id && updated) {
+      setViewingSheet({ ...viewingSheet, ...updated });
     }
   }
 
@@ -600,13 +781,39 @@ export function CostingView({
                   </td>
                 </tr>
               )}
-              {sheets.map((s) => (
+              {sheets.map((s) => {
+                const locked = Boolean(s.isLocked || s.status === 'Approved');
+                const usedPct =
+                  s.budgetUsage && s.budgetUsage.totalBudgetInr > 0
+                    ? Math.min(100, Math.round((s.budgetUsage.committedPoInr / s.budgetUsage.totalBudgetInr) * 100))
+                    : 0;
+                return (
                 <tr key={s.id} className="hover:bg-slate-50/70">
                   <td className="px-4 py-3">
-                    <div className="font-mono text-xs font-semibold text-[#0F223D]">
-                      {s.styleNumber} · Rev {s.versionNo}
+                    <div className="flex items-center gap-2.5">
+                      {s.cadImageDataUrl ? (
+                        <img
+                          src={s.cadImageDataUrl}
+                          alt={`CAD ${s.styleNumber}`}
+                          className="w-9 h-9 rounded border border-slate-200 object-cover shrink-0 bg-white"
+                        />
+                      ) : (
+                        <div className="w-9 h-9 rounded border border-dashed border-slate-200 flex items-center justify-center text-slate-300 shrink-0">
+                          <ImageIcon className="w-4 h-4" />
+                        </div>
+                      )}
+                      <div>
+                        <div className="font-mono text-xs font-semibold text-[#0F223D] flex items-center gap-1.5">
+                          {s.styleNumber} · Rev {s.versionNo}
+                          {s.techpackDataUrl && (
+                            <span title={`Techpack attached: ${s.techpackName}`} className="text-[#0F766E]">
+                              <Paperclip className="w-3 h-3" />
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500">{formatNumber(s.orderQty)} pcs</div>
+                      </div>
                     </div>
-                    <div className="text-xs text-slate-500">{formatNumber(s.orderQty)} pcs</div>
                   </td>
                   <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">{formatCurrency(s.fabricTotal, s.currency)}</td>
                   <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">{formatCurrency(s.trimsTotal, s.currency)}</td>
@@ -619,25 +826,48 @@ export function CostingView({
                       {s.profitMarginPct}% · FOB {formatCurrency(s.fobPrice || s.sellingPrice, s.currency)}
                     </div>
                   </td>
-                  <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">{formatCurrency(s.orderTotalValue, s.currency)}</td>
-                  <td className="px-4 py-3"><StatusText status={s.status} /></td>
+                  <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
+                    <div>{formatCurrency(s.orderTotalValue, s.currency)}</div>
+                    {locked && s.budgetUsage && (
+                      <div className="text-[10px] text-slate-500 mt-0.5">
+                        PO Used: {usedPct}%
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="flex items-center gap-1">
+                      {locked && <Lock className="w-3 h-3 text-[#0F766E] shrink-0" />}
+                      <StatusText status={locked ? 'Approved' : s.status} />
+                    </div>
+                  </td>
                   <td className="px-4 py-3 text-right whitespace-nowrap">
                     <RowActionButtons
                       label={`costing ${s.styleNumber} Rev ${s.versionNo}`}
                       onView={() => setViewingSheet(s)}
-                      onEdit={canEdit ? () => openEdit(s) : undefined}
-                      onDelete={canDelete ? () => setDeleteTarget(s) : undefined}
+                      onEdit={canEdit && (!locked || isAdmin) ? () => openEdit(s) : undefined}
+                      onDelete={canDelete && (!locked || isAdmin) ? () => setDeleteTarget(s) : undefined}
                       extra={
                         <>
-                          {canApprove && s.status !== 'Approved' && (
+                          {canApprove && !locked && (
                             <button
                               type="button"
                               onClick={() => void approveSheet(s.id)}
-                              title="Approve costing"
-                              aria-label={`Approve ${s.styleNumber}`}
+                              title="Approve & Fix Cost (Lock supplier PO cap)"
+                              aria-label={`Approve and lock ${s.styleNumber}`}
                               className="p-1.5 rounded-md border border-slate-200 text-emerald-700 hover:bg-emerald-50 hover:border-emerald-300 transition-colors cursor-pointer"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {isAdmin && locked && (
+                            <button
+                              type="button"
+                              onClick={() => void unlockSheet(s.id)}
+                              title="Unlock fixed costing (Admin only)"
+                              aria-label={`Unlock ${s.styleNumber}`}
+                              className="p-1.5 rounded-md border border-slate-200 text-amber-700 hover:bg-amber-50 hover:border-amber-300 transition-colors cursor-pointer"
+                            >
+                              <Unlock className="w-3.5 h-3.5" />
                             </button>
                           )}
                           <button
@@ -654,7 +884,8 @@ export function CostingView({
                     />
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -728,27 +959,36 @@ export function CostingView({
           )}
 
           <div className="grid sm:grid-cols-5 gap-3">
-            <FormField label="Linked Order">
-              <select
-                className={selectClass}
-                value={orderId}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  setOrderId(id);
-                  const found = orders.find((o) => String(o.id) === id);
-                  if (found) {
-                    setStyleNumber(found.styleNumber);
-                    setOrderQty(found.orderQty);
-                  }
-                }}
-              >
-                <option value="">Standalone style</option>
-                {orders.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.orderNo} · {o.styleNumber}
-                  </option>
-                ))}
-              </select>
+            <FormField label="Linked Order (Auto-Fetch)">
+              <div className="flex gap-1.5">
+                <select
+                  className={selectClass}
+                  value={orderId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setOrderId(id);
+                    if (id) void autoFetchFromOrder(id);
+                  }}
+                >
+                  <option value="">Standalone style</option>
+                  {orders.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.orderNo} · {o.styleNumber}
+                    </option>
+                  ))}
+                </select>
+                {orderId && (
+                  <button
+                    type="button"
+                    disabled={fetchingOrder}
+                    onClick={() => void autoFetchFromOrder(orderId)}
+                    title="Auto-fetch order fabric & trims"
+                    className={`${btnSecondary} px-2 shrink-0`}
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${fetchingOrder ? 'animate-spin' : ''}`} />
+                  </button>
+                )}
+              </div>
             </FormField>
             <FormField label="Style Number" required>
               <input className={inputClass} required value={styleNumber} onChange={(e) => setStyleNumber(e.target.value)} />
@@ -784,22 +1024,133 @@ export function CostingView({
             </FormField>
           </div>
 
-          {/* A. Fabric */}
+          {/* CAD Image & Techpack Attachments */}
+          <div className="grid sm:grid-cols-2 gap-3 p-3.5 rounded-lg bg-slate-50 border border-slate-200">
+            <input
+              ref={cadInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleCadFile(f);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={techpackInputRef}
+              type="file"
+              accept="application/pdf,image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleTechpackFile(f);
+                e.target.value = '';
+              }}
+            />
+            <div className="flex items-center gap-3">
+              {cadImageDataUrl ? (
+                <img
+                  src={cadImageDataUrl}
+                  alt="CAD sketch preview"
+                  className="w-16 h-16 rounded-md border border-slate-300 object-contain bg-white shrink-0"
+                />
+              ) : (
+                <div className="w-16 h-16 rounded-md border border-dashed border-slate-300 bg-white flex items-center justify-center text-slate-300 shrink-0">
+                  <ImageIcon className="w-6 h-6" />
+                </div>
+              )}
+              <div className="min-w-0 space-y-1.5">
+                <div className="text-xs font-semibold text-[#0F223D]">CAD / Garment Sketch Image</div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => cadInputRef.current?.click()}
+                    className={`${btnSecondary} py-1 px-2.5 text-xs`}
+                  >
+                    <Upload className="w-3 h-3" /> {cadImageDataUrl ? 'Replace CAD' : 'Attach CAD'}
+                  </button>
+                  {cadImageDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCadImageName('');
+                        setCadImageDataUrl('');
+                      }}
+                      className="text-xs text-rose-700 hover:underline flex items-center gap-0.5 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" /> Remove
+                    </button>
+                  )}
+                </div>
+                {cadImageName && <div className="text-[11px] text-slate-500 truncate">{cadImageName}</div>}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <div className="w-16 h-16 rounded-md border border-dashed border-slate-300 bg-white flex items-center justify-center text-[#0F766E] shrink-0">
+                <Paperclip className="w-6 h-6" />
+              </div>
+              <div className="min-w-0 space-y-1.5">
+                <div className="text-xs font-semibold text-[#0F223D]">Techpack Attachment (PDF / Image)</div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => techpackInputRef.current?.click()}
+                    className={`${btnSecondary} py-1 px-2.5 text-xs`}
+                  >
+                    <Paperclip className="w-3 h-3" /> {techpackDataUrl ? 'Replace Techpack' : 'Attach Techpack'}
+                  </button>
+                  {techpackDataUrl && (
+                    <a
+                      href={techpackDataUrl}
+                      download={techpackName || 'techpack.pdf'}
+                      className={`${btnSecondary} py-1 px-2.5 text-xs`}
+                    >
+                      <Download className="w-3 h-3" /> Download
+                    </a>
+                  )}
+                  {techpackDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTechpackName('');
+                        setTechpackDataUrl('');
+                      }}
+                      className="text-xs text-rose-700 hover:underline flex items-center gap-0.5 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" /> Remove
+                    </button>
+                  )}
+                </div>
+                {techpackName && <div className="text-[11px] text-slate-500 truncate">{techpackName}</div>}
+              </div>
+            </div>
+          </div>
+
+          {/* A. Fabric (Body, Rib, Contrast, Trim Fabric) */}
           <div>
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-semibold text-[#0F223D]">A. Fabric Costing</span>
-              <button
-                type="button"
-                onClick={() =>
-                  setFabricRows([
-                    ...fabricRows,
-                    { fabricType: '', composition: '', gsm: 180, width: '', consumption: 0, wastagePct: 0, rate: 0 },
-                  ])
-                }
-                className="text-xs text-[#0F766E] font-medium cursor-pointer"
-              >
-                + Add fabric
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <span className="text-xs font-semibold text-[#0F223D]">
+                A. Fabric Costing (Body · Rib · Contrast · Trim Fabric)
+              </span>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {['Body Fabric', 'Rib Fabric', 'Contrast Fabric', 'Trim Fabric'].map((part) => (
+                  <button
+                    key={part}
+                    type="button"
+                    onClick={() =>
+                      setFabricRows([
+                        ...fabricRows,
+                        { fabricType: part, composition: '', gsm: part === 'Rib Fabric' ? 220 : 180, width: '', consumption: 0, wastagePct: 5, rate: 0 },
+                      ])
+                    }
+                    className="text-[#0F766E] font-medium hover:underline cursor-pointer"
+                  >
+                    + {part.replace(' Fabric', '')}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="hidden sm:grid grid-cols-12 gap-1.5 px-0.5 mb-1 text-[11px] text-slate-500">
               <span className="col-span-3">Fabric Type</span>
@@ -1106,10 +1457,83 @@ export function CostingView({
 
           return (
             <div className="space-y-5">
+              {/* CAD Sketch + Techpack Attachment Banner */}
+              {(viewingSheet.cadImageDataUrl || viewingSheet.techpackDataUrl) && (
+                <div className="grid sm:grid-cols-2 gap-4 p-4 rounded-lg bg-slate-50 border border-slate-200">
+                  {viewingSheet.cadImageDataUrl && (
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-semibold text-[#0F223D] flex items-center gap-1.5">
+                        <ImageIcon className="w-3.5 h-3.5 text-[#0F766E]" /> CAD / Garment Image
+                      </div>
+                      <img
+                        src={viewingSheet.cadImageDataUrl}
+                        alt={`CAD for ${viewingSheet.styleNumber}`}
+                        className="max-h-56 w-full object-contain rounded-md border border-slate-200 bg-white p-1"
+                      />
+                    </div>
+                  )}
+                  {viewingSheet.techpackDataUrl && (
+                    <div className="space-y-2 flex flex-col justify-between">
+                      <div className="text-xs font-semibold text-[#0F223D] flex items-center gap-1.5">
+                        <Paperclip className="w-3.5 h-3.5 text-[#0F766E]" /> Attached Techpack
+                      </div>
+                      <div className="p-3 rounded-md bg-white border border-slate-200 text-xs flex items-center justify-between gap-2">
+                        <span className="truncate font-mono text-slate-700">{viewingSheet.techpackName || 'Techpack'}</span>
+                        <a
+                          href={viewingSheet.techpackDataUrl}
+                          download={viewingSheet.techpackName || `${viewingSheet.styleNumber}_Techpack.pdf`}
+                          className={`${btnTeal} py-1.5 px-2.5 text-xs shrink-0`}
+                        >
+                          <Download className="w-3.5 h-3.5" /> Download
+                        </a>
+                      </div>
+                      {viewingSheet.techpackDataUrl.startsWith('data:image/') && (
+                        <img
+                          src={viewingSheet.techpackDataUrl}
+                          alt="Techpack preview"
+                          className="max-h-40 w-full object-contain rounded-md border border-slate-200 bg-white p-1"
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Live Yarn-to-Dispatch Fixed Cost Cap Tracker */}
+              {viewBudget && viewBudget.hasFixedCost && (
+                <div className="p-4 rounded-lg bg-[#0F223D] text-white space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-teal-300" />
+                      Fixed Costing Cap Active (Rev {viewBudget.versionNo}) — Supplier POs &amp; Bills Blocked Above Budget
+                    </div>
+                    <span className="font-mono text-xs text-teal-300">
+                      Fixed Total: {formatCurrency(viewBudget.budgets.total, 'INR')}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-[11px]">
+                    {[
+                      { label: 'Fabric / Yarn', fix: viewBudget.budgets.fabric, used: viewBudget.committedPos.fabric },
+                      { label: 'Trims & Pack', fix: viewBudget.budgets.trims, used: viewBudget.committedPos.trims },
+                      { label: 'Print / Emb', fix: viewBudget.budgets.printing, used: viewBudget.committedPos.printing },
+                      { label: 'CM / Job Work', fix: viewBudget.budgets.mfg, used: viewBudget.committedPos.mfg },
+                      { label: 'Other', fix: viewBudget.budgets.other, used: viewBudget.committedPos.other },
+                      { label: 'Bills Booked', fix: viewBudget.budgets.total, used: viewBudget.billedFinanceInr },
+                    ].map((b) => (
+                      <div key={b.label} className="p-2 rounded bg-white/10">
+                        <div className="text-slate-300">{b.label}</div>
+                        <div className="font-mono font-semibold mt-0.5">{formatCurrency(b.used, 'INR')}</div>
+                        <div className="text-[10px] text-slate-400">of {formatCurrency(b.fix, 'INR')}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <DetailGrid
                 items={[
                   { label: 'Style / Revision', value: `${viewingSheet.styleNumber} · Rev ${viewingSheet.versionNo}`, mono: true },
-                  { label: 'Status', value: <StatusText status={viewingSheet.status} /> },
+                  { label: 'Status', value: <span className="inline-flex items-center gap-1">{(viewingSheet.isLocked || viewingSheet.status === 'Approved') && <Lock className="w-3 h-3 text-[#0F766E]" />}<StatusText status={viewingSheet.status} /></span> },
                   { label: 'Linked Order', value: getOrderLabel(viewingSheet.orderId) },
                   { label: 'Order Qty', value: `${formatNumber(viewingSheet.orderQty)} pcs`, mono: true },
                   { label: 'Currency', value: cur, mono: true },
@@ -1280,12 +1704,17 @@ export function CostingView({
                 <button type="button" onClick={() => downloadCostingPdf(viewingSheet)} className={btnSecondary}>
                   <FileDown className="w-3.5 h-3.5" /> Download PDF
                 </button>
-                {canApprove && viewingSheet.status !== 'Approved' && (
+                {canApprove && !viewingSheet.isLocked && viewingSheet.status !== 'Approved' && (
                   <button type="button" onClick={() => void approveSheet(viewingSheet.id)} className={btnTeal}>
-                    <CheckCircle2 className="w-3.5 h-3.5" /> Approve
+                    <Lock className="w-3.5 h-3.5" /> Approve &amp; Fix Cost
                   </button>
                 )}
-                {canEdit && (
+                {isAdmin && (viewingSheet.isLocked || viewingSheet.status === 'Approved') && (
+                  <button type="button" onClick={() => void unlockSheet(viewingSheet.id)} className={btnSecondary}>
+                    <Unlock className="w-3.5 h-3.5" /> Unlock (Admin)
+                  </button>
+                )}
+                {canEdit && (!viewingSheet.isLocked && viewingSheet.status !== 'Approved' || isAdmin) && (
                   <button
                     type="button"
                     onClick={() => {

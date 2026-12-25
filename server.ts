@@ -760,6 +760,504 @@ function oSafeTarget(qty: number) {
   return Math.max(qty, 1);
 }
 
+// ================= ALL ON-HAND BUYER STATUS (CROSS-MODULE LINKED) =================
+app.get('/api/onhand-buyer-status', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const scopedBuyer = getScopedBuyerId(req);
+    if (scopedBuyer === 'none') {
+      res.json({
+        totals: {
+          totalBuyers: 0,
+          activeBuyersWithOnHand: 0,
+          totalOnHandOrders: 0,
+          totalOnHandQty: 0,
+          totalOnHandValueInr: 0,
+          overdueOrders: 0,
+          totalPackedQty: 0,
+          totalShippedQty: 0,
+          totalReceivablesInr: 0,
+          pendingSamples: 0,
+          pendingTrims: 0,
+          openQualityCaps: 0,
+        },
+        merchandisers: [],
+        buyers: [],
+      });
+      return;
+    }
+
+    const buyerIdFilter =
+      scopedBuyer !== null
+        ? scopedBuyer
+        : req.query.buyerId
+          ? Number(req.query.buyerId)
+          : null;
+
+    const [
+      allBuyers,
+      allOrders,
+      allCostings,
+      allSamples,
+      allTrims,
+      allInvTxns,
+      allPos,
+      allProdLogs,
+      allQuality,
+      allShipments,
+      allFinance,
+    ] = await Promise.all([
+      db.select().from(buyers).orderBy(buyers.companyName),
+      db.select().from(orders).orderBy(desc(orders.createdAt)),
+      db.select().from(costingSheets),
+      db.select().from(samples),
+      db.select().from(trimsApprovals),
+      db.select().from(inventoryTransactions),
+      db.select().from(purchaseOrders),
+      db.select().from(productionLogs),
+      db.select().from(qualityInspections),
+      db.select().from(shipments),
+      db.select().from(financeTransactions),
+    ]);
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+
+    // Group order-linked records by orderId for O(1) lookup
+    const costingByOrder = new Map<number, typeof allCostings>();
+    for (const c of allCostings) {
+      if (!c.orderId) continue;
+      const arr = costingByOrder.get(c.orderId) ?? [];
+      arr.push(c);
+      costingByOrder.set(c.orderId, arr);
+    }
+
+    const samplesByOrder = new Map<number, typeof allSamples>();
+    for (const s of allSamples) {
+      if (!s.orderId) continue;
+      const arr = samplesByOrder.get(s.orderId) ?? [];
+      arr.push(s);
+      samplesByOrder.set(s.orderId, arr);
+    }
+
+    const trimsByOrder = new Map<number, typeof allTrims>();
+    for (const t of allTrims) {
+      if (!t.orderId) continue;
+      const arr = trimsByOrder.get(t.orderId) ?? [];
+      arr.push(t);
+      trimsByOrder.set(t.orderId, arr);
+    }
+
+    const invByOrder = new Map<number, typeof allInvTxns>();
+    for (const tx of allInvTxns) {
+      if (!tx.orderId) continue;
+      const arr = invByOrder.get(tx.orderId) ?? [];
+      arr.push(tx);
+      invByOrder.set(tx.orderId, arr);
+    }
+
+    const poByOrder = new Map<number, typeof allPos>();
+    for (const po of allPos) {
+      if (!po.orderId) continue;
+      const arr = poByOrder.get(po.orderId) ?? [];
+      arr.push(po);
+      poByOrder.set(po.orderId, arr);
+    }
+
+    const prodByOrder = new Map<number, typeof allProdLogs>();
+    for (const p of allProdLogs) {
+      const arr = prodByOrder.get(p.orderId) ?? [];
+      arr.push(p);
+      prodByOrder.set(p.orderId, arr);
+    }
+
+    const qcByOrder = new Map<number, typeof allQuality>();
+    for (const q of allQuality) {
+      const arr = qcByOrder.get(q.orderId) ?? [];
+      arr.push(q);
+      qcByOrder.set(q.orderId, arr);
+    }
+
+    const shipByOrder = new Map<number, typeof allShipments>();
+    for (const sh of allShipments) {
+      const arr = shipByOrder.get(sh.orderId) ?? [];
+      arr.push(sh);
+      shipByOrder.set(sh.orderId, arr);
+    }
+
+    const finByOrder = new Map<number, typeof allFinance>();
+    for (const f of allFinance) {
+      if (!f.orderId) continue;
+      const arr = finByOrder.get(f.orderId) ?? [];
+      arr.push(f);
+      finByOrder.set(f.orderId, arr);
+    }
+
+    const merchSet = new Set<string>();
+    const visibleBuyers = buyerIdFilter
+      ? allBuyers.filter((b) => b.id === buyerIdFilter)
+      : allBuyers;
+
+    let totalOnHandOrders = 0;
+    let totalOnHandQty = 0;
+    let totalOnHandValueInr = 0;
+    let activeBuyersWithOnHand = 0;
+    let totalOverdueOrders = 0;
+    let totalPackedQty = 0;
+    let totalShippedQty = 0;
+    let totalReceivablesInr = 0;
+    let totalPendingSamples = 0;
+    let totalPendingTrims = 0;
+    let totalOpenQualityCaps = 0;
+
+    const buyerSummaries = visibleBuyers.map((buyer) => {
+      const buyerOrdersRaw = allOrders.filter((o) => o.buyerId === buyer.id);
+
+      const stageCounts: Record<string, number> = {};
+      let onHandOrders = 0;
+      let shippedOrders = 0;
+      let cancelledOrders = 0;
+      let onHandQty = 0;
+      let totalOrderQty = 0;
+      let onHandValueInr = 0;
+      let totalValueInr = 0;
+      let overdueOrders = 0;
+      let nearestDeliveryDate = '';
+
+      const bCosting = { total: 0, approved: 0, draft: 0, marginSum: 0, marginCount: 0 };
+      const bSampling = { total: 0, approved: 0, pending: 0, rejected: 0 };
+      const bTrims = { total: 0, approved: 0, pending: 0, rejected: 0 };
+      const bFabric = { issuedQty: 0, receivedQty: 0, txnCount: 0 };
+      const bPurchasing = { totalPos: 0, openPos: 0, receivedPos: 0, totalPoValueInr: 0 };
+      const bProd = { cuttingQty: 0, sewingQty: 0, finishingQty: 0, packingQty: 0 };
+      const bQuality = { totalChecks: 0, passedChecks: 0, failedChecks: 0, openCaps: 0 };
+      const bShip = { totalShipments: 0, packedQty: 0, shippedQty: 0, pendingQty: 0 };
+      const bFin = { invoicedInr: 0, receivedInr: 0, balanceDueInr: 0 };
+
+      const linkedOrders = buyerOrdersRaw.map((o) => {
+        if (o.merchandiserName?.trim()) merchSet.add(o.merchandiserName.trim());
+        stageCounts[o.status] = (stageCounts[o.status] ?? 0) + 1;
+
+        const isOnHand = o.status !== 'Shipped' && o.status !== 'Cancelled';
+        const valueInr = Number(toInr(o.orderQty * o.unitPrice, o.currency).toFixed(2));
+        totalOrderQty += o.orderQty;
+        totalValueInr += valueInr;
+
+        const targetDate = o.deliveryDate || o.shipmentDate || '';
+        const isOverdue = Boolean(isOnHand && targetDate && targetDate < todayStr);
+
+        if (isOnHand) {
+          onHandOrders += 1;
+          onHandQty += o.orderQty;
+          onHandValueInr += valueInr;
+          if (isOverdue) overdueOrders += 1;
+          if (targetDate && (!nearestDeliveryDate || targetDate < nearestDeliveryDate)) {
+            nearestDeliveryDate = targetDate;
+          }
+        } else if (o.status === 'Shipped') {
+          shippedOrders += 1;
+        } else if (o.status === 'Cancelled') {
+          cancelledOrders += 1;
+        }
+
+        // Costing linked to order
+        const oCost = costingByOrder.get(o.id) ?? [];
+        const costApproved = oCost.filter((c) => c.status === 'Approved').length;
+        const costDraft = oCost.length - costApproved;
+        const latestCost = [...oCost].sort((a, b) => b.versionNo - a.versionNo)[0];
+        const avgMarginPct = latestCost ? Number(latestCost.profitMarginPct.toFixed(1)) : 0;
+        bCosting.total += oCost.length;
+        bCosting.approved += costApproved;
+        bCosting.draft += costDraft;
+        if (latestCost) {
+          bCosting.marginSum += latestCost.profitMarginPct;
+          bCosting.marginCount += 1;
+        }
+
+        // Sampling linked to order
+        const oSamp = samplesByOrder.get(o.id) ?? [];
+        const sampApproved = oSamp.filter((s) => s.approvalStatus === 'Approved').length;
+        const sampRejected = oSamp.filter((s) => s.approvalStatus === 'Rejected').length;
+        const sampPending = oSamp.length - sampApproved - sampRejected;
+        bSampling.total += oSamp.length;
+        bSampling.approved += sampApproved;
+        bSampling.pending += sampPending;
+        bSampling.rejected += sampRejected;
+
+        // Trims linked to order
+        const oTrim = trimsByOrder.get(o.id) ?? [];
+        const trimApproved = oTrim.filter((t) => t.status === 'Approved').length;
+        const trimRejected = oTrim.filter((t) => t.status === 'Rejected').length;
+        const trimPending = oTrim.length - trimApproved - trimRejected;
+        bTrims.total += oTrim.length;
+        bTrims.approved += trimApproved;
+        bTrims.pending += trimPending;
+        bTrims.rejected += trimRejected;
+
+        // Fabric & store ledger linked to order
+        const oInv = invByOrder.get(o.id) ?? [];
+        const fabIssued = oInv.reduce((sum, tx) => sum + (tx.outwardQty || 0), 0);
+        const fabReceived = oInv.reduce((sum, tx) => sum + (tx.inwardQty || 0), 0);
+        bFabric.issuedQty += fabIssued;
+        bFabric.receivedQty += fabReceived;
+        bFabric.txnCount += oInv.length;
+
+        // Purchasing / POs linked to order
+        const oPo = poByOrder.get(o.id) ?? [];
+        const poReceived = oPo.filter((p) => p.status === 'Received' || p.status === 'Closed').length;
+        const poOpen = oPo.filter((p) => p.status !== 'Received' && p.status !== 'Closed' && p.status !== 'Cancelled').length;
+        const poValueInr = oPo.reduce((sum, p) => sum + toInr(p.totalAmount, p.currency), 0);
+        bPurchasing.totalPos += oPo.length;
+        bPurchasing.openPos += poOpen;
+        bPurchasing.receivedPos += poReceived;
+        bPurchasing.totalPoValueInr += poValueInr;
+
+        // Production floor linked to order
+        const oProd = prodByOrder.get(o.id) ?? [];
+        const cuttingQty = oProd.filter((p) => p.stage === 'Cutting').reduce((s, p) => s + p.goodQty, 0);
+        const sewingQty = oProd.filter((p) => p.stage === 'Sewing').reduce((s, p) => s + p.goodQty, 0);
+        const finishingQty = oProd.filter((p) => p.stage === 'Finishing').reduce((s, p) => s + p.goodQty, 0);
+        const packingQty = oProd.filter((p) => p.stage === 'Packing').reduce((s, p) => s + p.goodQty, 0);
+        const tgt = oSafeTarget(o.orderQty);
+        const overallPct = Math.min(
+          100,
+          Math.round(((cuttingQty + sewingQty + finishingQty) / (tgt * 3)) * 100),
+        );
+        bProd.cuttingQty += cuttingQty;
+        bProd.sewingQty += sewingQty;
+        bProd.finishingQty += finishingQty;
+        bProd.packingQty += packingQty;
+
+        // Quality inspections linked to order
+        const oQc = qcByOrder.get(o.id) ?? [];
+        const qcPass = oQc.filter((q) => q.status === 'Pass').length;
+        const qcFail = oQc.filter((q) => q.status === 'Fail').length;
+        const qcCap = oQc.filter((q) => q.status === 'Open CAP' || q.status === 'Fail').length;
+        bQuality.totalChecks += oQc.length;
+        bQuality.passedChecks += qcPass;
+        bQuality.failedChecks += qcFail;
+        bQuality.openCaps += qcCap;
+
+        // Shipments linked to order
+        const oShip = shipByOrder.get(o.id) ?? [];
+        const packedQty = oShip.reduce((s, sh) => s + sh.packedQty, 0);
+        const shippedQty = oShip
+          .filter((sh) => sh.dispatchStatus === 'Dispatched' || sh.dispatchStatus === 'Delivered')
+          .reduce((s, sh) => s + sh.packedQty, 0);
+        const pendingQty = Math.max(0, o.orderQty - shippedQty);
+        const latestShipStatus =
+          oShip.length > 0
+            ? oShip[oShip.length - 1].dispatchStatus
+            : o.status === 'Shipped'
+              ? 'Dispatched'
+              : 'Not Packed';
+        bShip.totalShipments += oShip.length;
+        bShip.packedQty += packedQty;
+        bShip.shippedQty += shippedQty;
+        bShip.pendingQty += pendingQty;
+
+        // Finance / Receivables linked to order
+        const oFin = finByOrder.get(o.id) ?? [];
+        const invoicedInr = oFin
+          .filter((f) => f.entryType === 'Sales Invoice')
+          .reduce((s, f) => s + toInr(f.totalAmount, f.currency, f.exchangeRate), 0);
+        const receivedInr = oFin
+          .filter((f) => f.entryType === 'Buyer Receipt' || (f.entryType === 'Sales Invoice' && f.paymentStatus === 'Paid'))
+          .reduce((s, f) => s + toInr(f.totalAmount, f.currency, f.exchangeRate), 0);
+        const balanceDueInr = Math.max(0, invoicedInr - receivedInr);
+        bFin.invoicedInr += invoicedInr;
+        bFin.receivedInr += receivedInr;
+        bFin.balanceDueInr += balanceDueInr;
+
+        return {
+          orderId: o.id,
+          orderNo: o.orderNo,
+          buyerPoNumber: o.buyerPoNumber,
+          styleNumber: o.styleNumber,
+          category: o.category,
+          colour: o.colour,
+          orderQty: o.orderQty,
+          unitPrice: o.unitPrice,
+          currency: o.currency,
+          valueInr,
+          deliveryDate: o.deliveryDate,
+          shipmentDate: o.shipmentDate,
+          status: o.status,
+          isOnHand,
+          isOverdue,
+          merchandiserName: o.merchandiserName,
+          costing: {
+            total: oCost.length,
+            approved: costApproved,
+            draft: costDraft,
+            avgMarginPct,
+            status: latestCost?.status ?? 'None',
+          },
+          sampling: {
+            total: oSamp.length,
+            approved: sampApproved,
+            pending: sampPending,
+            rejected: sampRejected,
+          },
+          trims: {
+            total: oTrim.length,
+            approved: trimApproved,
+            pending: trimPending,
+            rejected: trimRejected,
+          },
+          fabric: {
+            issuedQty: Number(fabIssued.toFixed(1)),
+            receivedQty: Number(fabReceived.toFixed(1)),
+            txnCount: oInv.length,
+          },
+          purchasing: {
+            totalPos: oPo.length,
+            openPos: poOpen,
+            receivedPos: poReceived,
+            totalPoValueInr: Number(poValueInr.toFixed(0)),
+          },
+          production: {
+            cuttingQty,
+            sewingQty,
+            finishingQty,
+            packingQty,
+            overallPct,
+          },
+          quality: {
+            totalChecks: oQc.length,
+            passedChecks: qcPass,
+            failedChecks: qcFail,
+            openCaps: qcCap,
+          },
+          shipments: {
+            totalShipments: oShip.length,
+            packedQty,
+            shippedQty,
+            pendingQty,
+            latestStatus: latestShipStatus,
+          },
+          finance: {
+            invoicedInr: Number(invoicedInr.toFixed(0)),
+            receivedInr: Number(receivedInr.toFixed(0)),
+            balanceDueInr: Number(balanceDueInr.toFixed(0)),
+          },
+        };
+      });
+
+      // Also include unlinked buyer-level samples so nothing is missed
+      const unlinkedBuyerSamples = allSamples.filter((s) => s.buyerId === buyer.id && !s.orderId);
+      if (unlinkedBuyerSamples.length > 0) {
+        const sApp = unlinkedBuyerSamples.filter((s) => s.approvalStatus === 'Approved').length;
+        const sRej = unlinkedBuyerSamples.filter((s) => s.approvalStatus === 'Rejected').length;
+        bSampling.total += unlinkedBuyerSamples.length;
+        bSampling.approved += sApp;
+        bSampling.rejected += sRej;
+        bSampling.pending += unlinkedBuyerSamples.length - sApp - sRej;
+      }
+
+      if (onHandOrders > 0) activeBuyersWithOnHand += 1;
+      totalOnHandOrders += onHandOrders;
+      totalOnHandQty += onHandQty;
+      totalOnHandValueInr += onHandValueInr;
+      totalOverdueOrders += overdueOrders;
+      totalPackedQty += bShip.packedQty;
+      totalShippedQty += bShip.shippedQty;
+      totalReceivablesInr += bFin.balanceDueInr;
+      totalPendingSamples += bSampling.pending;
+      totalPendingTrims += bTrims.pending;
+      totalOpenQualityCaps += bQuality.openCaps;
+
+      const prodOverallPct =
+        totalOrderQty > 0
+          ? Math.min(
+              100,
+              Math.round(((bProd.cuttingQty + bProd.sewingQty + bProd.finishingQty) / (totalOrderQty * 3)) * 100),
+            )
+          : 0;
+
+      return {
+        buyerId: buyer.id,
+        buyerCode: buyer.buyerCode,
+        companyName: buyer.companyName,
+        contactPerson: buyer.contactPerson,
+        country: buyer.country,
+        currency: buyer.currency,
+        paymentTerms: buyer.paymentTerms,
+        isActive: buyer.isActive,
+        totalOrders: buyerOrdersRaw.length,
+        onHandOrders,
+        shippedOrders,
+        cancelledOrders,
+        onHandQty,
+        totalOrderQty,
+        onHandValueInr: Number(onHandValueInr.toFixed(0)),
+        totalValueInr: Number(totalValueInr.toFixed(0)),
+        nearestDeliveryDate,
+        overdueOrders,
+        stageCounts,
+        costing: {
+          total: bCosting.total,
+          approved: bCosting.approved,
+          draft: bCosting.draft,
+          avgMarginPct:
+            bCosting.marginCount > 0 ? Number((bCosting.marginSum / bCosting.marginCount).toFixed(1)) : 0,
+        },
+        sampling: bSampling,
+        trims: bTrims,
+        fabric: {
+          issuedQty: Number(bFabric.issuedQty.toFixed(1)),
+          receivedQty: Number(bFabric.receivedQty.toFixed(1)),
+          txnCount: bFabric.txnCount,
+        },
+        purchasing: {
+          totalPos: bPurchasing.totalPos,
+          openPos: bPurchasing.openPos,
+          receivedPos: bPurchasing.receivedPos,
+          totalPoValueInr: Number(bPurchasing.totalPoValueInr.toFixed(0)),
+        },
+        production: {
+          ...bProd,
+          overallPct: prodOverallPct,
+        },
+        quality: bQuality,
+        shipments: bShip,
+        finance: {
+          invoicedInr: Number(bFin.invoicedInr.toFixed(0)),
+          receivedInr: Number(bFin.receivedInr.toFixed(0)),
+          balanceDueInr: Number(bFin.balanceDueInr.toFixed(0)),
+        },
+        orders: linkedOrders,
+      };
+    });
+
+    // Sort buyers with on-hand orders first, then by on-hand value desc
+    buyerSummaries.sort((a, b) => {
+      if (b.onHandOrders !== a.onHandOrders) return b.onHandOrders - a.onHandOrders;
+      if (b.onHandValueInr !== a.onHandValueInr) return b.onHandValueInr - a.onHandValueInr;
+      return a.companyName.localeCompare(b.companyName);
+    });
+
+    res.json({
+      totals: {
+        totalBuyers: visibleBuyers.length,
+        activeBuyersWithOnHand,
+        totalOnHandOrders,
+        totalOnHandQty,
+        totalOnHandValueInr: Number(totalOnHandValueInr.toFixed(0)),
+        overdueOrders: totalOverdueOrders,
+        totalPackedQty,
+        totalShippedQty,
+        totalReceivablesInr: Number(totalReceivablesInr.toFixed(0)),
+        pendingSamples: totalPendingSamples,
+        pendingTrims: totalPendingTrims,
+        openQualityCaps: totalOpenQualityCaps,
+      },
+      merchandisers: Array.from(merchSet).sort(),
+      buyers: buyerSummaries,
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to load all on-hand buyer status.');
+  }
+});
+
 // ================= BUYERS =================
 app.get('/api/buyers', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -1536,11 +2034,229 @@ app.delete('/api/orders/:id', requireAuth, async (req: AuthRequest, res) => {
 });
 
 // ================= COSTING =================
+type CostBucket = 'fabric' | 'trims' | 'printing' | 'mfg' | 'other';
+
+function mapToCostBucket(deptOrCategory = '', secondary = ''): CostBucket {
+  const txt = `${deptOrCategory} ${secondary}`.toLowerCase();
+  if (
+    txt.includes('fabric') ||
+    txt.includes('yarn') ||
+    txt.includes('knit') ||
+    txt.includes('dye') ||
+    txt.includes('compact') ||
+    txt.includes('stenter') ||
+    txt.includes('rib') ||
+    txt.includes('contrast')
+  ) {
+    return 'fabric';
+  }
+  if (txt.includes('trim') || txt.includes('accessor') || txt.includes('label') || txt.includes('button') || txt.includes('zip') || txt.includes('thread') || txt.includes('packing') || txt.includes('polybag') || txt.includes('carton')) {
+    return 'trims';
+  }
+  if (txt.includes('print') || txt.includes('embroid') || txt.includes('wash')) {
+    return 'printing';
+  }
+  if (txt.includes('job work') || txt.includes('stitch') || txt.includes('sewing') || txt.includes('cut') || txt.includes('finish') || txt.includes('cm') || txt.includes('iron')) {
+    return 'mfg';
+  }
+  return 'other';
+}
+
+const BUCKET_LABELS: Record<CostBucket, string> = {
+  fabric: 'Fabric & Yarn (Body/Rib/Contrast/Trim)',
+  trims: 'Trims & Packing',
+  printing: 'Printing / Embroidery / Washing',
+  mfg: 'CM / Job Work',
+  other: 'Other & Overhead',
+};
+
+function validateAttachmentDataUrl(
+  raw: unknown,
+  allowedMimes: string[],
+  label: string,
+): { ok: true; value: string } | { ok: false; error: string } {
+  const str = typeof raw === 'string' ? raw.trim() : '';
+  if (!str) return { ok: true, value: '' };
+  const match = str.match(/^data:([a-zA-Z0-9/+.-]+);base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) {
+    return { ok: false, error: `Invalid ${label} file format.` };
+  }
+  const mime = match[1].toLowerCase();
+  if (!allowedMimes.includes(mime)) {
+    return { ok: false, error: `${label} must be ${allowedMimes.map((m) => m.split('/')[1].toUpperCase()).join(', ')}.` };
+  }
+  if (match[2].length > 11_000_000) {
+    return { ok: false, error: `${label} is too large. Please keep files under 8 MB.` };
+  }
+  return { ok: true, value: str };
+}
+
+function isSupplierBillType(entryType = ''): boolean {
+  const t = entryType.toLowerCase();
+  return t.includes('supplier bill') || t.includes('purchase invoice') || t.includes('supplier invoice');
+}
+
+async function getOrderCostBudget(
+  orderId: number,
+  excludePoId?: number,
+  excludeFinanceId?: number,
+) {
+  const [fixedRows, orderPos, orderFin, orderRows, orderTrims] = await Promise.all([
+    db
+      .select()
+      .from(costingSheets)
+      .where(and(eq(costingSheets.orderId, orderId), sql`(${costingSheets.status} = 'Approved' OR ${costingSheets.isLocked} = true)`))
+      .orderBy(desc(costingSheets.versionNo), desc(costingSheets.id))
+      .limit(1),
+    db.select().from(purchaseOrders).where(eq(purchaseOrders.orderId, orderId)),
+    db.select().from(financeTransactions).where(eq(financeTransactions.orderId, orderId)),
+    db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
+    db.select().from(trimsApprovals).where(eq(trimsApprovals.orderId, orderId)),
+  ]);
+
+  const orderRow = orderRows[0] ?? null;
+  const fixed = fixedRows[0] ?? null;
+
+  const zeroBuckets = () => ({ fabric: 0, trims: 0, printing: 0, mfg: 0, other: 0, total: 0 });
+  const committedPos = zeroBuckets();
+
+  for (const po of orderPos) {
+    if (excludePoId && po.id === excludePoId) continue;
+    if (po.status === 'Cancelled') continue;
+    const amtInr = toInr(po.subtotal > 0 ? po.subtotal : po.totalAmount, po.currency);
+    const bucket = mapToCostBucket(po.department, po.category);
+    committedPos[bucket] += amtInr;
+    committedPos.total += amtInr;
+  }
+
+  let billedFinanceInr = 0;
+  for (const tx of orderFin) {
+    if (excludeFinanceId && tx.id === excludeFinanceId) continue;
+    if (!isSupplierBillType(tx.entryType)) continue;
+    billedFinanceInr += toInr(tx.baseAmount > 0 ? tx.baseAmount : tx.totalAmount, tx.currency, tx.exchangeRate);
+  }
+
+  if (!fixed) {
+    return {
+      hasFixedCost: false,
+      order: orderRow,
+      trimsApprovals: orderTrims,
+      costingId: null,
+      styleNumber: orderRow?.styleNumber ?? '',
+      versionNo: null,
+      currency: orderRow?.currency ?? 'INR',
+      orderQty: orderRow?.orderQty ?? 0,
+      isLocked: false,
+      approvedBy: '',
+      approvedAt: '',
+      budgets: zeroBuckets(),
+      committedPos,
+      billedFinanceInr: Number(billedFinanceInr.toFixed(2)),
+      remainingForPo: zeroBuckets(),
+      remainingTotalBillInr: 0,
+    };
+  }
+
+  const qty = Math.max(fixed.orderQty || orderRow?.orderQty || 0, 1);
+  const budgets = {
+    fabric: Number(toInr(fixed.fabricTotal * qty, fixed.currency).toFixed(2)),
+    trims: Number(toInr(fixed.trimsTotal * qty, fixed.currency).toFixed(2)),
+    printing: Number(toInr(fixed.printingTotal * qty, fixed.currency).toFixed(2)),
+    mfg: Number(toInr(fixed.manufacturingTotal * qty, fixed.currency).toFixed(2)),
+    other: Number(toInr(fixed.otherTotal * qty, fixed.currency).toFixed(2)),
+    total: Number(toInr(fixed.totalProductionCost * qty, fixed.currency).toFixed(2)),
+  };
+
+  const remainingForPo = {
+    fabric: Number(Math.max(0, budgets.fabric - committedPos.fabric).toFixed(2)),
+    trims: Number(Math.max(0, budgets.trims - committedPos.trims).toFixed(2)),
+    printing: Number(Math.max(0, budgets.printing - committedPos.printing).toFixed(2)),
+    mfg: Number(Math.max(0, budgets.mfg - committedPos.mfg).toFixed(2)),
+    other: Number(Math.max(0, budgets.other - committedPos.other).toFixed(2)),
+    total: Number(Math.max(0, budgets.total - committedPos.total).toFixed(2)),
+  };
+
+  return {
+    hasFixedCost: true,
+    order: orderRow,
+    trimsApprovals: orderTrims,
+    costingId: fixed.id,
+    styleNumber: fixed.styleNumber,
+    versionNo: fixed.versionNo,
+    currency: fixed.currency,
+    orderQty: qty,
+    isLocked: fixed.isLocked || fixed.status === 'Approved',
+    approvedBy: fixed.approvedBy,
+    approvedAt: fixed.approvedAt,
+    budgets,
+    committedPos: {
+      fabric: Number(committedPos.fabric.toFixed(2)),
+      trims: Number(committedPos.trims.toFixed(2)),
+      printing: Number(committedPos.printing.toFixed(2)),
+      mfg: Number(committedPos.mfg.toFixed(2)),
+      other: Number(committedPos.other.toFixed(2)),
+      total: Number(committedPos.total.toFixed(2)),
+    },
+    billedFinanceInr: Number(billedFinanceInr.toFixed(2)),
+    remainingForPo,
+    remainingTotalBillInr: Number(Math.max(0, budgets.total - billedFinanceInr).toFixed(2)),
+  };
+}
+
+app.get('/api/costing/order-budget/:orderId', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const orderId = Number(req.params.orderId);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      res.status(400).json({ error: 'Invalid order ID.' });
+      return;
+    }
+    const excludePoId = req.query.excludePoId ? Number(req.query.excludePoId) : undefined;
+    const budget = await getOrderCostBudget(orderId, excludePoId);
+    res.json(budget);
+  } catch (err) {
+    sendError(res, err, 'Failed to load order costing budget.');
+  }
+});
+
 app.get('/api/costing', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
-    const rows = await db.select().from(costingSheets).orderBy(desc(costingSheets.id));
-    res.json(rows);
+    const [rows, allPos, allFin] = await Promise.all([
+      db.select().from(costingSheets).orderBy(desc(costingSheets.id)),
+      db.select().from(purchaseOrders),
+      db.select().from(financeTransactions),
+    ]);
+
+    const poSumByOrder = new Map<number, number>();
+    for (const po of allPos) {
+      if (!po.orderId || po.status === 'Cancelled') continue;
+      const amt = toInr(po.subtotal > 0 ? po.subtotal : po.totalAmount, po.currency);
+      poSumByOrder.set(po.orderId, (poSumByOrder.get(po.orderId) ?? 0) + amt);
+    }
+    const billSumByOrder = new Map<number, number>();
+    for (const tx of allFin) {
+      if (!tx.orderId || !isSupplierBillType(tx.entryType)) continue;
+      const amt = toInr(tx.baseAmount > 0 ? tx.baseAmount : tx.totalAmount, tx.currency, tx.exchangeRate);
+      billSumByOrder.set(tx.orderId, (billSumByOrder.get(tx.orderId) ?? 0) + amt);
+    }
+
+    const enriched = rows.map((r) => {
+      const totalBudgetInr = Number(toInr(r.totalProductionCost * Math.max(r.orderQty, 1), r.currency).toFixed(0));
+      const committedPoInr = r.orderId ? Number((poSumByOrder.get(r.orderId) ?? 0).toFixed(0)) : 0;
+      const billedInr = r.orderId ? Number((billSumByOrder.get(r.orderId) ?? 0).toFixed(0)) : 0;
+      return {
+        ...r,
+        budgetUsage: {
+          totalBudgetInr,
+          committedPoInr,
+          billedInr,
+          remainingPoInr: Math.max(0, totalBudgetInr - committedPoInr),
+          remainingBillInr: Math.max(0, totalBudgetInr - billedInr),
+        },
+      };
+    });
+    res.json(enriched);
   } catch (err) {
     sendError(res, err, 'Failed to fetch costing sheets.');
   }
@@ -1680,6 +2396,25 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
     const orderQty = Number(c.orderQty ?? 1000);
     const fobPrice = Number(c.fobPrice) > 0 ? Number(c.fobPrice) : sellingPrice;
 
+    const cadCheck = validateAttachmentDataUrl(
+      c.cadImageDataUrl,
+      ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'],
+      'CAD Image',
+    );
+    if (!cadCheck.ok) {
+      res.status(400).json({ error: cadCheck.error });
+      return;
+    }
+    const techCheck = validateAttachmentDataUrl(
+      c.techpackDataUrl,
+      ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg', 'image/webp'],
+      'Techpack',
+    );
+    if (!techCheck.ok) {
+      res.status(400).json({ error: techCheck.error });
+      return;
+    }
+
     const inserted = await db
       .insert(costingSheets)
       .values({
@@ -1705,6 +2440,11 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
         fobPrice: Number(fobPrice.toFixed(2)),
         orderTotalValue: Number((sellingPrice * orderQty).toFixed(2)),
         status: String(c.status ?? 'Draft'),
+        isLocked: String(c.status ?? 'Draft') === 'Approved',
+        cadImageName: cadCheck.value ? String(c.cadImageName ?? 'cad-image.png').slice(0, 200) : '',
+        cadImageDataUrl: cadCheck.value,
+        techpackName: techCheck.value ? String(c.techpackName ?? 'techpack.pdf').slice(0, 200) : '',
+        techpackDataUrl: techCheck.value,
         notes: String(c.notes ?? ''),
       })
       .returning();
@@ -1728,7 +2468,8 @@ app.post('/api/costing/:id/approve', requireAuth, async (req: AuthRequest, res) 
       .update(costingSheets)
       .set({
         status: 'Approved',
-        approvedBy: req.erpUser?.fullName || req.erpUser?.email || 'MD',
+        isLocked: true,
+        approvedBy: req.erpUser?.fullName || req.erpUser?.username || req.erpUser?.email || 'Admin',
         approvedAt: new Date().toISOString().slice(0, 10),
       })
       .where(eq(costingSheets.id, id))
@@ -1737,10 +2478,38 @@ app.post('/api/costing/:id/approve', requireAuth, async (req: AuthRequest, res) 
       res.status(404).json({ error: 'Costing sheet not found.' });
       return;
     }
-    await logActivity(req, 'costing', 'APPROVE', 'costing_sheet', id, 'Approved costing sheet');
+    await logActivity(req, 'costing', 'APPROVE_LOCK', 'costing_sheet', id, `Fixed & locked costing sheet ${updated[0].styleNumber} Rev ${updated[0].versionNo}`);
     res.json(updated[0]);
   } catch (err) {
     sendError(res, err, 'Failed to approve costing sheet.');
+  }
+});
+
+// Admin-only unlock of a fixed costing sheet
+app.post('/api/costing/:id/unlock', requireAuth, async (req: AuthRequest, res) => {
+  if (req.erpUser?.role !== 'Managing Director') {
+    res.status(403).json({ error: 'Only the Admin (Managing Director) can unlock a fixed costing sheet.' });
+    return;
+  }
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid costing sheet ID.' });
+      return;
+    }
+    const updated = await db
+      .update(costingSheets)
+      .set({ status: 'Draft', isLocked: false })
+      .where(eq(costingSheets.id, id))
+      .returning();
+    if (!updated.length) {
+      res.status(404).json({ error: 'Costing sheet not found.' });
+      return;
+    }
+    await logActivity(req, 'costing', 'UNLOCK', 'costing_sheet', id, `Unlocked costing sheet ${updated[0].styleNumber} Rev ${updated[0].versionNo}`);
+    res.json(updated[0]);
+  } catch (err) {
+    sendError(res, err, 'Failed to unlock costing sheet.');
   }
 });
 
@@ -1752,11 +2521,39 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
       res.status(400).json({ error: 'Invalid costing sheet ID.' });
       return;
     }
+    const existingRows = await db.select().from(costingSheets).where(eq(costingSheets.id, id)).limit(1);
+    const existingSheet = existingRows[0];
+    if (!existingSheet) {
+      res.status(404).json({ error: 'Costing sheet not found.' });
+      return;
+    }
+    if ((existingSheet.isLocked || existingSheet.status === 'Approved') && req.erpUser?.role !== 'Managing Director') {
+      res.status(403).json({
+        error: 'This costing sheet is Fixed & Locked. Only Admin can unlock or edit it.',
+      });
+      return;
+    }
+
     const c = req.body ?? {};
     if (!c.styleNumber?.trim()) {
       res.status(400).json({ error: 'Style number is required.' });
       return;
     }
+    const cadCheck = c.cadImageDataUrl !== undefined
+      ? validateAttachmentDataUrl(c.cadImageDataUrl, ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'], 'CAD Image')
+      : { ok: true as const, value: existingSheet.cadImageDataUrl };
+    if (!cadCheck.ok) {
+      res.status(400).json({ error: cadCheck.error });
+      return;
+    }
+    const techCheck = c.techpackDataUrl !== undefined
+      ? validateAttachmentDataUrl(c.techpackDataUrl, ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg', 'image/webp'], 'Techpack')
+      : { ok: true as const, value: existingSheet.techpackDataUrl };
+    if (!techCheck.ok) {
+      res.status(400).json({ error: techCheck.error });
+      return;
+    }
+
     const fabricItems = Array.isArray(c.fabricItems) ? c.fabricItems : [];
     const trimsItems = Array.isArray(c.trimsItems) ? c.trimsItems : [];
     const printingItems = Array.isArray(c.printingItems) ? c.printingItems : [];
@@ -1813,6 +2610,14 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
         sellingPrice: Number(sellingPrice.toFixed(2)),
         fobPrice: Number(fobPrice.toFixed(2)),
         orderTotalValue: Number((sellingPrice * orderQty).toFixed(2)),
+        cadImageName: cadCheck.value
+          ? String(c.cadImageName ?? existingSheet.cadImageName ?? 'cad-image.png').slice(0, 200)
+          : '',
+        cadImageDataUrl: cadCheck.value,
+        techpackName: techCheck.value
+          ? String(c.techpackName ?? existingSheet.techpackName ?? 'techpack.pdf').slice(0, 200)
+          : '',
+        techpackDataUrl: techCheck.value,
         notes: String(c.notes ?? ''),
       })
       .where(eq(costingSheets.id, id))
@@ -2601,6 +3406,37 @@ app.post('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
     const taxPct = Number(p.taxPct ?? 5);
     const taxAmount = (subtotal * taxPct) / 100;
     const totalAmount = subtotal + taxAmount;
+    const currency = String(p.currency ?? 'INR');
+    const orderIdNum = p.orderId ? Number(p.orderId) : null;
+    const dept = String(p.department ?? 'Fabric');
+    const category = String(p.category ?? 'Raw Fabric');
+    const status = String(p.status ?? 'Requisition');
+
+    // Enforce Fixed Costing Cap (Yarn to Dispatch)
+    if (orderIdNum && status !== 'Cancelled') {
+      const budget = await getOrderCostBudget(orderIdNum);
+      if (budget.hasFixedCost) {
+        const poInr = toInr(subtotal, currency);
+        const bucket = mapToCostBucket(dept, category);
+        const bucketLimit = budget.budgets[bucket];
+        const bucketUsed = budget.committedPos[bucket];
+        if (bucketLimit > 0 && bucketUsed + poInr > bucketLimit + 1) {
+          const overBy = Math.round(bucketUsed + poInr - bucketLimit);
+          res.status(400).json({
+            error: `Blocked: PO exceeds fixed ${BUCKET_LABELS[bucket]} budget (Rev ${budget.versionNo}). Fixed: ₹${Math.round(bucketLimit).toLocaleString('en-IN')}, Already Committed: ₹${Math.round(bucketUsed).toLocaleString('en-IN')}, This PO: ₹${Math.round(poInr).toLocaleString('en-IN')}, Over by: ₹${overBy.toLocaleString('en-IN')}.`,
+          });
+          return;
+        }
+        if (budget.committedPos.total + poInr > budget.budgets.total + 1) {
+          const overBy = Math.round(budget.committedPos.total + poInr - budget.budgets.total);
+          res.status(400).json({
+            error: `Blocked: PO exceeds total fixed costing budget (Rev ${budget.versionNo}). Fixed Total: ₹${Math.round(budget.budgets.total).toLocaleString('en-IN')}, Already Committed: ₹${Math.round(budget.committedPos.total).toLocaleString('en-IN')}, This PO: ₹${Math.round(poInr).toLocaleString('en-IN')}, Over by: ₹${overBy.toLocaleString('en-IN')}.`,
+          });
+          return;
+        }
+      }
+    }
+
     const poNumber = p.poNumber?.trim() || `PO-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
 
     const inserted = await db
@@ -2608,18 +3444,18 @@ app.post('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
       .values({
         poNumber,
         prNumber: String(p.prNumber ?? `PR-${String(Date.now()).slice(-4)}`),
-        department: String(p.department ?? 'Fabric'),
-        orderId: p.orderId ? Number(p.orderId) : null,
+        department: dept,
+        orderId: orderIdNum,
         supplierId: Number(p.supplierId),
-        category: String(p.category ?? 'Raw Fabric'),
+        category,
         itemsJson: JSON.stringify(items),
         quotationsJson: JSON.stringify(Array.isArray(p.quotations) ? p.quotations : []),
         subtotal: Number(subtotal.toFixed(2)),
         taxPct,
         taxAmount: Number(taxAmount.toFixed(2)),
         totalAmount: Number(totalAmount.toFixed(2)),
-        currency: String(p.currency ?? 'INR'),
-        status: String(p.status ?? 'Requisition'),
+        currency,
+        status,
         expectedDelivery: String(p.expectedDelivery ?? ''),
         grnNumber: String(p.grnNumber ?? ''),
         invoiceNumber: String(p.invoiceNumber ?? ''),
@@ -2637,41 +3473,82 @@ app.put('/api/purchasing/:id', requireAuth, async (req: AuthRequest, res) => {
   if (!(await checkPermission(req, res, 'purchasing', 'canEdit'))) return;
   try {
     const id = Number(req.params.id);
+    const existingRows = await db.select().from(purchaseOrders).where(eq(purchaseOrders.id, id)).limit(1);
+    const existingPo = existingRows[0];
+    if (!existingPo) {
+      res.status(404).json({ error: 'Purchase order not found.' });
+      return;
+    }
+
     const p = req.body ?? {};
+    const nextOrderId = p.orderId !== undefined ? (p.orderId ? Number(p.orderId) : null) : existingPo.orderId;
+    const nextDept = p.department !== undefined ? String(p.department) : existingPo.department;
+    const nextCategory = p.category !== undefined ? String(p.category) : existingPo.category;
+    const nextCurrency = p.currency !== undefined ? String(p.currency) : existingPo.currency;
+    const nextStatus = p.status !== undefined ? String(p.status) : existingPo.status;
+    let nextSubtotal = existingPo.subtotal;
+
     const updatePayload: Record<string, unknown> = {
-      status: p.status,
-      grnNumber: p.grnNumber,
-      invoiceNumber: p.invoiceNumber,
-      notes: p.notes,
+      status: nextStatus,
+      grnNumber: p.grnNumber ?? existingPo.grnNumber,
+      invoiceNumber: p.invoiceNumber ?? existingPo.invoiceNumber,
+      notes: p.notes ?? existingPo.notes,
     };
     if (p.supplierId !== undefined) updatePayload.supplierId = Number(p.supplierId);
-    if (p.orderId !== undefined) updatePayload.orderId = p.orderId ? Number(p.orderId) : null;
-    if (p.department !== undefined) updatePayload.department = String(p.department);
-    if (p.category !== undefined) updatePayload.category = String(p.category);
-    if (p.currency !== undefined) updatePayload.currency = String(p.currency);
+    if (p.orderId !== undefined) updatePayload.orderId = nextOrderId;
+    if (p.department !== undefined) updatePayload.department = nextDept;
+    if (p.category !== undefined) updatePayload.category = nextCategory;
+    if (p.currency !== undefined) updatePayload.currency = nextCurrency;
     if (p.expectedDelivery !== undefined) updatePayload.expectedDelivery = String(p.expectedDelivery);
     if (Array.isArray(p.items)) {
       const subtotal = p.items.reduce(
         (s: number, i: { qty?: number; rate?: number }) => s + Number(i.qty ?? 0) * Number(i.rate ?? 0),
         0,
       );
-      const taxPct = Number(p.taxPct ?? 5);
+      const taxPct = Number(p.taxPct ?? existingPo.taxPct ?? 5);
       const taxAmount = (subtotal * taxPct) / 100;
+      nextSubtotal = subtotal;
       updatePayload.itemsJson = JSON.stringify(p.items);
       updatePayload.subtotal = Number(subtotal.toFixed(2));
       updatePayload.taxPct = taxPct;
       updatePayload.taxAmount = Number(taxAmount.toFixed(2));
       updatePayload.totalAmount = Number((subtotal + taxAmount).toFixed(2));
     }
-    if (p.status === 'Approved') {
-      updatePayload.approvedBy = req.erpUser?.fullName || req.erpUser?.email || 'Manager';
+
+    // Enforce Fixed Costing Cap on update
+    if (nextOrderId && nextStatus !== 'Cancelled') {
+      const budget = await getOrderCostBudget(nextOrderId, id);
+      if (budget.hasFixedCost) {
+        const poInr = toInr(nextSubtotal, nextCurrency);
+        const bucket = mapToCostBucket(nextDept, nextCategory);
+        const bucketLimit = budget.budgets[bucket];
+        const bucketUsed = budget.committedPos[bucket];
+        if (bucketLimit > 0 && bucketUsed + poInr > bucketLimit + 1) {
+          const overBy = Math.round(bucketUsed + poInr - bucketLimit);
+          res.status(400).json({
+            error: `Blocked: PO update exceeds fixed ${BUCKET_LABELS[bucket]} budget (Rev ${budget.versionNo}) by ₹${overBy.toLocaleString('en-IN')}.`,
+          });
+          return;
+        }
+        if (budget.committedPos.total + poInr > budget.budgets.total + 1) {
+          const overBy = Math.round(budget.committedPos.total + poInr - budget.budgets.total);
+          res.status(400).json({
+            error: `Blocked: PO update exceeds total fixed costing budget (Rev ${budget.versionNo}) by ₹${overBy.toLocaleString('en-IN')}.`,
+          });
+          return;
+        }
+      }
+    }
+
+    if (nextStatus === 'Approved') {
+      updatePayload.approvedBy = req.erpUser?.fullName || req.erpUser?.username || req.erpUser?.email || 'Manager';
     }
     const updated = await db
       .update(purchaseOrders)
       .set(updatePayload)
       .where(eq(purchaseOrders.id, id))
       .returning();
-    await logActivity(req, 'purchasing', 'UPDATE', 'po', id, `Status -> ${p.status}`);
+    await logActivity(req, 'purchasing', 'UPDATE', 'po', id, `Status -> ${nextStatus}`);
     res.json(updated[0]);
   } catch (err) {
     sendError(res, err, 'Failed to update purchase order.');
@@ -3097,22 +3974,49 @@ app.post('/api/finance', requireAuth, async (req: AuthRequest, res) => {
   if (!(await checkPermission(req, res, 'accounts', 'canCreate'))) return;
   try {
     const f = req.body ?? {};
+    const entryType = String(f.entryType ?? 'Factory Expense');
     const baseAmount = Number(f.baseAmount ?? 0);
     const gstPct = Number(f.gstPct ?? 0);
     const gstAmount = (baseAmount * gstPct) / 100;
     const totalAmount = baseAmount + gstAmount;
     const currency = String(f.currency ?? 'INR');
     const exchangeRate = Number(f.exchangeRate) || (DEFAULT_FX_TO_INR[currency] ?? 1);
+    const poIdNum = f.poId ? Number(f.poId) : null;
+    let orderIdNum = f.orderId ? Number(f.orderId) : null;
+
+    if (!orderIdNum && poIdNum) {
+      const poRow = await db
+        .select({ orderId: purchaseOrders.orderId })
+        .from(purchaseOrders)
+        .where(eq(purchaseOrders.id, poIdNum))
+        .limit(1);
+      if (poRow[0]?.orderId) orderIdNum = poRow[0].orderId;
+    }
+
+    // Strict Supplier Bill cap against Fixed Costing Sheet
+    if (orderIdNum && isSupplierBillType(entryType)) {
+      const budget = await getOrderCostBudget(orderIdNum);
+      if (budget.hasFixedCost) {
+        const billInr = toInr(baseAmount, currency, exchangeRate);
+        if (budget.billedFinanceInr + billInr > budget.budgets.total + 1) {
+          const overBy = Math.round(budget.billedFinanceInr + billInr - budget.budgets.total);
+          res.status(400).json({
+            error: `Blocked: Supplier bill exceeds fixed costing total (Rev ${budget.versionNo}). Fixed Budget: ₹${Math.round(budget.budgets.total).toLocaleString('en-IN')}, Already Billed: ₹${Math.round(budget.billedFinanceInr).toLocaleString('en-IN')}, This Bill: ₹${Math.round(billInr).toLocaleString('en-IN')}, Over by: ₹${overBy.toLocaleString('en-IN')}.`,
+          });
+          return;
+        }
+      }
+    }
 
     const inserted = await db
       .insert(financeTransactions)
       .values({
         entryDate: String(f.entryDate ?? new Date().toISOString().slice(0, 10)),
-        entryType: String(f.entryType ?? 'Factory Expense'),
+        entryType,
         partyType: String(f.partyType ?? 'Internal'),
         partyName: String(f.partyName ?? ''),
-        orderId: f.orderId ? Number(f.orderId) : null,
-        poId: f.poId ? Number(f.poId) : null,
+        orderId: orderIdNum,
+        poId: poIdNum,
         referenceNo: String(f.referenceNo ?? ''),
         baseAmount: Number(baseAmount.toFixed(2)),
         gstPct,
@@ -3140,6 +4044,13 @@ app.put('/api/finance/:id', requireAuth, async (req: AuthRequest, res) => {
       res.status(400).json({ error: 'Invalid finance entry ID.' });
       return;
     }
+    const existingRows = await db.select().from(financeTransactions).where(eq(financeTransactions.id, id)).limit(1);
+    const existingTx = existingRows[0];
+    if (!existingTx) {
+      res.status(404).json({ error: 'Finance entry not found.' });
+      return;
+    }
+
     const f = req.body ?? {};
     const updatePayload: Record<string, unknown> = {};
     if (f.paymentStatus !== undefined) updatePayload.paymentStatus = String(f.paymentStatus);
@@ -3150,20 +4061,42 @@ app.put('/api/finance/:id', requireAuth, async (req: AuthRequest, res) => {
     if (f.referenceNo !== undefined) updatePayload.referenceNo = String(f.referenceNo);
     if (f.dueDate !== undefined) updatePayload.dueDate = String(f.dueDate);
     if (f.notes !== undefined) updatePayload.notes = String(f.notes);
+    if (f.orderId !== undefined) updatePayload.orderId = f.orderId ? Number(f.orderId) : null;
+    if (f.poId !== undefined) updatePayload.poId = f.poId ? Number(f.poId) : null;
+
+    const nextEntryType = f.entryType !== undefined ? String(f.entryType) : existingTx.entryType;
+    const nextOrderId = f.orderId !== undefined ? (f.orderId ? Number(f.orderId) : null) : existingTx.orderId;
+    const nextCurrency = f.currency !== undefined ? String(f.currency) : existingTx.currency;
+    const nextFx = Number(f.exchangeRate) || (f.currency !== undefined ? (DEFAULT_FX_TO_INR[nextCurrency] ?? 1) : existingTx.exchangeRate);
+    const nextBase = f.baseAmount !== undefined ? Number(f.baseAmount) : existingTx.baseAmount;
+
     if (f.currency !== undefined) {
-      const currency = String(f.currency);
-      updatePayload.currency = currency;
-      updatePayload.exchangeRate = Number(f.exchangeRate) || (DEFAULT_FX_TO_INR[currency] ?? 1);
+      updatePayload.currency = nextCurrency;
+      updatePayload.exchangeRate = nextFx;
     }
     if (f.baseAmount !== undefined || f.gstPct !== undefined) {
-      const baseAmount = Number(f.baseAmount ?? 0);
-      const gstPct = Number(f.gstPct ?? 0);
-      const gstAmount = (baseAmount * gstPct) / 100;
-      const totalAmount = baseAmount + gstAmount;
-      updatePayload.baseAmount = Number(baseAmount.toFixed(2));
+      const gstPct = f.gstPct !== undefined ? Number(f.gstPct) : existingTx.gstPct;
+      const gstAmount = (nextBase * gstPct) / 100;
+      const totalAmount = nextBase + gstAmount;
+      updatePayload.baseAmount = Number(nextBase.toFixed(2));
       updatePayload.gstPct = gstPct;
       updatePayload.gstAmount = Number(gstAmount.toFixed(2));
       updatePayload.totalAmount = Number(totalAmount.toFixed(2));
+    }
+
+    // Strict Supplier Bill cap on edit
+    if (nextOrderId && isSupplierBillType(nextEntryType)) {
+      const budget = await getOrderCostBudget(nextOrderId, undefined, id);
+      if (budget.hasFixedCost) {
+        const billInr = toInr(nextBase, nextCurrency, nextFx);
+        if (budget.billedFinanceInr + billInr > budget.budgets.total + 1) {
+          const overBy = Math.round(budget.billedFinanceInr + billInr - budget.budgets.total);
+          res.status(400).json({
+            error: `Blocked: Updated supplier bill exceeds fixed costing total (Rev ${budget.versionNo}) by ₹${overBy.toLocaleString('en-IN')}.`,
+          });
+          return;
+        }
+      }
     }
 
     const updated = await db

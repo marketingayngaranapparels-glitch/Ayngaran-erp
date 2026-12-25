@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Sparkles, RefreshCw, AlertTriangle, Loader2, FileText, Download } from 'lucide-react';
+import { Sparkles, RefreshCw, AlertTriangle, Loader2, FileText, Download, Activity } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { formatCurrency, formatNumber, PRODUCTION_STAGES } from '../../lib/erp-constants.ts';
 import {
@@ -151,9 +151,12 @@ export function DashboardView({
     <div className="space-y-6">
       <PageHeader
         title="Executive Operations Dashboard"
-        subtitle="Real-time consolidated snapshot across merchandising, fabric & trims stores, factory floor, and finance."
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => onNavigate('onhand')} className={btnTeal}>
+              <Activity className="w-3.5 h-3.5" />
+              All Buyer Status
+            </button>
             <button type="button" onClick={() => setProfileOpen(true)} className={btnSecondary}>
               <FileText className="w-3.5 h-3.5" />
               Company Profile

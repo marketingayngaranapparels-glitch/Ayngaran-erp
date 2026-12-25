@@ -21,14 +21,15 @@ import {
   LogOut,
   Menu,
   X,
+  Activity,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo.tsx';
-import type { ModuleKey } from '../lib/erp-constants.ts';
+import type { NavModuleKey } from '../lib/erp-constants.ts';
 
 interface NavGroup {
   label: string;
   items: Array<{
-    key: ModuleKey;
+    key: NavModuleKey;
     label: string;
     icon: React.FC<{ className?: string }>;
   }>;
@@ -37,7 +38,10 @@ interface NavGroup {
 const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Overview',
-    items: [{ key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard }],
+    items: [
+      { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+      { key: 'onhand', label: 'All Buyer Status', icon: Activity },
+    ],
   },
   {
     label: 'Merchandising',
@@ -86,8 +90,8 @@ export function ErpLayout({
   onLogout,
   children,
 }: {
-  activeModule: ModuleKey;
-  onSelectModule: (key: ModuleKey) => void;
+  activeModule: NavModuleKey;
+  onSelectModule: (key: NavModuleKey) => void;
   user: { fullName: string; email: string; role: string; department: string };
   allowedModules: Set<string>;
   onLogout: () => void;
@@ -111,9 +115,11 @@ export function ErpLayout({
 
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
         {NAV_GROUPS.map((group) => {
-          const visibleItems = group.items.filter(
-            (item) => user.role === 'Managing Director' || allowedModules.has(item.key),
-          );
+          const visibleItems = group.items.filter((item) => {
+            if (user.role === 'Managing Director') return true;
+            if (item.key === 'onhand') return allowedModules.has('dashboard') || allowedModules.has('orders');
+            return allowedModules.has(item.key);
+          });
           if (!visibleItems.length) return null;
           return (
             <div key={group.label}>

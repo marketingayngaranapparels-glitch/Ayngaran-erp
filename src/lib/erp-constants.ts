@@ -41,6 +41,7 @@ export const ERP_MODULES = [
 ] as const;
 
 export type ModuleKey = (typeof ERP_MODULES)[number]['key'];
+export type NavModuleKey = ModuleKey | 'onhand';
 
 export const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'AED'] as const;
 
