@@ -1,5 +1,6 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { renderPdfFirstPageToDataUrl } from './pdf-renderer.ts';
 
 const LOGO_URL = '/assets/aistudio/ayngaran_logo_1bf2023c.jpeg';
 let cachedLogoDataUrl: string | null | undefined = undefined;
@@ -530,17 +531,35 @@ export async function exportCostingSheetPdf(sheet: {
         doc.text('Image preview unavailable', cadBoxX + cadBoxW / 2, cadBoxY + cadBoxH / 2, { align: 'center' });
       }
     } else if (cadUrl.startsWith('data:application/pdf')) {
-      doc.setFillColor(15, 34, 61);
-      doc.roundedRect(cadBoxX + 17, cadBoxY + 11, 20, 14, 1.5, 1.5, 'F');
-      doc.setTextColor(255, 255, 255);
-      doc.setFontSize(8.5);
-      doc.text('PDF', cadBoxX + 27, cadBoxY + 19.5, { align: 'center' });
-      doc.setTextColor(15, 23, 42);
-      doc.setFontSize(6.5);
-      doc.text('CAD attached in PDF format', cadBoxX + cadBoxW / 2, cadBoxY + 30.5, { align: 'center' });
-      if (sheet.cadImageName) {
-        doc.setTextColor(71, 85, 105);
-        doc.text(sheet.cadImageName, cadBoxX + cadBoxW / 2, cadBoxY + 35, { align: 'center', maxWidth: cadBoxW - 6 });
+      const rendered = await renderPdfFirstPageToDataUrl(cadUrl, 900);
+      if (rendered) {
+        try {
+          const maxW = cadBoxW - 4;
+          const maxH = cadBoxH - 9;
+          const ratio = Math.min(maxW / rendered.width, maxH / rendered.height);
+          const drawW = rendered.width * ratio;
+          const drawH = rendered.height * ratio;
+          const drawX = cadBoxX + (cadBoxW - drawW) / 2;
+          const drawY = cadBoxY + 6.5 + (maxH - drawH) / 2;
+          doc.addImage(rendered.dataUrl, 'PNG', drawX, drawY, drawW, drawH);
+        } catch {
+          doc.setFontSize(6.5);
+          doc.setTextColor(71, 85, 105);
+          doc.text(sheet.cadImageName || 'CAD PDF attached', cadBoxX + cadBoxW / 2, cadBoxY + cadBoxH / 2, { align: 'center', maxWidth: cadBoxW - 6 });
+        }
+      } else {
+        doc.setFillColor(15, 34, 61);
+        doc.roundedRect(cadBoxX + 17, cadBoxY + 11, 20, 14, 1.5, 1.5, 'F');
+        doc.setTextColor(255, 255, 255);
+        doc.setFontSize(8.5);
+        doc.text('PDF', cadBoxX + 27, cadBoxY + 19.5, { align: 'center' });
+        doc.setTextColor(15, 23, 42);
+        doc.setFontSize(6.5);
+        doc.text('CAD attached in PDF format', cadBoxX + cadBoxW / 2, cadBoxY + 30.5, { align: 'center' });
+        if (sheet.cadImageName) {
+          doc.setTextColor(71, 85, 105);
+          doc.text(sheet.cadImageName, cadBoxX + cadBoxW / 2, cadBoxY + 35, { align: 'center', maxWidth: cadBoxW - 6 });
+        }
       }
     }
   }
