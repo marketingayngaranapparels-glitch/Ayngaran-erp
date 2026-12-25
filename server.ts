@@ -2398,7 +2398,7 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
 
     const cadCheck = validateAttachmentDataUrl(
       c.cadImageDataUrl,
-      ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'],
+      ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg', 'image/webp'],
       'CAD Image',
     );
     if (!cadCheck.ok) {
@@ -2441,7 +2441,9 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
         orderTotalValue: Number((sellingPrice * orderQty).toFixed(2)),
         status: String(c.status ?? 'Draft'),
         isLocked: String(c.status ?? 'Draft') === 'Approved',
-        cadImageName: cadCheck.value ? String(c.cadImageName ?? 'cad-image.png').slice(0, 200) : '',
+        cadImageName: cadCheck.value
+          ? String(c.cadImageName ?? (cadCheck.value.startsWith('data:application/pdf') ? 'cad-sketch.pdf' : 'cad-image.png')).slice(0, 200)
+          : '',
         cadImageDataUrl: cadCheck.value,
         techpackName: techCheck.value ? String(c.techpackName ?? 'techpack.pdf').slice(0, 200) : '',
         techpackDataUrl: techCheck.value,
@@ -2540,7 +2542,7 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
       return;
     }
     const cadCheck = c.cadImageDataUrl !== undefined
-      ? validateAttachmentDataUrl(c.cadImageDataUrl, ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'], 'CAD Image')
+      ? validateAttachmentDataUrl(c.cadImageDataUrl, ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg', 'image/webp'], 'CAD Image')
       : { ok: true as const, value: existingSheet.cadImageDataUrl };
     if (!cadCheck.ok) {
       res.status(400).json({ error: cadCheck.error });
@@ -2611,7 +2613,11 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
         fobPrice: Number(fobPrice.toFixed(2)),
         orderTotalValue: Number((sellingPrice * orderQty).toFixed(2)),
         cadImageName: cadCheck.value
-          ? String(c.cadImageName ?? existingSheet.cadImageName ?? 'cad-image.png').slice(0, 200)
+          ? String(
+              c.cadImageName ??
+                existingSheet.cadImageName ??
+                (cadCheck.value.startsWith('data:application/pdf') ? 'cad-sketch.pdf' : 'cad-image.png'),
+            ).slice(0, 200)
           : '',
         cadImageDataUrl: cadCheck.value,
         techpackName: techCheck.value

@@ -15,6 +15,11 @@ import {
   Download,
   RefreshCw,
   X,
+  Eye,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
+  Columns2,
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { formatCurrency, formatNumber, safeJsonParse } from '../../lib/erp-constants.ts';
@@ -158,6 +163,126 @@ function calcFabricLine(f: FabricCostItem): number {
   return Number(f.consumption || 0) * (1 + Number(f.wastagePct || 0) / 100) * Number(f.rate || 0);
 }
 
+function isPdfDataUrl(url?: string): boolean {
+  return Boolean(url && url.startsWith('data:application/pdf'));
+}
+
+function useBlobUrl(dataUrl?: string): string | null {
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!dataUrl || !isPdfDataUrl(dataUrl)) {
+      setBlobUrl(null);
+      return;
+    }
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx === -1) {
+      setBlobUrl(null);
+      return;
+    }
+    try {
+      const byteChars = atob(dataUrl.slice(commaIdx + 1));
+      const byteNumbers = new Uint8Array(byteChars.length);
+      for (let i = 0; i < byteChars.length; i += 1) {
+        byteNumbers[i] = byteChars.charCodeAt(i);
+      }
+      const blob = new Blob([byteNumbers], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      setBlobUrl(url);
+      return () => {
+        URL.revokeObjectURL(url);
+      };
+    } catch {
+      setBlobUrl(null);
+    }
+  }, [dataUrl]);
+  return blobUrl;
+}
+
+interface AttachmentPreviewPayload {
+  styleLabel: string;
+  initialTab: 'cad' | 'techpack' | 'both';
+  cadName?: string;
+  cadDataUrl?: string;
+  techpackName?: string;
+  techpackDataUrl?: string;
+}
+
+function FilePreviewPane({
+  label,
+  fileName,
+  dataUrl,
+  zoom,
+  compactHeight,
+}: {
+  label: string;
+  fileName: string;
+  dataUrl: string;
+  zoom: number;
+  compactHeight?: boolean;
+}) {
+  const isPdf = isPdfDataUrl(dataUrl);
+  const blobUrl = useBlobUrl(dataUrl);
+  const heightClass = compactHeight ? 'h-[66vh]' : 'h-[72vh]';
+
+  if (isPdf) {
+    return (
+      <div className={`w-full ${heightClass} rounded-lg border border-slate-200 bg-slate-100 overflow-hidden flex flex-col`}>
+        <div className="px-3 py-1.5 bg-white border-b border-slate-200 flex items-center justify-between gap-2 text-xs">
+          <span className="font-semibold text-[#0F223D] truncate flex items-center gap-1.5">
+            <FileText className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+            {label} — <span className="font-mono font-normal text-slate-600 truncate">{fileName}</span>
+          </span>
+          <a
+            href={dataUrl}
+            download={fileName}
+            className="text-[#0F766E] hover:underline flex items-center gap-1 shrink-0 font-medium"
+          >
+            <Download className="w-3 h-3" /> Download
+          </a>
+        </div>
+        {blobUrl ? (
+          <iframe
+            src={blobUrl}
+            title={`${label} PDF Preview`}
+            className="w-full flex-1 bg-white"
+          />
+        ) : (
+          <div className="flex-1 flex flex-col items-center justify-center gap-2 text-slate-500 text-xs p-6 text-center">
+            <FileText className="w-8 h-8 text-slate-300" />
+            <p>Preparing PDF preview… if it does not display, use Download above.</p>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className={`w-full ${heightClass} rounded-lg border border-slate-200 bg-slate-100 overflow-hidden flex flex-col`}>
+      <div className="px-3 py-1.5 bg-white border-b border-slate-200 flex items-center justify-between gap-2 text-xs">
+        <span className="font-semibold text-[#0F223D] truncate flex items-center gap-1.5">
+          <ImageIcon className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+          {label} — <span className="font-mono font-normal text-slate-600 truncate">{fileName}</span>
+        </span>
+        <a
+          href={dataUrl}
+          download={fileName}
+          className="text-[#0F766E] hover:underline flex items-center gap-1 shrink-0 font-medium"
+        >
+          <Download className="w-3 h-3" /> Download
+        </a>
+      </div>
+      <div className="flex-1 overflow-auto flex items-center justify-center p-4 bg-slate-50">
+        <img
+          src={dataUrl}
+          alt={label}
+          style={{ transform: `scale(${zoom / 100})`, transformOrigin: 'center center' }}
+          className="max-w-full max-h-full object-contain transition-transform duration-150 bg-white rounded shadow-sm"
+        />
+      </div>
+    </div>
+  );
+}
+
 export function CostingView({
   canCreate,
   canEdit,
@@ -177,6 +302,9 @@ export function CostingView({
   const [editingId, setEditingId] = useState<number | null>(null);
   const [viewingSheet, setViewingSheet] = useState<CostingSheet | null>(null);
   const [viewBudget, setViewBudget] = useState<OrderBudgetDetail | null>(null);
+  const [previewPayload, setPreviewPayload] = useState<AttachmentPreviewPayload | null>(null);
+  const [previewTab, setPreviewTab] = useState<'cad' | 'techpack' | 'both'>('cad');
+  const [previewZoom, setPreviewZoom] = useState(100);
   const [deleteTarget, setDeleteTarget] = useState<CostingSheet | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -219,6 +347,23 @@ export function CostingView({
   useEffect(() => {
     void load();
   }, []);
+
+  function openAttachmentPreview(payload: AttachmentPreviewPayload) {
+    const hasCad = Boolean(payload.cadDataUrl);
+    const hasTech = Boolean(payload.techpackDataUrl);
+    if (!hasCad && !hasTech) return;
+    const resolvedTab: 'cad' | 'techpack' | 'both' =
+      payload.initialTab === 'both' && hasCad && hasTech
+        ? 'both'
+        : payload.initialTab === 'techpack' && hasTech
+          ? 'techpack'
+          : hasCad
+            ? 'cad'
+            : 'techpack';
+    setPreviewTab(resolvedTab);
+    setPreviewZoom(100);
+    setPreviewPayload(payload);
+  }
 
   const fabricTotal = fabricRows.reduce((s, r) => s + calcFabricLine(r), 0);
   const trimsTotal = trimsRows.reduce((s, r) => s + Number(r.qty || 1) * Number(r.rate || 0), 0);
@@ -313,12 +458,15 @@ export function CostingView({
 
   async function handleCadFile(file: File) {
     setError('');
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type.toLowerCase())) {
-      setError('CAD Image must be PNG, JPG, or WEBP.');
+    const mime = file.type.toLowerCase();
+    const isPdf = mime === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    const isImage = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(mime);
+    if (!isPdf && !isImage) {
+      setError('CAD file must be PDF, PNG, JPG, or WEBP.');
       return;
     }
     if (file.size > 8 * 1024 * 1024) {
-      setError('CAD Image must be under 8 MB.');
+      setError('CAD file must be under 8 MB.');
       return;
     }
     const dataUrl = await fileToBase64(file);
@@ -666,6 +814,9 @@ export function CostingView({
       approvedBy: sheet.approvedBy,
       approvedAt: sheet.approvedAt,
       notes: sheet.notes,
+      cadImageDataUrl: sheet.cadImageDataUrl,
+      cadImageName: sheet.cadImageName,
+      techpackName: sheet.techpackName,
     });
   }
 
@@ -792,11 +943,34 @@ export function CostingView({
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2.5">
                       {s.cadImageDataUrl ? (
-                        <img
-                          src={s.cadImageDataUrl}
-                          alt={`CAD ${s.styleNumber}`}
-                          className="w-9 h-9 rounded border border-slate-200 object-cover shrink-0 bg-white"
-                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openAttachmentPreview({
+                              styleLabel: `${s.styleNumber} · Rev ${s.versionNo}`,
+                              initialTab: 'cad',
+                              cadName: s.cadImageName,
+                              cadDataUrl: s.cadImageDataUrl,
+                              techpackName: s.techpackName,
+                              techpackDataUrl: s.techpackDataUrl,
+                            })
+                          }
+                          title={`Click to view CAD${s.cadImageName ? `: ${s.cadImageName}` : ''}`}
+                          className="shrink-0 rounded focus:outline-none focus:ring-2 focus:ring-[#0F766E] cursor-pointer hover:opacity-85 transition-opacity"
+                        >
+                          {isPdfDataUrl(s.cadImageDataUrl) ? (
+                            <div className="w-9 h-9 rounded border border-slate-200 bg-[#0F223D] text-white flex flex-col items-center justify-center">
+                              <FileText className="w-3.5 h-3.5" />
+                              <span className="text-[7px] font-bold leading-none mt-0.5">PDF</span>
+                            </div>
+                          ) : (
+                            <img
+                              src={s.cadImageDataUrl}
+                              alt={`CAD ${s.styleNumber}`}
+                              className="w-9 h-9 rounded border border-slate-200 object-cover bg-white"
+                            />
+                          )}
+                        </button>
                       ) : (
                         <div className="w-9 h-9 rounded border border-dashed border-slate-200 flex items-center justify-center text-slate-300 shrink-0">
                           <ImageIcon className="w-4 h-4" />
@@ -806,9 +980,23 @@ export function CostingView({
                         <div className="font-mono text-xs font-semibold text-[#0F223D] flex items-center gap-1.5">
                           {s.styleNumber} · Rev {s.versionNo}
                           {s.techpackDataUrl && (
-                            <span title={`Techpack attached: ${s.techpackName}`} className="text-[#0F766E]">
-                              <Paperclip className="w-3 h-3" />
-                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openAttachmentPreview({
+                                  styleLabel: `${s.styleNumber} · Rev ${s.versionNo}`,
+                                  initialTab: 'techpack',
+                                  cadName: s.cadImageName,
+                                  cadDataUrl: s.cadImageDataUrl,
+                                  techpackName: s.techpackName,
+                                  techpackDataUrl: s.techpackDataUrl,
+                                })
+                              }
+                              title={`Click to view Techpack${s.techpackName ? `: ${s.techpackName}` : ''}`}
+                              className="text-[#0F766E] hover:text-[#0d5f59] cursor-pointer"
+                            >
+                              <Paperclip className="w-3.5 h-3.5" />
+                            </button>
                           )}
                         </div>
                         <div className="text-[11px] text-slate-500">{formatNumber(s.orderQty)} pcs</div>
@@ -1029,7 +1217,7 @@ export function CostingView({
             <input
               ref={cadInputRef}
               type="file"
-              accept="image/png,image/jpeg,image/webp"
+              accept="application/pdf,image/png,image/jpeg,image/webp"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];
@@ -1050,18 +1238,41 @@ export function CostingView({
             />
             <div className="flex items-center gap-3">
               {cadImageDataUrl ? (
-                <img
-                  src={cadImageDataUrl}
-                  alt="CAD sketch preview"
-                  className="w-16 h-16 rounded-md border border-slate-300 object-contain bg-white shrink-0"
-                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    openAttachmentPreview({
+                      styleLabel: styleNumber || 'Draft Costing',
+                      initialTab: 'cad',
+                      cadName: cadImageName,
+                      cadDataUrl: cadImageDataUrl,
+                      techpackName,
+                      techpackDataUrl,
+                    })
+                  }
+                  title="Click to open CAD View Mode"
+                  className="shrink-0 rounded-md cursor-pointer hover:opacity-85 transition-opacity focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                >
+                  {isPdfDataUrl(cadImageDataUrl) ? (
+                    <div className="w-16 h-16 rounded-md border border-slate-300 bg-[#0F223D] text-white flex flex-col items-center justify-center">
+                      <FileText className="w-6 h-6" />
+                      <span className="text-[9px] font-bold mt-0.5 tracking-wide">PDF</span>
+                    </div>
+                  ) : (
+                    <img
+                      src={cadImageDataUrl}
+                      alt="CAD sketch preview"
+                      className="w-16 h-16 rounded-md border border-slate-300 object-contain bg-white"
+                    />
+                  )}
+                </button>
               ) : (
                 <div className="w-16 h-16 rounded-md border border-dashed border-slate-300 bg-white flex items-center justify-center text-slate-300 shrink-0">
                   <ImageIcon className="w-6 h-6" />
                 </div>
               )}
               <div className="min-w-0 space-y-1.5">
-                <div className="text-xs font-semibold text-[#0F223D]">CAD / Garment Sketch Image</div>
+                <div className="text-xs font-semibold text-[#0F223D]">CAD / Garment Sketch (PDF / Image)</div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
@@ -1070,6 +1281,33 @@ export function CostingView({
                   >
                     <Upload className="w-3 h-3" /> {cadImageDataUrl ? 'Replace CAD' : 'Attach CAD'}
                   </button>
+                  {cadImageDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openAttachmentPreview({
+                          styleLabel: styleNumber || 'Draft Costing',
+                          initialTab: 'cad',
+                          cadName: cadImageName,
+                          cadDataUrl: cadImageDataUrl,
+                          techpackName,
+                          techpackDataUrl,
+                        })
+                      }
+                      className={`${btnTeal} py-1 px-2.5 text-xs`}
+                    >
+                      <Eye className="w-3 h-3" /> View
+                    </button>
+                  )}
+                  {cadImageDataUrl && (
+                    <a
+                      href={cadImageDataUrl}
+                      download={cadImageName || 'cad-sketch.pdf'}
+                      className={`${btnSecondary} py-1 px-2.5 text-xs`}
+                    >
+                      <Download className="w-3 h-3" /> Download
+                    </a>
+                  )}
                   {cadImageDataUrl && (
                     <button
                       type="button"
@@ -1088,9 +1326,40 @@ export function CostingView({
             </div>
 
             <div className="flex items-center gap-3">
-              <div className="w-16 h-16 rounded-md border border-dashed border-slate-300 bg-white flex items-center justify-center text-[#0F766E] shrink-0">
-                <Paperclip className="w-6 h-6" />
-              </div>
+              {techpackDataUrl ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openAttachmentPreview({
+                      styleLabel: styleNumber || 'Draft Costing',
+                      initialTab: 'techpack',
+                      cadName: cadImageName,
+                      cadDataUrl: cadImageDataUrl,
+                      techpackName,
+                      techpackDataUrl,
+                    })
+                  }
+                  title="Click to open Techpack View Mode"
+                  className="shrink-0 rounded-md cursor-pointer hover:opacity-85 transition-opacity focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                >
+                  {isPdfDataUrl(techpackDataUrl) ? (
+                    <div className="w-16 h-16 rounded-md border border-slate-300 bg-[#0F766E] text-white flex flex-col items-center justify-center">
+                      <FileText className="w-6 h-6" />
+                      <span className="text-[9px] font-bold mt-0.5 tracking-wide">PDF</span>
+                    </div>
+                  ) : (
+                    <img
+                      src={techpackDataUrl}
+                      alt="Techpack preview"
+                      className="w-16 h-16 rounded-md border border-slate-300 object-contain bg-white"
+                    />
+                  )}
+                </button>
+              ) : (
+                <div className="w-16 h-16 rounded-md border border-dashed border-slate-300 bg-white flex items-center justify-center text-[#0F766E] shrink-0">
+                  <Paperclip className="w-6 h-6" />
+                </div>
+              )}
               <div className="min-w-0 space-y-1.5">
                 <div className="text-xs font-semibold text-[#0F223D]">Techpack Attachment (PDF / Image)</div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -1101,6 +1370,24 @@ export function CostingView({
                   >
                     <Paperclip className="w-3 h-3" /> {techpackDataUrl ? 'Replace Techpack' : 'Attach Techpack'}
                   </button>
+                  {techpackDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openAttachmentPreview({
+                          styleLabel: styleNumber || 'Draft Costing',
+                          initialTab: 'techpack',
+                          cadName: cadImageName,
+                          cadDataUrl: cadImageDataUrl,
+                          techpackName,
+                          techpackDataUrl,
+                        })
+                      }
+                      className={`${btnTeal} py-1 px-2.5 text-xs`}
+                    >
+                      <Eye className="w-3 h-3" /> View
+                    </button>
+                  )}
                   {techpackDataUrl && (
                     <a
                       href={techpackDataUrl}
@@ -1459,43 +1746,196 @@ export function CostingView({
             <div className="space-y-5">
               {/* CAD Sketch + Techpack Attachment Banner */}
               {(viewingSheet.cadImageDataUrl || viewingSheet.techpackDataUrl) && (
-                <div className="grid sm:grid-cols-2 gap-4 p-4 rounded-lg bg-slate-50 border border-slate-200">
-                  {viewingSheet.cadImageDataUrl && (
-                    <div className="space-y-1.5">
-                      <div className="text-xs font-semibold text-[#0F223D] flex items-center gap-1.5">
-                        <ImageIcon className="w-3.5 h-3.5 text-[#0F766E]" /> CAD / Garment Image
-                      </div>
-                      <img
-                        src={viewingSheet.cadImageDataUrl}
-                        alt={`CAD for ${viewingSheet.styleNumber}`}
-                        className="max-h-56 w-full object-contain rounded-md border border-slate-200 bg-white p-1"
-                      />
+                <div className="space-y-3 p-4 rounded-lg bg-slate-50 border border-slate-200">
+                  {viewingSheet.cadImageDataUrl && viewingSheet.techpackDataUrl && (
+                    <div className="flex items-center justify-end">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openAttachmentPreview({
+                            styleLabel: `${viewingSheet.styleNumber} · Rev ${viewingSheet.versionNo}`,
+                            initialTab: 'both',
+                            cadName: viewingSheet.cadImageName,
+                            cadDataUrl: viewingSheet.cadImageDataUrl,
+                            techpackName: viewingSheet.techpackName,
+                            techpackDataUrl: viewingSheet.techpackDataUrl,
+                          })
+                        }
+                        className={`${btnSecondary} py-1 px-2.5 text-xs`}
+                      >
+                        <Columns2 className="w-3.5 h-3.5" /> View CAD &amp; Techpack Side by Side
+                      </button>
                     </div>
                   )}
-                  {viewingSheet.techpackDataUrl && (
-                    <div className="space-y-2 flex flex-col justify-between">
-                      <div className="text-xs font-semibold text-[#0F223D] flex items-center gap-1.5">
-                        <Paperclip className="w-3.5 h-3.5 text-[#0F766E]" /> Attached Techpack
+                  <div className="grid sm:grid-cols-2 gap-4">
+                    {viewingSheet.cadImageDataUrl && (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="text-xs font-semibold text-[#0F223D] flex items-center gap-1.5">
+                            <ImageIcon className="w-3.5 h-3.5 text-[#0F766E]" /> CAD / Garment Sketch
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openAttachmentPreview({
+                                  styleLabel: `${viewingSheet.styleNumber} · Rev ${viewingSheet.versionNo}`,
+                                  initialTab: 'cad',
+                                  cadName: viewingSheet.cadImageName,
+                                  cadDataUrl: viewingSheet.cadImageDataUrl,
+                                  techpackName: viewingSheet.techpackName,
+                                  techpackDataUrl: viewingSheet.techpackDataUrl,
+                                })
+                              }
+                              className={`${btnTeal} py-1 px-2 text-[11px] shrink-0`}
+                            >
+                              <Eye className="w-3 h-3" /> View
+                            </button>
+                            <a
+                              href={viewingSheet.cadImageDataUrl}
+                              download={
+                                viewingSheet.cadImageName ||
+                                `${viewingSheet.styleNumber}_CAD.${isPdfDataUrl(viewingSheet.cadImageDataUrl) ? 'pdf' : 'png'}`
+                              }
+                              className={`${btnSecondary} py-1 px-2 text-[11px] shrink-0`}
+                            >
+                              <Download className="w-3 h-3" /> Download
+                            </a>
+                          </div>
+                        </div>
+                        {isPdfDataUrl(viewingSheet.cadImageDataUrl) ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openAttachmentPreview({
+                                styleLabel: `${viewingSheet.styleNumber} · Rev ${viewingSheet.versionNo}`,
+                                initialTab: 'cad',
+                                cadName: viewingSheet.cadImageName,
+                                cadDataUrl: viewingSheet.cadImageDataUrl,
+                                techpackName: viewingSheet.techpackName,
+                                techpackDataUrl: viewingSheet.techpackDataUrl,
+                              })
+                            }
+                            className="w-full text-left p-4 rounded-md bg-white border border-slate-200 hover:border-[#0F766E] transition-colors flex items-center gap-3 cursor-pointer"
+                          >
+                            <div className="w-11 h-11 rounded bg-[#0F223D] text-white flex flex-col items-center justify-center shrink-0">
+                              <FileText className="w-4 h-4" />
+                              <span className="text-[8px] font-bold leading-none mt-0.5">PDF</span>
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-mono text-[#0F223D] truncate">
+                                {viewingSheet.cadImageName || `${viewingSheet.styleNumber}_CAD.pdf`}
+                              </div>
+                              <div className="text-[11px] text-[#0F766E]">Click to open full PDF view</div>
+                            </div>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openAttachmentPreview({
+                                styleLabel: `${viewingSheet.styleNumber} · Rev ${viewingSheet.versionNo}`,
+                                initialTab: 'cad',
+                                cadName: viewingSheet.cadImageName,
+                                cadDataUrl: viewingSheet.cadImageDataUrl,
+                                techpackName: viewingSheet.techpackName,
+                                techpackDataUrl: viewingSheet.techpackDataUrl,
+                              })
+                            }
+                            className="w-full rounded-md border border-slate-200 hover:border-[#0F766E] transition-colors bg-white p-1 cursor-pointer"
+                          >
+                            <img
+                              src={viewingSheet.cadImageDataUrl}
+                              alt={`CAD for ${viewingSheet.styleNumber}`}
+                              className="max-h-56 w-full object-contain"
+                            />
+                          </button>
+                        )}
                       </div>
-                      <div className="p-3 rounded-md bg-white border border-slate-200 text-xs flex items-center justify-between gap-2">
-                        <span className="truncate font-mono text-slate-700">{viewingSheet.techpackName || 'Techpack'}</span>
-                        <a
-                          href={viewingSheet.techpackDataUrl}
-                          download={viewingSheet.techpackName || `${viewingSheet.styleNumber}_Techpack.pdf`}
-                          className={`${btnTeal} py-1.5 px-2.5 text-xs shrink-0`}
-                        >
-                          <Download className="w-3.5 h-3.5" /> Download
-                        </a>
+                    )}
+                    {viewingSheet.techpackDataUrl && (
+                      <div className="space-y-2 flex flex-col">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="text-xs font-semibold text-[#0F223D] flex items-center gap-1.5">
+                            <Paperclip className="w-3.5 h-3.5 text-[#0F766E]" /> Attached Techpack
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openAttachmentPreview({
+                                  styleLabel: `${viewingSheet.styleNumber} · Rev ${viewingSheet.versionNo}`,
+                                  initialTab: 'techpack',
+                                  cadName: viewingSheet.cadImageName,
+                                  cadDataUrl: viewingSheet.cadImageDataUrl,
+                                  techpackName: viewingSheet.techpackName,
+                                  techpackDataUrl: viewingSheet.techpackDataUrl,
+                                })
+                              }
+                              className={`${btnTeal} py-1 px-2 text-[11px] shrink-0`}
+                            >
+                              <Eye className="w-3 h-3" /> View
+                            </button>
+                            <a
+                              href={viewingSheet.techpackDataUrl}
+                              download={viewingSheet.techpackName || `${viewingSheet.styleNumber}_Techpack.pdf`}
+                              className={`${btnSecondary} py-1 px-2 text-[11px] shrink-0`}
+                            >
+                              <Download className="w-3 h-3" /> Download
+                            </a>
+                          </div>
+                        </div>
+                        {isPdfDataUrl(viewingSheet.techpackDataUrl) ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openAttachmentPreview({
+                                styleLabel: `${viewingSheet.styleNumber} · Rev ${viewingSheet.versionNo}`,
+                                initialTab: 'techpack',
+                                cadName: viewingSheet.cadImageName,
+                                cadDataUrl: viewingSheet.cadImageDataUrl,
+                                techpackName: viewingSheet.techpackName,
+                                techpackDataUrl: viewingSheet.techpackDataUrl,
+                              })
+                            }
+                            className="w-full text-left p-4 rounded-md bg-white border border-slate-200 hover:border-[#0F766E] transition-colors flex items-center gap-3 cursor-pointer"
+                          >
+                            <div className="w-11 h-11 rounded bg-[#0F766E] text-white flex flex-col items-center justify-center shrink-0">
+                              <FileText className="w-4 h-4" />
+                              <span className="text-[8px] font-bold leading-none mt-0.5">PDF</span>
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-mono text-[#0F223D] truncate">
+                                {viewingSheet.techpackName || `${viewingSheet.styleNumber}_Techpack.pdf`}
+                              </div>
+                              <div className="text-[11px] text-[#0F766E]">Click to open full PDF view</div>
+                            </div>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openAttachmentPreview({
+                                styleLabel: `${viewingSheet.styleNumber} · Rev ${viewingSheet.versionNo}`,
+                                initialTab: 'techpack',
+                                cadName: viewingSheet.cadImageName,
+                                cadDataUrl: viewingSheet.cadImageDataUrl,
+                                techpackName: viewingSheet.techpackName,
+                                techpackDataUrl: viewingSheet.techpackDataUrl,
+                              })
+                            }
+                            className="w-full rounded-md border border-slate-200 hover:border-[#0F766E] transition-colors bg-white p-1 cursor-pointer"
+                          >
+                            <img
+                              src={viewingSheet.techpackDataUrl}
+                              alt="Techpack preview"
+                              className="max-h-56 w-full object-contain"
+                            />
+                          </button>
+                        )}
                       </div>
-                      {viewingSheet.techpackDataUrl.startsWith('data:image/') && (
-                        <img
-                          src={viewingSheet.techpackDataUrl}
-                          alt="Techpack preview"
-                          className="max-h-40 w-full object-contain rounded-md border border-slate-200 bg-white p-1"
-                        />
-                      )}
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1729,6 +2169,143 @@ export function CostingView({
                 )}
                 <button type="button" onClick={() => setViewingSheet(null)} className={btnSecondary}>
                   Close
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
+
+      {/* Full-Screen CAD & Techpack View Mode Modal */}
+      <Modal
+        open={Boolean(previewPayload)}
+        title={`Document Viewer — ${previewPayload?.styleLabel ?? ''}`}
+        onClose={() => setPreviewPayload(null)}
+        maxWidth={previewTab === 'both' ? 'max-w-[96vw]' : 'max-w-6xl'}
+      >
+        {previewPayload && (() => {
+          const hasCad = Boolean(previewPayload.cadDataUrl);
+          const hasTech = Boolean(previewPayload.techpackDataUrl);
+          const activeUrl =
+            previewTab === 'cad' ? previewPayload.cadDataUrl : previewTab === 'techpack' ? previewPayload.techpackDataUrl : undefined;
+          const showZoom =
+            (previewTab === 'both' && ((hasCad && !isPdfDataUrl(previewPayload.cadDataUrl)) || (hasTech && !isPdfDataUrl(previewPayload.techpackDataUrl)))) ||
+            Boolean(activeUrl && !isPdfDataUrl(activeUrl));
+
+          return (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {hasCad && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewTab('cad');
+                        setPreviewZoom(100);
+                      }}
+                      className={`px-3 py-1.5 rounded text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        previewTab === 'cad' ? 'bg-[#0F223D] text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      <ImageIcon className="w-3.5 h-3.5" /> CAD / Sketch
+                    </button>
+                  )}
+                  {hasTech && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewTab('techpack');
+                        setPreviewZoom(100);
+                      }}
+                      className={`px-3 py-1.5 rounded text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        previewTab === 'techpack' ? 'bg-[#0F766E] text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      <Paperclip className="w-3.5 h-3.5" /> Techpack
+                    </button>
+                  )}
+                  {hasCad && hasTech && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewTab('both');
+                        setPreviewZoom(100);
+                      }}
+                      className={`px-3 py-1.5 rounded text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        previewTab === 'both' ? 'bg-[#0F223D] text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      <Columns2 className="w-3.5 h-3.5" /> Side by Side
+                    </button>
+                  )}
+                </div>
+                {showZoom && (
+                  <div className="flex items-center gap-1 bg-slate-100 rounded p-1">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewZoom((z) => Math.max(50, z - 25))}
+                      className="p-1 rounded hover:bg-white text-slate-700 cursor-pointer"
+                      aria-label="Zoom out"
+                    >
+                      <ZoomOut className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="text-[11px] font-mono w-11 text-center text-slate-700">{previewZoom}%</span>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewZoom((z) => Math.min(300, z + 25))}
+                      className="p-1 rounded hover:bg-white text-slate-700 cursor-pointer"
+                      aria-label="Zoom in"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewZoom(100)}
+                      className="p-1 rounded hover:bg-white text-slate-700 cursor-pointer"
+                      aria-label="Reset zoom"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {previewTab === 'both' && hasCad && hasTech ? (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  <FilePreviewPane
+                    label="CAD / Garment Sketch"
+                    fileName={previewPayload.cadName || `${previewPayload.styleLabel}_CAD.${isPdfDataUrl(previewPayload.cadDataUrl) ? 'pdf' : 'png'}`}
+                    dataUrl={previewPayload.cadDataUrl!}
+                    zoom={previewZoom}
+                    compactHeight
+                  />
+                  <FilePreviewPane
+                    label="Techpack"
+                    fileName={previewPayload.techpackName || `${previewPayload.styleLabel}_Techpack.${isPdfDataUrl(previewPayload.techpackDataUrl) ? 'pdf' : 'png'}`}
+                    dataUrl={previewPayload.techpackDataUrl!}
+                    zoom={previewZoom}
+                    compactHeight
+                  />
+                </div>
+              ) : previewTab === 'cad' && hasCad ? (
+                <FilePreviewPane
+                  label="CAD / Garment Sketch"
+                  fileName={previewPayload.cadName || `${previewPayload.styleLabel}_CAD.${isPdfDataUrl(previewPayload.cadDataUrl) ? 'pdf' : 'png'}`}
+                  dataUrl={previewPayload.cadDataUrl!}
+                  zoom={previewZoom}
+                />
+              ) : hasTech ? (
+                <FilePreviewPane
+                  label="Techpack"
+                  fileName={previewPayload.techpackName || `${previewPayload.styleLabel}_Techpack.${isPdfDataUrl(previewPayload.techpackDataUrl) ? 'pdf' : 'png'}`}
+                  dataUrl={previewPayload.techpackDataUrl!}
+                  zoom={previewZoom}
+                />
+              ) : null}
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                <button type="button" onClick={() => setPreviewPayload(null)} className={btnSecondary}>
+                  Close Viewer
                 </button>
               </div>
             </div>
