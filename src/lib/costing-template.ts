@@ -561,3 +561,168 @@ export function templateToLegacyItems(data: CostingTemplateData) {
     calculated: calc,
   };
 }
+
+/**
+ * Converts any legacy costing sheet record (or AI-extracted costing JSON)
+ * into the exact 4-block Excel costing template so every sheet opens, edits,
+ * views, and exports in the user's exact format.
+ */
+export function legacySheetToTemplate(input: {
+  styleNumber?: string;
+  description?: string;
+  orderQty?: number;
+  profitMarginPct?: number;
+  fabricItems?: Array<{
+    fabricType?: string;
+    composition?: string;
+    gsm?: number;
+    consumption?: number;
+    wastagePct?: number;
+    rate?: number;
+  }>;
+  trimsItems?: Array<{ name?: string; qty?: number; rate?: number }>;
+  printingItems?: Array<{ name?: string; qty?: number; rate?: number }>;
+  manufacturingItems?: Array<{ stage?: string; rate?: number }>;
+  otherCosts?: Array<{ stage?: string; rate?: number }>;
+  createdAt?: string;
+}): CostingTemplateData {
+  const qty = Math.max(0, Math.round(n(input.orderQty) || 500));
+  const base = createBlankCostingTemplate(qty);
+  const fabList = Array.isArray(input.fabricItems) ? input.fabricItems : [];
+  const trimList = Array.isArray(input.trimsItems) ? input.trimsItems : [];
+  const printList = Array.isArray(input.printingItems) ? input.printingItems : [];
+  const mfgList = Array.isArray(input.manufacturingItems) ? input.manufacturingItems : [];
+  const otherList = Array.isArray(input.otherCosts) ? input.otherCosts : [];
+
+  const firstFab = fabList[0];
+  const secondFab = fabList[1];
+
+  const toGrams = (cons?: number) => {
+    const c = n(cons);
+    if (c <= 0) return 0;
+    // Legacy stores consumption in kg/pc (e.g. 0.358) -> convert to grams/pc (358)
+    return c < 5 ? Math.round(c * 1000) : Math.round(c);
+  };
+
+  const fabricSpecParts = [
+    firstFab?.gsm ? `${firstFab.gsm} GSM` : '',
+    firstFab?.composition || '',
+  ].filter(Boolean);
+
+  // Map trims items into template rows (preserving blank template structure if empty)
+  const mappedTrims: TemplateTrimRow[] = trimList.length
+    ? trimList.map((t) => ({
+        label: t.name || 'Trim',
+        rate: Number((n(t.qty || 1) * n(t.rate)).toFixed(2)),
+      }))
+    : base.trimsRows;
+
+  // Map printing/embroidery items into PRINT / emb fields
+  let printLabel = base.printLabel;
+  let printAmount = 0;
+  let embLabel = base.embLabel;
+  let embAmount = 0;
+  for (const p of printList) {
+    const amt = Number((n(p.qty || 1) * n(p.rate)).toFixed(2));
+    const nm = (p.name || '').toLowerCase();
+    if (nm.includes('emb')) {
+      embLabel = p.name || 'emb';
+      embAmount += amt;
+    } else if (printAmount === 0) {
+      printLabel = p.name || 'PRINT';
+      printAmount += amt;
+    } else {
+      embLabel = p.name || embLabel;
+      embAmount += amt;
+    }
+  }
+
+  // Map CMT rows
+  const mappedCmt: TemplateCmtRow[] = mfgList.length
+    ? mfgList.map((m) => ({
+        label: m.stage || 'Stage',
+        top: Number(n(m.rate).toFixed(2)),
+        bottom: 0,
+      }))
+    : base.cmtRows;
+
+  // Map other costs into fob / TESTING / extra1 / extra2
+  let fobAmount = 0;
+  let testingAmount = 0;
+  let extra1Label = 'x';
+  let extra1Amount = 0;
+  let extra2Label = 'x';
+  let extra2Amount = 0;
+  for (const o of otherList) {
+    const nm = (o.stage || '').toLowerCase();
+    const r = Number(n(o.rate).toFixed(2));
+    if (nm.includes('fob')) {
+      fobAmount += r;
+    } else if (nm.includes('test')) {
+      testingAmount += r;
+    } else if (extra1Amount === 0) {
+      extra1Label = o.stage || 'x';
+      extra1Amount = r;
+    } else {
+      extra2Label = o.stage || 'x';
+      extra2Amount += r;
+    }
+  }
+
+  const consumptionRows: TemplateConsumptionRow[] = [
+    { label: 'Body', top: toGrams(firstFab?.consumption), bottom: toGrams(secondFab?.consumption), highlightYellow: true },
+    { label: 'Slv', top: 0, bottom: 0, highlightYellow: true },
+    { label: 'N Rib', top: 0, bottom: 0 },
+    { label: 'Seri', top: 0, bottom: 0 },
+    { label: 'Pocket', top: 0, bottom: 0 },
+  ];
+
+  // If 3+ legacy fabric rows exist (e.g. Contrast/Trim/Rib), slot them cleanly
+  if (fabList.length > 2) {
+    for (let i = 2; i < fabList.length && i < 5; i += 1) {
+      consumptionRows[i] = {
+        label: fabList[i].fabricType?.replace(/\s*fabric$/i, '') || consumptionRows[i].label,
+        top: toGrams(fabList[i].consumption),
+        bottom: 0,
+      };
+    }
+  }
+
+  let formattedDate = base.sheetDate;
+  if (input.createdAt) {
+    const d = new Date(input.createdAt);
+    if (!Number.isNaN(d.getTime())) {
+      formattedDate = `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`;
+    }
+  }
+
+  return {
+    ...base,
+    sheetDate: formattedDate,
+    description: input.description || input.styleNumber || '',
+    fabricSpec: fabricSpecParts.join(', '),
+    marginPct: input.profitMarginPct !== undefined ? n(input.profitMarginPct) : base.marginPct,
+    yarnTop: firstFab ? Math.round(n(firstFab.rate)) : 0,
+    yarnBottom: secondFab ? Math.round(n(secondFab.rate)) : 0,
+    topLossPct: firstFab && n(firstFab.wastagePct) > 0 ? n(firstFab.wastagePct) : base.topLossPct,
+    bottomLossPct: secondFab && n(secondFab.wastagePct) > 0 ? n(secondFab.wastagePct) : base.bottomLossPct,
+    topGsm: firstFab ? Math.round(n(firstFab.gsm)) : 0,
+    bottomGsm: secondFab ? Math.round(n(secondFab.gsm)) : 0,
+    consumptionRows,
+    qtyTop: qty,
+    qtyBottom: qty,
+    trimsRows: mappedTrims,
+    cmtRows: mappedCmt,
+    printLabel,
+    printAmount,
+    embLabel,
+    embAmount,
+    fobAmount,
+    testingAmount,
+    extra1Label,
+    extra1Amount,
+    extra2Label,
+    extra2Amount,
+  };
+}
+

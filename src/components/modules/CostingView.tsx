@@ -23,11 +23,12 @@ import {
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { formatCurrency, formatNumber, safeJsonParse } from '../../lib/erp-constants.ts';
-import { exportCostingSheetPdf, exportCostingTemplatePdf } from '../../lib/export-utils.ts';
+import { exportCostingTemplatePdf } from '../../lib/export-utils.ts';
 import {
   computeCostingTemplate,
   CostingTemplateData,
   createBlankCostingTemplate,
+  legacySheetToTemplate,
   parseCostingTemplateJson,
 } from '../../lib/costing-template.ts';
 import { CostingTemplateSheet } from './CostingTemplateSheet.tsx';
@@ -745,13 +746,20 @@ export function CostingView({
         : DEFAULT_OTHER.map((x) => ({ ...x })),
     );
     const parsedTpl = parseCostingTemplateJson(s.templateJson);
-    if (parsedTpl) {
-      setEditorMode('template');
-      setTemplateData(parsedTpl);
-    } else {
-      setEditorMode('list');
-      setTemplateData(createBlankCostingTemplate(s.orderQty || 500));
-    }
+    setEditorMode('template');
+    setTemplateData(
+      parsedTpl ??
+        legacySheetToTemplate({
+          styleNumber: s.styleNumber,
+          orderQty: s.orderQty,
+          profitMarginPct: s.profitMarginPct,
+          fabricItems: fab,
+          trimsItems: trims,
+          printingItems: print,
+          manufacturingItems: mfg,
+          otherCosts: other,
+        }),
+    );
     setModalOpen(true);
   }
 
@@ -860,6 +868,21 @@ export function CostingView({
         : [];
       setOtherRows(extOther.length ? extOther : DEFAULT_OTHER.map((x) => ({ ...x })));
 
+      setEditorMode('template');
+      setTemplateData(
+        legacySheetToTemplate({
+          styleNumber: ext.styleNumber || matchedOrder?.styleNumber || '',
+          description: ext.description || ext.styleNumber || matchedOrder?.styleNumber || '',
+          orderQty: Number(ext.orderQty || matchedOrder?.orderQty || 500),
+          profitMarginPct: Number(ext.profitMarginPct) > 0 ? Number(ext.profitMarginPct) : 10,
+          fabricItems: extFab,
+          trimsItems: extTrims,
+          printingItems: extPrint,
+          manufacturingItems: extMfg,
+          otherCosts: extOther,
+        }),
+      );
+
       setExtractionBanner({
         fileName: file.name,
         confidenceScore: Number(ext.confidenceScore || 0),
@@ -905,7 +928,7 @@ export function CostingView({
           techpackDataUrl,
           techpackAttachmentId,
           notes,
-          templateJson: editorMode === 'template' ? JSON.stringify({ ...templateData, enabled: true }) : '{}',
+          templateJson: JSON.stringify({ ...templateData, enabled: true }),
         }),
       });
       if (!res.ok) {
@@ -979,47 +1002,26 @@ export function CostingView({
   function downloadCostingPdf(sheet: CostingSheet) {
     const parsedTpl = parseCostingTemplateJson(sheet.templateJson);
     const cadsForPdf = buildCadListFromSheet(sheet).map((c) => ({ label: c.label, dataUrl: c.dataUrl, name: c.name }));
-    if (parsedTpl) {
-      void exportCostingTemplatePdf({
+    const tplForPdf =
+      parsedTpl ??
+      legacySheetToTemplate({
         styleNumber: sheet.styleNumber,
-        versionNo: sheet.versionNo,
-        status: sheet.status,
-        orderNo: sheet.orderId ? getOrderLabel(sheet.orderId) : undefined,
-        approvedBy: sheet.approvedBy,
-        notes: sheet.notes,
-        template: parsedTpl,
-        cadImages: cadsForPdf,
-        techpackName: sheet.techpackName,
+        orderQty: sheet.orderQty,
+        profitMarginPct: sheet.profitMarginPct,
+        fabricItems: safeJsonParse<FabricCostItem[]>(sheet.fabricItemsJson, []),
+        trimsItems: safeJsonParse<QtyRateItem[]>(sheet.trimsItemsJson, []),
+        printingItems: safeJsonParse<QtyRateItem[]>(sheet.printingItemsJson, []),
+        manufacturingItems: safeJsonParse<StageRateItem[]>(sheet.manufacturingItemsJson, []),
+        otherCosts: safeJsonParse<StageRateItem[]>(sheet.otherCostsJson, []),
       });
-      return;
-    }
-    void exportCostingSheetPdf({
+    void exportCostingTemplatePdf({
       styleNumber: sheet.styleNumber,
       versionNo: sheet.versionNo,
-      orderNo: sheet.orderId ? getOrderLabel(sheet.orderId) : undefined,
-      currency: sheet.currency,
-      orderQty: sheet.orderQty,
       status: sheet.status,
-      fabricItems: safeJsonParse<FabricCostItem[]>(sheet.fabricItemsJson, []),
-      trimsItems: safeJsonParse<QtyRateItem[]>(sheet.trimsItemsJson, []),
-      printingItems: safeJsonParse<QtyRateItem[]>(sheet.printingItemsJson, []),
-      manufacturingItems: safeJsonParse<StageRateItem[]>(sheet.manufacturingItemsJson, []),
-      otherCosts: safeJsonParse<StageRateItem[]>(sheet.otherCostsJson, []),
-      fabricTotal: sheet.fabricTotal,
-      trimsTotal: sheet.trimsTotal,
-      printingTotal: sheet.printingTotal,
-      manufacturingTotal: sheet.manufacturingTotal,
-      otherTotal: sheet.otherTotal,
-      costPerGarment: sheet.costPerGarment,
-      profitMarginPct: sheet.profitMarginPct,
-      sellingPrice: sheet.sellingPrice,
-      fobPrice: sheet.fobPrice,
-      orderTotalValue: sheet.orderTotalValue,
+      orderNo: sheet.orderId ? getOrderLabel(sheet.orderId) : undefined,
       approvedBy: sheet.approvedBy,
-      approvedAt: sheet.approvedAt,
       notes: sheet.notes,
-      cadImageDataUrl: sheet.cadImageDataUrl,
-      cadImageName: sheet.cadImageName,
+      template: tplForPdf,
       cadImages: cadsForPdf,
       techpackName: sheet.techpackName,
     });
@@ -1312,7 +1314,7 @@ export function CostingView({
           setEditingId(null);
           setExtractionBanner(null);
         }}
-        maxWidth={editorMode === 'template' ? 'max-w-[96vw]' : 'max-w-5xl'}
+        maxWidth="max-w-[96vw]"
       >
         <form onSubmit={handleSave} className="space-y-5">
           {error && (
@@ -1364,71 +1366,87 @@ export function CostingView({
             </div>
           )}
 
-          <div className="grid sm:grid-cols-5 gap-3">
-            <FormField label="Linked Order (Auto-Fetch)">
-              <div className="flex gap-1.5">
-                <select
-                  className={selectClass}
-                  value={orderId}
-                  onChange={(e) => {
-                    const id = e.target.value;
-                    setOrderId(id);
-                    if (id) void autoFetchFromOrder(id);
-                  }}
-                >
-                  <option value="">Standalone style</option>
-                  {orders.map((o) => (
-                    <option key={o.id} value={o.id}>
-                      {o.orderNo} · {o.styleNumber}
-                    </option>
-                  ))}
-                </select>
-                {orderId && (
-                  <button
-                    type="button"
-                    disabled={fetchingOrder}
-                    onClick={() => void autoFetchFromOrder(orderId)}
-                    title="Auto-fetch order fabric & trims"
-                    className={`${btnSecondary} px-2 shrink-0`}
+          {/* Compact Top Linking Bar — keeps the exact Editable Costing Sheet front-and-center */}
+          <div className="grid sm:grid-cols-12 gap-2.5 items-end bg-slate-50 border border-slate-200 rounded-md p-2.5">
+            <div className="sm:col-span-4">
+              <FormField label="Linked Order (Auto-Fetch)">
+                <div className="flex gap-1.5">
+                  <select
+                    className={selectClass}
+                    value={orderId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setOrderId(id);
+                      if (id) void autoFetchFromOrder(id);
+                    }}
                   >
-                    <RefreshCw className={`w-3.5 h-3.5 ${fetchingOrder ? 'animate-spin' : ''}`} />
-                  </button>
-                )}
-              </div>
-            </FormField>
-            <FormField label="Style Number" required>
-              <input className={inputClass} required value={styleNumber} onChange={(e) => setStyleNumber(e.target.value)} />
-            </FormField>
-            <FormField label="Order Qty (pcs)">
-              <input type="number" className={inputClass} value={orderQty} onChange={(e) => setOrderQty(Number(e.target.value))} />
-            </FormField>
-            <FormField label="Currency / Margin %">
-              <div className="flex gap-1.5">
-                <select className={`${selectClass} w-20`} value={currency} onChange={(e) => setCurrency(e.target.value)}>
+                    <option value="">Standalone style</option>
+                    {orders.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.orderNo} · {o.styleNumber}
+                      </option>
+                    ))}
+                  </select>
+                  {orderId && (
+                    <button
+                      type="button"
+                      disabled={fetchingOrder}
+                      onClick={() => void autoFetchFromOrder(orderId)}
+                      title="Auto-fetch order fabric & trims"
+                      className={`${btnSecondary} px-2 shrink-0`}
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${fetchingOrder ? 'animate-spin' : ''}`} />
+                    </button>
+                  )}
+                </div>
+              </FormField>
+            </div>
+            <div className="sm:col-span-4">
+              <FormField label="Style Number" required>
+                <input
+                  className={inputClass}
+                  required
+                  value={styleNumber}
+                  placeholder="e.g. AYN-MTS-101"
+                  onChange={(e) => setStyleNumber(e.target.value)}
+                />
+              </FormField>
+            </div>
+            <div className="sm:col-span-2">
+              <FormField label="Order Qty (pcs)">
+                <input
+                  type="number"
+                  className={inputClass}
+                  value={orderQty}
+                  onChange={(e) => {
+                    const q = Number(e.target.value);
+                    setOrderQty(q);
+                    setTemplateData((prev) => ({ ...prev, enabled: true, qtyTop: q, qtyBottom: q }));
+                  }}
+                />
+              </FormField>
+            </div>
+            <div className="sm:col-span-2">
+              <FormField label="Currency">
+                <select className={selectClass} value={currency} onChange={(e) => setCurrency(e.target.value)}>
                   {CURRENCIES.map((c) => (
                     <option key={c} value={c}>{c}</option>
                   ))}
                 </select>
-                <input
-                  type="number"
-                  step="0.5"
-                  className={inputClass}
-                  value={marginPct}
-                  onChange={(e) => setMarginPct(Number(e.target.value))}
-                />
-              </div>
-            </FormField>
-            <FormField label="FOB Price / pc (optional)">
-              <input
-                type="number"
-                step="0.01"
-                placeholder={sellingPrice.toFixed(2)}
-                className={inputClass}
-                value={fobOverride}
-                onChange={(e) => setFobOverride(e.target.value)}
-              />
-            </FormField>
+              </FormField>
+            </div>
           </div>
+
+          {/* EXACT EDITABLE EXCEL COSTING SHEET TEMPLATE — FRONT & CENTER */}
+          <CostingTemplateSheet
+            data={templateData}
+            onChange={(next) => {
+              setTemplateData(next);
+              if (next.qtyTop !== orderQty && next.qtyTop > 0) {
+                setOrderQty(next.qtyTop);
+              }
+            }}
+          />
 
           {/* 3 CAD Image/PDF Slots + 50 MB Techpack Attachment */}
           <div className="space-y-3 p-3.5 rounded-lg bg-slate-50 border border-slate-200">
@@ -1705,319 +1723,7 @@ export function CostingView({
             </div>
           </div>
 
-          {/* Editor Format Switcher */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
-            <div className="inline-flex rounded-md border border-slate-200 bg-slate-100 p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setEditorMode('template')}
-                className={`px-3 py-1 rounded font-medium cursor-pointer transition-colors ${
-                  editorMode === 'template' ? 'bg-[#0F223D] text-white' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Standard Sheet (Excel Format)
-              </button>
-              <button
-                type="button"
-                onClick={() => setEditorMode('list')}
-                className={`px-3 py-1 rounded font-medium cursor-pointer transition-colors ${
-                  editorMode === 'list' ? 'bg-[#0F223D] text-white' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Itemized List View
-              </button>
-            </div>
-            {editorMode === 'template' && (
-              <span className="text-[11px] text-slate-500">
-                All totals sync automatically to Fixed Cost caps, POs &amp; Supplier Bills.
-              </span>
-            )}
-          </div>
-
-          {editorMode === 'template' ? (
-            <CostingTemplateSheet data={templateData} onChange={setTemplateData} />
-          ) : (
-          <>
-          {/* A. Fabric (Body, Rib, Contrast, Trim Fabric) */}
-          <div>
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-              <span className="text-xs font-semibold text-[#0F223D]">
-                A. Fabric Costing (Body · Rib · Contrast · Trim Fabric)
-              </span>
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                {['Body Fabric', 'Rib Fabric', 'Contrast Fabric', 'Trim Fabric'].map((part) => (
-                  <button
-                    key={part}
-                    type="button"
-                    onClick={() =>
-                      setFabricRows([
-                        ...fabricRows,
-                        { fabricType: part, composition: '', gsm: part === 'Rib Fabric' ? 220 : 180, width: '', consumption: 0, wastagePct: 5, rate: 0 },
-                      ])
-                    }
-                    className="text-[#0F766E] font-medium hover:underline cursor-pointer"
-                  >
-                    + {part.replace(' Fabric', '')}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="hidden sm:grid grid-cols-12 gap-1.5 px-0.5 mb-1 text-[11px] text-slate-500">
-              <span className="col-span-3">Fabric Type</span>
-              <span className="col-span-2">Composition</span>
-              <span className="col-span-1">GSM</span>
-              <span className="col-span-1">Width</span>
-              <span className="col-span-1">Cons.</span>
-              <span className="col-span-1">Waste %</span>
-              <span className="col-span-1">Rate</span>
-              <span className="col-span-1 text-right">Cost</span>
-              <span className="col-span-1" />
-            </div>
-            <div className="space-y-2">
-              {fabricRows.map((row, idx) => (
-                <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
-                  <input
-                    className={`${inputClass} col-span-3`}
-                    placeholder="Fabric type"
-                    value={row.fabricType}
-                    onChange={(e) => setFabricRows(fabricRows.map((r, i) => (i === idx ? { ...r, fabricType: e.target.value } : r)))}
-                  />
-                  <input
-                    className={`${inputClass} col-span-2`}
-                    placeholder="Composition"
-                    value={row.composition}
-                    onChange={(e) => setFabricRows(fabricRows.map((r, i) => (i === idx ? { ...r, composition: e.target.value } : r)))}
-                  />
-                  <input
-                    className={`${inputClass} col-span-1`}
-                    type="number"
-                    placeholder="GSM"
-                    value={row.gsm}
-                    onChange={(e) => setFabricRows(fabricRows.map((r, i) => (i === idx ? { ...r, gsm: Number(e.target.value) } : r)))}
-                  />
-                  <input
-                    className={`${inputClass} col-span-1`}
-                    placeholder="Width"
-                    value={row.width}
-                    onChange={(e) => setFabricRows(fabricRows.map((r, i) => (i === idx ? { ...r, width: e.target.value } : r)))}
-                  />
-                  <input
-                    className={`${inputClass} col-span-1`}
-                    type="number"
-                    step="0.001"
-                    placeholder="Cons."
-                    value={row.consumption}
-                    onChange={(e) => setFabricRows(fabricRows.map((r, i) => (i === idx ? { ...r, consumption: Number(e.target.value) } : r)))}
-                  />
-                  <input
-                    className={`${inputClass} col-span-1`}
-                    type="number"
-                    step="0.5"
-                    placeholder="%"
-                    value={row.wastagePct}
-                    onChange={(e) => setFabricRows(fabricRows.map((r, i) => (i === idx ? { ...r, wastagePct: Number(e.target.value) } : r)))}
-                  />
-                  <input
-                    className={`${inputClass} col-span-1`}
-                    type="number"
-                    step="0.01"
-                    placeholder="Rate"
-                    value={row.rate}
-                    onChange={(e) => setFabricRows(fabricRows.map((r, i) => (i === idx ? { ...r, rate: Number(e.target.value) } : r)))}
-                  />
-                  <div className="col-span-1 text-right font-mono text-[11px] font-semibold text-slate-700 tabular-nums">
-                    {calcFabricLine(row).toFixed(2)}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setFabricRows(fabricRows.filter((_, i) => i !== idx))}
-                    aria-label="Remove fabric row"
-                    className="col-span-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5 mx-auto" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* B & C: Trims + Printing */}
-          <div className="grid md:grid-cols-2 gap-4">
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold text-[#0F223D]">B. Trims Costing</span>
-                <button
-                  type="button"
-                  onClick={() => setTrimsRows([...trimsRows, { name: '', qty: 1, rate: 0 }])}
-                  className="text-xs text-[#0F766E] font-medium cursor-pointer"
-                >
-                  + Add trim
-                </button>
-              </div>
-              {trimsRows.map((row, idx) => (
-                <div key={idx} className="grid grid-cols-12 gap-1.5 mb-1.5 items-center">
-                  <input
-                    className={`${inputClass} col-span-6`}
-                    placeholder="Accessory"
-                    value={row.name}
-                    onChange={(e) => setTrimsRows(trimsRows.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)))}
-                  />
-                  <input
-                    type="number"
-                    step="0.01"
-                    className={`${inputClass} col-span-2`}
-                    placeholder="Qty"
-                    value={row.qty}
-                    onChange={(e) => setTrimsRows(trimsRows.map((r, i) => (i === idx ? { ...r, qty: Number(e.target.value) } : r)))}
-                  />
-                  <input
-                    type="number"
-                    step="0.01"
-                    className={`${inputClass} col-span-3`}
-                    placeholder="Rate"
-                    value={row.rate}
-                    onChange={(e) => setTrimsRows(trimsRows.map((r, i) => (i === idx ? { ...r, rate: Number(e.target.value) } : r)))}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setTrimsRows(trimsRows.filter((_, i) => i !== idx))}
-                    aria-label="Remove trim row"
-                    className="col-span-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5 mx-auto" />
-                  </button>
-                </div>
-              ))}
-            </div>
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold text-[#0F223D]">C. Printing & Embroidery</span>
-                <button
-                  type="button"
-                  onClick={() => setPrintingRows([...printingRows, { name: '', qty: 1, rate: 0 }])}
-                  className="text-xs text-[#0F766E] font-medium cursor-pointer"
-                >
-                  + Add process
-                </button>
-              </div>
-              {printingRows.map((row, idx) => (
-                <div key={idx} className="grid grid-cols-12 gap-1.5 mb-1.5 items-center">
-                  <input
-                    className={`${inputClass} col-span-6`}
-                    placeholder="Process"
-                    value={row.name}
-                    onChange={(e) => setPrintingRows(printingRows.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)))}
-                  />
-                  <input
-                    type="number"
-                    step="0.01"
-                    className={`${inputClass} col-span-2`}
-                    placeholder="Qty"
-                    value={row.qty}
-                    onChange={(e) => setPrintingRows(printingRows.map((r, i) => (i === idx ? { ...r, qty: Number(e.target.value) } : r)))}
-                  />
-                  <input
-                    type="number"
-                    step="0.01"
-                    className={`${inputClass} col-span-3`}
-                    placeholder="Rate"
-                    value={row.rate}
-                    onChange={(e) => setPrintingRows(printingRows.map((r, i) => (i === idx ? { ...r, rate: Number(e.target.value) } : r)))}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setPrintingRows(printingRows.filter((_, i) => i !== idx))}
-                    aria-label="Remove printing row"
-                    className="col-span-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5 mx-auto" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* D & E: Manufacturing & Other */}
-          <div className="grid md:grid-cols-2 gap-4">
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold text-[#0F223D]">D. Manufacturing (CM & Job Work)</span>
-                <button
-                  type="button"
-                  onClick={() => setMfgRows([...mfgRows, { stage: '', rate: 0 }])}
-                  className="text-xs text-[#0F766E] font-medium cursor-pointer"
-                >
-                  + Add stage
-                </button>
-              </div>
-              {mfgRows.map((row, idx) => (
-                <div key={idx} className="grid grid-cols-12 gap-1.5 mb-1.5 items-center">
-                  <input
-                    className={`${inputClass} col-span-8`}
-                    placeholder="Stage"
-                    value={row.stage}
-                    onChange={(e) => setMfgRows(mfgRows.map((r, i) => (i === idx ? { ...r, stage: e.target.value } : r)))}
-                  />
-                  <input
-                    type="number"
-                    step="0.01"
-                    className={`${inputClass} col-span-3`}
-                    placeholder="Rate"
-                    value={row.rate}
-                    onChange={(e) => setMfgRows(mfgRows.map((r, i) => (i === idx ? { ...r, rate: Number(e.target.value) } : r)))}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setMfgRows(mfgRows.filter((_, i) => i !== idx))}
-                    aria-label="Remove manufacturing row"
-                    className="col-span-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5 mx-auto" />
-                  </button>
-                </div>
-              ))}
-            </div>
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold text-[#0F223D]">E. Testing, Overhead & Commission</span>
-                <button
-                  type="button"
-                  onClick={() => setOtherRows([...otherRows, { stage: '', rate: 0 }])}
-                  className="text-xs text-[#0F766E] font-medium cursor-pointer"
-                >
-                  + Add cost
-                </button>
-              </div>
-              {otherRows.map((row, idx) => (
-                <div key={idx} className="grid grid-cols-12 gap-1.5 mb-1.5 items-center">
-                  <input
-                    className={`${inputClass} col-span-8`}
-                    placeholder="Cost head"
-                    value={row.stage}
-                    onChange={(e) => setOtherRows(otherRows.map((r, i) => (i === idx ? { ...r, stage: e.target.value } : r)))}
-                  />
-                  <input
-                    type="number"
-                    step="0.01"
-                    className={`${inputClass} col-span-3`}
-                    placeholder="Rate"
-                    value={row.rate}
-                    onChange={(e) => setOtherRows(otherRows.map((r, i) => (i === idx ? { ...r, rate: Number(e.target.value) } : r)))}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setOtherRows(otherRows.filter((_, i) => i !== idx))}
-                    aria-label="Remove other cost row"
-                    className="col-span-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5 mx-auto" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-          </>
-          )}
+          {/* All totals sync automatically from the Excel template above into Fixed Cost caps, POs & Supplier Bills */}
 
           {/* Live Summary Strip */}
           <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 grid grid-cols-2 sm:grid-cols-6 gap-3 text-xs">
@@ -2057,7 +1763,7 @@ export function CostingView({
         open={Boolean(viewingSheet)}
         title={viewingSheet ? `Costing Sheet — ${viewingSheet.styleNumber} (Rev ${viewingSheet.versionNo})` : 'Costing Sheet'}
         onClose={() => setViewingSheet(null)}
-        maxWidth={viewingSheet && parseCostingTemplateJson(viewingSheet.templateJson) ? 'max-w-[96vw]' : 'max-w-4xl'}
+        maxWidth="max-w-[96vw]"
       >
         {viewingSheet && (() => {
           const fab = safeJsonParse<FabricCostItem[]>(viewingSheet.fabricItemsJson, []);
@@ -2066,10 +1772,24 @@ export function CostingView({
           const mfg = safeJsonParse<StageRateItem[]>(viewingSheet.manufacturingItemsJson, []);
           const other = safeJsonParse<StageRateItem[]>(viewingSheet.otherCostsJson, []);
           const cur = viewingSheet.currency || 'INR';
-          const viewTemplate = parseCostingTemplateJson(viewingSheet.templateJson);
+          const viewTemplate =
+            parseCostingTemplateJson(viewingSheet.templateJson) ??
+            legacySheetToTemplate({
+              styleNumber: viewingSheet.styleNumber,
+              orderQty: viewingSheet.orderQty,
+              profitMarginPct: viewingSheet.profitMarginPct,
+              fabricItems: fab,
+              trimsItems: trims,
+              printingItems: print,
+              manufacturingItems: mfg,
+              otherCosts: other,
+            });
 
           return (
-            <div className="space-y-5">
+            <div className="space-y-4">
+              {/* EXACT EXCEL COSTING TEMPLATE — SHOWN FIRST */}
+              <CostingTemplateSheet data={viewTemplate} readonly />
+
               {/* 3 CAD Sketches + Full Techpack Banner */}
               {(() => {
                 const viewCads = buildCadListFromSheet(viewingSheet);
@@ -2279,163 +1999,7 @@ export function CostingView({
                 ]}
               />
 
-              {/* Exact Excel Costing Template View (when saved in Standard Format) */}
-              {viewTemplate ? (
-                <CostingTemplateSheet data={viewTemplate} readonly />
-              ) : (
-              /* Itemized Breakdown */
-              <div className="space-y-4">
-                <div>
-                  <div className="flex justify-between text-xs font-semibold text-[#0F223D] mb-1.5">
-                    <span>A. Fabric Costing</span>
-                    <span className="font-mono tabular-nums">{formatCurrency(viewingSheet.fabricTotal, cur)}</span>
-                  </div>
-                  <div className="border border-slate-200 rounded-md overflow-hidden">
-                    <table className="w-full text-xs">
-                      <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                        <tr>
-                          <th className="px-3 py-1.5 text-left">Fabric</th>
-                          <th className="px-3 py-1.5 text-left">Composition / GSM / Width</th>
-                          <th className="px-3 py-1.5 text-right">Cons.</th>
-                          <th className="px-3 py-1.5 text-right">Waste %</th>
-                          <th className="px-3 py-1.5 text-right">Rate</th>
-                          <th className="px-3 py-1.5 text-right">Cost / pc</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {fab.length === 0 && (
-                          <tr><td colSpan={6} className="px-3 py-2 text-slate-400">No fabric items recorded</td></tr>
-                        )}
-                        {fab.map((f, i) => (
-                          <tr key={i}>
-                            <td className="px-3 py-1.5 font-medium text-slate-900">{f.fabricType || '—'}</td>
-                            <td className="px-3 py-1.5 text-slate-600">{[f.composition, f.gsm ? `${f.gsm} GSM` : '', f.width].filter(Boolean).join(' · ') || '—'}</td>
-                            <td className="px-3 py-1.5 text-right font-mono tabular-nums">{f.consumption}</td>
-                            <td className="px-3 py-1.5 text-right font-mono tabular-nums">{f.wastagePct}%</td>
-                            <td className="px-3 py-1.5 text-right font-mono tabular-nums">{formatCurrency(f.rate, cur)}</td>
-                            <td className="px-3 py-1.5 text-right font-mono font-semibold tabular-nums">{formatCurrency(calcFabricLine(f), cur)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                <div className="grid md:grid-cols-2 gap-4">
-                  <div>
-                    <div className="flex justify-between text-xs font-semibold text-[#0F223D] mb-1.5">
-                      <span>B. Trims Costing</span>
-                      <span className="font-mono tabular-nums">{formatCurrency(viewingSheet.trimsTotal, cur)}</span>
-                    </div>
-                    <div className="border border-slate-200 rounded-md overflow-hidden">
-                      <table className="w-full text-xs">
-                        <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                          <tr>
-                            <th className="px-3 py-1.5 text-left">Item</th>
-                            <th className="px-3 py-1.5 text-right">Qty</th>
-                            <th className="px-3 py-1.5 text-right">Rate</th>
-                            <th className="px-3 py-1.5 text-right">Cost</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {trims.length === 0 && <tr><td colSpan={4} className="px-3 py-2 text-slate-400">None</td></tr>}
-                          {trims.map((t, i) => (
-                            <tr key={i}>
-                              <td className="px-3 py-1.5 text-slate-900">{t.name}</td>
-                              <td className="px-3 py-1.5 text-right font-mono tabular-nums">{t.qty}</td>
-                              <td className="px-3 py-1.5 text-right font-mono tabular-nums">{formatCurrency(t.rate, cur)}</td>
-                              <td className="px-3 py-1.5 text-right font-mono font-semibold tabular-nums">{formatCurrency(Number(t.qty || 0) * Number(t.rate || 0), cur)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                  <div>
-                    <div className="flex justify-between text-xs font-semibold text-[#0F223D] mb-1.5">
-                      <span>C. Printing & Embroidery</span>
-                      <span className="font-mono tabular-nums">{formatCurrency(viewingSheet.printingTotal, cur)}</span>
-                    </div>
-                    <div className="border border-slate-200 rounded-md overflow-hidden">
-                      <table className="w-full text-xs">
-                        <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                          <tr>
-                            <th className="px-3 py-1.5 text-left">Process</th>
-                            <th className="px-3 py-1.5 text-right">Qty</th>
-                            <th className="px-3 py-1.5 text-right">Rate</th>
-                            <th className="px-3 py-1.5 text-right">Cost</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {print.length === 0 && <tr><td colSpan={4} className="px-3 py-2 text-slate-400">None</td></tr>}
-                          {print.map((p, i) => (
-                            <tr key={i}>
-                              <td className="px-3 py-1.5 text-slate-900">{p.name}</td>
-                              <td className="px-3 py-1.5 text-right font-mono tabular-nums">{p.qty}</td>
-                              <td className="px-3 py-1.5 text-right font-mono tabular-nums">{formatCurrency(p.rate, cur)}</td>
-                              <td className="px-3 py-1.5 text-right font-mono font-semibold tabular-nums">{formatCurrency(Number(p.qty || 0) * Number(p.rate || 0), cur)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid md:grid-cols-2 gap-4">
-                  <div>
-                    <div className="flex justify-between text-xs font-semibold text-[#0F223D] mb-1.5">
-                      <span>D. Manufacturing (CM & Job Work)</span>
-                      <span className="font-mono tabular-nums">{formatCurrency(viewingSheet.manufacturingTotal, cur)}</span>
-                    </div>
-                    <div className="border border-slate-200 rounded-md overflow-hidden">
-                      <table className="w-full text-xs">
-                        <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                          <tr>
-                            <th className="px-3 py-1.5 text-left">Stage</th>
-                            <th className="px-3 py-1.5 text-right">Rate / pc</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {mfg.length === 0 && <tr><td colSpan={2} className="px-3 py-2 text-slate-400">None</td></tr>}
-                          {mfg.map((m, i) => (
-                            <tr key={i}>
-                              <td className="px-3 py-1.5 text-slate-900">{m.stage}</td>
-                              <td className="px-3 py-1.5 text-right font-mono font-semibold tabular-nums">{formatCurrency(m.rate, cur)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                  <div>
-                    <div className="flex justify-between text-xs font-semibold text-[#0F223D] mb-1.5">
-                      <span>E. Testing, Overhead & Commission</span>
-                      <span className="font-mono tabular-nums">{formatCurrency(viewingSheet.otherTotal, cur)}</span>
-                    </div>
-                    <div className="border border-slate-200 rounded-md overflow-hidden">
-                      <table className="w-full text-xs">
-                        <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                          <tr>
-                            <th className="px-3 py-1.5 text-left">Cost Head</th>
-                            <th className="px-3 py-1.5 text-right">Rate / pc</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {other.length === 0 && <tr><td colSpan={2} className="px-3 py-2 text-slate-400">None</td></tr>}
-                          {other.map((o, i) => (
-                            <tr key={i}>
-                              <td className="px-3 py-1.5 text-slate-900">{o.stage}</td>
-                              <td className="px-3 py-1.5 text-right font-mono font-semibold tabular-nums">{formatCurrency(o.rate, cur)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              )}
+              {/* Template already rendered at top for exact Excel format view */}
 
               <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-200">
                 <button type="button" onClick={() => downloadCostingPdf(viewingSheet)} className={btnSecondary}>
