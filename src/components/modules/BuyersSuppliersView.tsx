@@ -52,6 +52,14 @@ interface Buyer {
   isActive: boolean;
 }
 
+interface SupplierLatestDoc {
+  id: number;
+  fileName: string;
+  mimeType: string;
+  status: string;
+  createdAt: string;
+}
+
 interface Supplier {
   id: number;
   supplierCode: string;
@@ -68,6 +76,37 @@ interface Supplier {
   currency: string;
   rating: number;
   isActive: boolean;
+  latestDoc?: SupplierLatestDoc | null;
+}
+
+interface ExtractedSupplierRow {
+  companyName: string;
+  category: string;
+  subCategories: string[];
+  contactPerson: string;
+  email: string;
+  phone: string;
+  gstNumber: string;
+  city: string;
+  address: string;
+  paymentTerms: string;
+  currency: string;
+  rating: number;
+  isActive: boolean;
+  detectedStatus: string;
+  notes: string;
+  matchedSupplier: { id: number; supplierCode: string; companyName: string; isActive: boolean } | null;
+  selected: boolean;
+  mode: 'create' | 'update';
+}
+
+interface SupplierExtractMeta {
+  fileName: string;
+  ocrDocId: number | null;
+  confidenceScore: number;
+  warnings: string[];
+  matchedSupplier: { id: number; supplierCode: string; companyName: string; isActive: boolean } | null;
+  detectedStatus: string;
 }
 
 interface BuyerExtractMeta {
@@ -674,10 +713,22 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
   const [deptTab, setDeptTab] = useState<'All' | 'Fabric' | 'Trims' | 'Other'>('All');
   const [otherDeptFilter, setOtherDeptFilter] = useState('All');
   const [specFilter, setSpecFilter] = useState('All');
+  const [statusFilter, setStatusFilter] = useState<'All' | 'Active' | 'Inactive'>('All');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Supplier | null>(null);
   const [form, setForm] = useState<Partial<Supplier>>({ subCategories: [] });
   const [customSpecInput, setCustomSpecInput] = useState('');
+  const [extracting, setExtracting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [updatingStatusId, setUpdatingStatusId] = useState<number | null>(null);
+  const [extractMeta, setExtractMeta] = useState<SupplierExtractMeta | null>(null);
+  const [sheetModalOpen, setSheetModalOpen] = useState(false);
+  const [sheetMeta, setSheetMeta] = useState<{ fileName: string; ocrDocId: number | null; confidenceScore: number; warnings: string[] } | null>(null);
+  const [sheetRows, setSheetRows] = useState<ExtractedSupplierRow[]>([]);
+  const [sheetError, setSheetError] = useState('');
+  const [sheetSaving, setSheetSaving] = useState(false);
+  const [docPreview, setDocPreview] = useState<{ supplierName: string; fileName: string; mimeType: string; url: string } | null>(null);
+  const [docLoadingId, setDocLoadingId] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [modalError, setModalError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
@@ -685,6 +736,13 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
   const [deleteTarget, setDeleteTarget] = useState<Supplier | null>(null);
   const [deleteLinkedWarning, setDeleteLinkedWarning] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (docPreview?.url) URL.revokeObjectURL(docPreview.url);
+    };
+  }, [docPreview]);
 
   async function load() {
     const res = await authFetch('/api/suppliers');
@@ -694,6 +752,7 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
         data.map((s) => ({
           ...s,
           subCategories: Array.isArray(s.subCategories) ? s.subCategories : [],
+          latestDoc: s.latestDoc ?? null,
         })),
       );
     }
@@ -706,6 +765,7 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
   function openNew(defaultDept?: string) {
     const cat = defaultDept || (deptTab === 'Trims' ? 'Trims' : deptTab === 'Other' ? 'Job Work' : 'Fabric');
     setEditing(null);
+    setExtractMeta(null);
     setModalError('');
     setCustomSpecInput('');
     setForm({
@@ -722,6 +782,7 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
 
   function openEdit(s: Supplier) {
     setEditing(s);
+    setExtractMeta(null);
     setModalError('');
     setCustomSpecInput('');
     setForm({
@@ -729,6 +790,208 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
       subCategories: Array.isArray(s.subCategories) ? [...s.subCategories] : [],
     });
     setModalOpen(true);
+  }
+
+  function closeDocPreview() {
+    if (docPreview?.url) URL.revokeObjectURL(docPreview.url);
+    setDocPreview(null);
+  }
+
+  async function openSupplierDoc(s: Supplier) {
+    if (!s.latestDoc) return;
+    setError('');
+    setDocLoadingId(s.id);
+    try {
+      const res = await authFetch(`/api/suppliers/${s.id}/document`);
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        setError(json.error || 'Could not load attached supplier document.');
+        return;
+      }
+      const blob = await res.blob();
+      if (docPreview?.url) URL.revokeObjectURL(docPreview.url);
+      const url = URL.createObjectURL(blob);
+      setDocPreview({
+        supplierName: s.companyName,
+        fileName: s.latestDoc.fileName || 'supplier-sheet.pdf',
+        mimeType: blob.type || s.latestDoc.mimeType || 'application/pdf',
+        url,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to open supplier PDF.');
+    } finally {
+      setDocLoadingId(null);
+    }
+  }
+
+  async function handleSupplierDocumentUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const allowed = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'];
+    const mimeType = file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : '');
+    if (!allowed.includes(mimeType)) {
+      const msg = 'Please upload a PDF, PNG, JPG, or WEBP file containing supplier details.';
+      if (modalOpen) setModalError(msg);
+      else setError(msg);
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      const msg = 'File is too large. Please upload a PDF or image under 10 MB.';
+      if (modalOpen) setModalError(msg);
+      else setError(msg);
+      return;
+    }
+
+    setError('');
+    setModalError('');
+    setSuccessMsg('');
+    setExtracting(true);
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const res = await authFetch('/api/suppliers/extract-document', {
+        method: 'POST',
+        body: JSON.stringify({
+          fileName: file.name,
+          mimeType,
+          fileDataBase64: dataUrl,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = json.error || `Could not extract supplier details (HTTP ${res.status}).`;
+        if (modalOpen) setModalError(msg);
+        else setError(msg);
+        return;
+      }
+
+      const extractedList: ExtractedSupplierRow[] = (Array.isArray(json.suppliers) ? json.suppliers : []).map(
+        (item: Record<string, unknown>) => {
+          const matched = (item.matchedSupplier as ExtractedSupplierRow['matchedSupplier']) ?? null;
+          return {
+            companyName: String(item.companyName ?? ''),
+            category: String(item.category ?? 'Fabric'),
+            subCategories: Array.isArray(item.subCategories) ? item.subCategories.map(String) : [],
+            contactPerson: String(item.contactPerson ?? ''),
+            email: String(item.email ?? ''),
+            phone: String(item.phone ?? ''),
+            gstNumber: String(item.gstNumber ?? ''),
+            city: String(item.city ?? 'Tiruppur') || 'Tiruppur',
+            address: String(item.address ?? ''),
+            paymentTerms: String(item.paymentTerms ?? 'Net 30 Days') || 'Net 30 Days',
+            currency: (CURRENCIES as readonly string[]).includes(String(item.currency ?? '').toUpperCase())
+              ? String(item.currency).toUpperCase()
+              : 'INR',
+            rating: Number(item.rating ?? 4.5) || 4.5,
+            isActive: item.isActive !== false,
+            detectedStatus: String(item.detectedStatus ?? ''),
+            notes: String(item.notes ?? ''),
+            matchedSupplier: matched,
+            selected: true,
+            mode: matched && canEdit ? 'update' : 'create',
+          };
+        },
+      );
+
+      if (extractedList.length === 0) {
+        const msg = 'No supplier details were detected in this file. Please try a clearer PDF or image.';
+        if (modalOpen) setModalError(msg);
+        else setError(msg);
+        return;
+      }
+
+      // If multiple suppliers are found on the attached sheet, show the batch review/update modal
+      if (extractedList.length > 1 && !editing) {
+        setModalOpen(false);
+        setSheetError('');
+        setSheetMeta({
+          fileName: String(json.fileName || file.name),
+          ocrDocId: json.ocrDocId ?? null,
+          confidenceScore: Number(json.confidenceScore || 0),
+          warnings: Array.isArray(json.warnings) ? json.warnings : [],
+        });
+        setSheetRows(extractedList);
+        setSheetModalOpen(true);
+        return;
+      }
+
+      // Single supplier (or user uploaded while editing a specific supplier): pre-fill the modal form
+      const first = extractedList[0];
+      setExtractMeta({
+        fileName: String(json.fileName || file.name),
+        ocrDocId: json.ocrDocId ?? null,
+        confidenceScore: Number(json.confidenceScore || 0),
+        warnings: Array.isArray(json.warnings) ? json.warnings : [],
+        matchedSupplier: editing ? null : first.matchedSupplier,
+        detectedStatus: first.detectedStatus,
+      });
+
+      if (editing) {
+        setForm({
+          ...editing,
+          companyName: first.companyName || editing.companyName,
+          category: first.category || editing.category,
+          subCategories: first.subCategories.length > 0 ? first.subCategories : editing.subCategories ?? [],
+          contactPerson: first.contactPerson || editing.contactPerson,
+          email: first.email || editing.email,
+          phone: first.phone || editing.phone,
+          gstNumber: first.gstNumber || editing.gstNumber,
+          city: first.city || editing.city,
+          address: first.address || editing.address,
+          paymentTerms: first.paymentTerms || editing.paymentTerms,
+          currency: first.currency || editing.currency,
+          rating: first.rating || editing.rating,
+          isActive: first.detectedStatus ? first.isActive : editing.isActive,
+        });
+      } else {
+        setForm({
+          companyName: first.companyName,
+          category: first.category,
+          subCategories: first.subCategories,
+          contactPerson: first.contactPerson,
+          email: first.email,
+          phone: first.phone,
+          gstNumber: first.gstNumber,
+          city: first.city,
+          address: first.address,
+          paymentTerms: first.paymentTerms,
+          currency: first.currency,
+          rating: first.rating,
+          isActive: first.isActive,
+        });
+      }
+      setModalOpen(true);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to upload supplier document.';
+      if (modalOpen) setModalError(msg);
+      else setError(msg);
+    } finally {
+      setExtracting(false);
+    }
+  }
+
+  function applyMatchAsEdit(matchedId: number) {
+    const existing = rows.find((r) => r.id === matchedId);
+    if (!existing) return;
+    setEditing(existing);
+    setExtractMeta((prev) => (prev ? { ...prev, matchedSupplier: null } : null));
+    setForm({
+      ...existing,
+      companyName: form.companyName || existing.companyName,
+      category: form.category || existing.category,
+      subCategories: (form.subCategories ?? []).length > 0 ? form.subCategories : existing.subCategories ?? [],
+      contactPerson: form.contactPerson || existing.contactPerson,
+      email: form.email || existing.email,
+      phone: form.phone || existing.phone,
+      gstNumber: form.gstNumber || existing.gstNumber,
+      city: form.city || existing.city,
+      address: form.address || existing.address,
+      paymentTerms: form.paymentTerms || existing.paymentTerms,
+      currency: form.currency || existing.currency,
+      rating: form.rating || existing.rating,
+      isActive: form.isActive ?? existing.isActive,
+    });
   }
 
   function toggleSpec(item: string) {
@@ -755,24 +1018,112 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
     setModalError('');
     setError('');
     setSuccessMsg('');
-    const pendingCustom = customSpecInput.trim();
-    const baseSpecs = Array.isArray(form.subCategories) ? [...form.subCategories] : [];
-    if (pendingCustom && !baseSpecs.some((x) => x.toLowerCase() === pendingCustom.toLowerCase())) {
-      baseSpecs.push(pendingCustom);
+    setSaving(true);
+    try {
+      const pendingCustom = customSpecInput.trim();
+      const baseSpecs = Array.isArray(form.subCategories) ? [...form.subCategories] : [];
+      if (pendingCustom && !baseSpecs.some((x) => x.toLowerCase() === pendingCustom.toLowerCase())) {
+        baseSpecs.push(pendingCustom);
+      }
+      const res = await authFetch(editing ? `/api/suppliers/${editing.id}` : '/api/suppliers', {
+        method: editing ? 'PUT' : 'POST',
+        body: JSON.stringify({
+          ...form,
+          subCategories: baseSpecs,
+          ocrDocId: extractMeta?.ocrDocId ?? undefined,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setModalError(json.error || 'Failed to save supplier.');
+        return;
+      }
+      setModalOpen(false);
+      setExtractMeta(null);
+      setCustomSpecInput('');
+      setSuccessMsg(
+        editing
+          ? `Supplier ${json.companyName || form.companyName} updated${extractMeta ? ' from uploaded PDF' : ''}.`
+          : `Supplier ${json.companyName || form.companyName} added${extractMeta ? ' from uploaded PDF' : ''}.`,
+      );
+      await load();
+    } finally {
+      setSaving(false);
     }
-    const res = await authFetch(editing ? `/api/suppliers/${editing.id}` : '/api/suppliers', {
-      method: editing ? 'PUT' : 'POST',
-      body: JSON.stringify({ ...form, subCategories: baseSpecs }),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setModalError(json.error || 'Failed to save supplier.');
+  }
+
+  async function handleQuickStatusChange(s: Supplier, nextActive: boolean) {
+    if (s.isActive === nextActive) return;
+    setError('');
+    setSuccessMsg('');
+    setUpdatingStatusId(s.id);
+    try {
+      const res = await authFetch(`/api/suppliers/${s.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ isActive: nextActive }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(json.error || 'Failed to update supplier status.');
+        return;
+      }
+      setRows((prev) => prev.map((r) => (r.id === s.id ? { ...r, isActive: nextActive } : r)));
+      if (viewingSupplier?.id === s.id) {
+        setViewingSupplier({ ...viewingSupplier, isActive: nextActive });
+      }
+      setSuccessMsg(`Supplier ${s.companyName} status updated to ${nextActive ? 'Active' : 'Inactive'}.`);
+    } finally {
+      setUpdatingStatusId(null);
+    }
+  }
+
+  async function handleBulkImportSave() {
+    const selected = sheetRows.filter((r) => r.selected && r.companyName.trim());
+    if (selected.length === 0) {
+      setSheetError('Please select at least one supplier row to import.');
       return;
     }
-    setModalOpen(false);
-    setCustomSpecInput('');
-    setSuccessMsg(editing ? `Supplier ${json.companyName || form.companyName} updated.` : `Supplier ${json.companyName || form.companyName} added.`);
-    await load();
+    setSheetError('');
+    setSheetSaving(true);
+    try {
+      const res = await authFetch('/api/suppliers/bulk-import', {
+        method: 'POST',
+        body: JSON.stringify({
+          ocrDocId: sheetMeta?.ocrDocId ?? undefined,
+          suppliers: selected.map((r) => ({
+            updateSupplierId: r.mode === 'update' && r.matchedSupplier ? r.matchedSupplier.id : undefined,
+            companyName: r.companyName,
+            category: r.category,
+            subCategories: r.subCategories,
+            contactPerson: r.contactPerson,
+            email: r.email,
+            phone: r.phone,
+            gstNumber: r.gstNumber,
+            city: r.city,
+            address: r.address,
+            paymentTerms: r.paymentTerms,
+            currency: r.currency,
+            rating: r.rating,
+            isActive: r.isActive,
+          })),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSheetError(json.error || 'Failed to import suppliers from sheet.');
+        return;
+      }
+      setSheetModalOpen(false);
+      setSheetMeta(null);
+      setSheetRows([]);
+      const parts: string[] = [];
+      if (json.createdCount > 0) parts.push(`${json.createdCount} added`);
+      if (json.updatedCount > 0) parts.push(`${json.updatedCount} updated`);
+      setSuccessMsg(`Supplier sheet processed (${parts.join(', ') || 'saved'}). Attached PDF saved to supplier records.`);
+      await load();
+    } finally {
+      setSheetSaving(false);
+    }
   }
 
   async function confirmDelete(force = false) {
@@ -856,6 +1207,8 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
       const specs = s.subCategories ?? [];
       if (!specs.some((x) => x.toLowerCase() === specFilter.toLowerCase())) return false;
     }
+    if (statusFilter === 'Active' && !s.isActive) return false;
+    if (statusFilter === 'Inactive' && s.isActive) return false;
     const q = search.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -872,11 +1225,37 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
 
   return (
     <div className="space-y-5">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".pdf,application/pdf,image/png,image/jpeg,image/webp"
+        className="hidden"
+        onChange={handleSupplierDocumentUpload}
+      />
+
       <PageHeader
         title="Supplier & Job-Work Directory"
-        subtitle="Separate Fabric (Yarn Purchase, Knitting, Heat Setting, Compacting, Dyeing, Stenter & 5 extra processes) and Trims (20 unique items) with custom process support."
+        subtitle="Manage Fabric & Trims suppliers, upload a supplier PDF sheet to auto-fetch details, and update active/inactive status."
         actions={
           <>
+            {(canCreate || canEdit) && (
+              <button
+                type="button"
+                disabled={extracting}
+                onClick={() => fileInputRef.current?.click()}
+                className={`${btnSecondary} border-[#0F766E]/40 text-[#0F766E] hover:bg-teal-50 whitespace-nowrap shrink-0`}
+              >
+                {extracting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> Reading PDF...
+                  </>
+                ) : (
+                  <>
+                    <UploadCloud className="w-3.5 h-3.5" /> Upload Supplier PDF
+                  </>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>
@@ -884,7 +1263,9 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
                   'ayngaran-suppliers',
                   filtered.map((s) => ({
                     ...s,
+                    status: s.isActive ? 'Active' : 'Inactive',
                     subCategories: (s.subCategories ?? []).join('; '),
+                    latestDoc: s.latestDoc?.fileName ?? '',
                   })) as unknown as Array<Record<string, unknown>>,
                 )
               }
@@ -1042,6 +1423,16 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
             ))}
           </select>
         )}
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as 'All' | 'Active' | 'Inactive')}
+          className={`${selectClass} w-40`}
+          aria-label="Filter by supplier status"
+        >
+          <option value="All">All status</option>
+          <option value="Active">Active</option>
+          <option value="Inactive">Inactive</option>
+        </select>
       </div>
 
       {/* Suppliers Table */}
@@ -1079,6 +1470,8 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
                   <th className="px-4 py-2.5 text-left">Contact</th>
                   <th className="px-4 py-2.5 text-left">GST Number</th>
                   <th className="px-4 py-2.5 text-left">Terms</th>
+                  <th className="px-4 py-2.5 text-left">Status</th>
+                  <th className="px-4 py-2.5 text-left">Sheet</th>
                   <th className="px-4 py-2.5 text-right">Rating</th>
                   <th className="px-4 py-2.5 text-right">Actions</th>
                 </tr>
@@ -1121,6 +1514,46 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
                       </td>
                       <td className="px-4 py-3 font-mono text-xs text-slate-600">{s.gstNumber || '—'}</td>
                       <td className="px-4 py-3 text-xs text-slate-700">{s.paymentTerms}</td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        {canEdit ? (
+                          <select
+                            aria-label={`Status for ${s.companyName}`}
+                            disabled={updatingStatusId === s.id}
+                            value={s.isActive ? 'Active' : 'Inactive'}
+                            onChange={(e) => void handleQuickStatusChange(s, e.target.value === 'Active')}
+                            className={`text-xs font-semibold rounded border px-2 py-1 cursor-pointer bg-white ${
+                              s.isActive
+                                ? 'border-emerald-200 text-emerald-700'
+                                : 'border-rose-200 text-rose-700'
+                            }`}
+                          >
+                            <option value="Active">Active</option>
+                            <option value="Inactive">Inactive</option>
+                          </select>
+                        ) : (
+                          <StatusText status={s.isActive ? 'Active' : 'Inactive'} />
+                        )}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        {s.latestDoc ? (
+                          <button
+                            type="button"
+                            disabled={docLoadingId === s.id}
+                            onClick={() => void openSupplierDoc(s)}
+                            title={s.latestDoc.fileName}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[#0F766E] hover:underline cursor-pointer"
+                          >
+                            {docLoadingId === s.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <FileText className="w-3.5 h-3.5" />
+                            )}
+                            <span>PDF</span>
+                          </button>
+                        ) : (
+                          <span className="text-xs text-slate-400">—</span>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-[#0F766E] whitespace-nowrap">
                         {s.rating.toFixed(1)} / 5
                       </td>
@@ -1144,11 +1577,90 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
       {/* Add / Edit Supplier Modal */}
       <Modal
         open={modalOpen}
-        title={editing ? `Edit Supplier — ${editing.companyName}` : 'Add Supplier'}
-        onClose={() => setModalOpen(false)}
+        title={
+          editing
+            ? extractMeta
+              ? `Review PDF Update — ${editing.companyName}`
+              : `Edit Supplier — ${editing.companyName}`
+            : extractMeta
+              ? 'Review Extracted Supplier Details'
+              : 'Add Supplier'
+        }
+        onClose={() => {
+          setModalOpen(false);
+          setExtractMeta(null);
+          setModalError('');
+        }}
         maxWidth="max-w-2xl"
       >
         <form onSubmit={handleSave} className="space-y-4">
+          {(canCreate || canEdit) && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-dashed border-[#0F766E]/50 bg-teal-50/40 px-3.5 py-2.5">
+              <div className="text-xs text-slate-600">
+                Upload a <span className="font-medium text-[#0F223D]">supplier PDF, GST certificate, profile sheet, or visiting card</span> to auto-fetch details.
+              </div>
+              <button
+                type="button"
+                disabled={extracting}
+                onClick={() => fileInputRef.current?.click()}
+                className={`${btnSecondary} h-8 px-3 border-[#0F766E]/40 text-[#0F766E] hover:bg-teal-50`}
+              >
+                {extracting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> Fetching...
+                  </>
+                ) : (
+                  <>
+                    <UploadCloud className="w-3.5 h-3.5" /> Upload PDF
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
+          {extractMeta && (
+            <div className="rounded-md border border-teal-200 bg-teal-50/70 p-3 space-y-1.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-medium text-[#0F223D]">
+                  <FileText className="w-4 h-4 text-[#0F766E] shrink-0" />
+                  <span>Fetched from {extractMeta.fileName}</span>
+                </div>
+                <span className="font-mono tabular-nums text-[#0F766E] font-medium">
+                  Confidence {Math.round(extractMeta.confidenceScore)}%
+                </span>
+              </div>
+              <p className="text-slate-600">
+                Verify the fetched details and status below before saving. The attached PDF will be linked to this supplier record.
+              </p>
+              {extractMeta.detectedStatus && (
+                <div className="text-[#0F223D]">
+                  Detected status from sheet: <strong className="font-semibold">{extractMeta.detectedStatus}</strong>
+                </div>
+              )}
+              {extractMeta.matchedSupplier && canEdit && (
+                <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5 p-2 rounded bg-amber-50 border border-amber-200 text-amber-900">
+                  <span>
+                    Existing supplier match: <strong className="font-semibold">{extractMeta.matchedSupplier.companyName}</strong> ({extractMeta.matchedSupplier.supplierCode}).
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => applyMatchAsEdit(extractMeta.matchedSupplier!.id)}
+                    className="font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                  >
+                    Update existing
+                  </button>
+                </div>
+              )}
+              {extractMeta.warnings.length > 0 && (
+                <ul className="list-disc list-inside text-amber-800 space-y-0.5 pt-1">
+                  {extractMeta.warnings.map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
           {modalError && (
             <div className="p-2.5 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-800">{modalError}</div>
           )}
@@ -1294,13 +1806,222 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
                 {CURRENCIES.map((c) => <option key={c}>{c}</option>)}
               </select>
             </FormField>
+            <FormField label="Supplier Status">
+              <select
+                className={selectClass}
+                value={form.isActive === false ? 'Inactive' : 'Active'}
+                onChange={(e) => setForm({ ...form, isActive: e.target.value === 'Active' })}
+              >
+                <option value="Active">Active</option>
+                <option value="Inactive">Inactive</option>
+              </select>
+            </FormField>
           </div>
 
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
-            <button type="button" onClick={() => setModalOpen(false)} className={btnSecondary}>Cancel</button>
-            <button type="submit" className={btnPrimary}>{editing ? 'Save changes' : 'Save supplier'}</button>
+            <button
+              type="button"
+              onClick={() => {
+                setModalOpen(false);
+                setExtractMeta(null);
+                setModalError('');
+              }}
+              className={btnSecondary}
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={saving} className={btnPrimary}>
+              {saving ? 'Saving...' : editing ? 'Save & update supplier' : 'Save supplier'}
+            </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Multi-Supplier PDF Sheet Review & Import Modal */}
+      <Modal
+        open={sheetModalOpen}
+        title="Review & Update Suppliers from PDF Sheet"
+        onClose={() => {
+          setSheetModalOpen(false);
+          setSheetError('');
+        }}
+        maxWidth="max-w-5xl"
+      >
+        <div className="space-y-4">
+          {sheetMeta && (
+            <div className="rounded-md border border-teal-200 bg-teal-50/70 p-3 space-y-1.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-medium text-[#0F223D]">
+                  <FileText className="w-4 h-4 text-[#0F766E] shrink-0" />
+                  <span>
+                    {sheetMeta.fileName} — {sheetRows.length} suppliers detected
+                  </span>
+                </div>
+                <span className="font-mono tabular-nums text-[#0F766E] font-medium">
+                  Confidence {Math.round(sheetMeta.confidenceScore)}%
+                </span>
+              </div>
+              <p className="text-slate-600">
+                Select rows to add or update existing suppliers, adjust status if needed, and click Save &amp; Update Selected.
+              </p>
+              {sheetMeta.warnings.length > 0 && (
+                <ul className="list-disc list-inside text-amber-800 space-y-0.5 pt-1">
+                  {sheetMeta.warnings.map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          {sheetError && (
+            <div className="p-2.5 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-800">{sheetError}</div>
+          )}
+
+          <div className="border border-slate-200 rounded-lg overflow-x-auto max-h-[55vh] overflow-y-auto">
+            <table className="w-full text-xs">
+              <thead className="bg-slate-50 text-slate-500 border-b border-slate-200 sticky top-0">
+                <tr>
+                  <th className="px-3 py-2 text-left">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all suppliers"
+                      checked={sheetRows.length > 0 && sheetRows.every((r) => r.selected)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setSheetRows((prev) => prev.map((r) => ({ ...r, selected: checked })));
+                      }}
+                    />
+                  </th>
+                  <th className="px-3 py-2 text-left">Action</th>
+                  <th className="px-3 py-2 text-left">Company Name</th>
+                  <th className="px-3 py-2 text-left">Department</th>
+                  <th className="px-3 py-2 text-left">GST Number</th>
+                  <th className="px-3 py-2 text-left">Contact / Phone</th>
+                  <th className="px-3 py-2 text-left">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {sheetRows.map((row, idx) => (
+                  <tr key={idx} className={row.selected ? 'bg-white' : 'bg-slate-50/70 opacity-60'}>
+                    <td className="px-3 py-2 align-top">
+                      <input
+                        type="checkbox"
+                        checked={row.selected}
+                        onChange={(e) =>
+                          setSheetRows((prev) =>
+                            prev.map((r, i) => (i === idx ? { ...r, selected: e.target.checked } : r)),
+                          )
+                        }
+                      />
+                    </td>
+                    <td className="px-3 py-2 align-top whitespace-nowrap">
+                      {row.matchedSupplier && canEdit ? (
+                        <select
+                          className="border border-slate-200 rounded px-1.5 py-1 text-xs bg-white text-slate-800"
+                          value={row.mode}
+                          onChange={(e) =>
+                            setSheetRows((prev) =>
+                              prev.map((r, i) =>
+                                i === idx ? { ...r, mode: e.target.value as 'create' | 'update' } : r,
+                              ),
+                            )
+                          }
+                        >
+                          <option value="update">Update {row.matchedSupplier.supplierCode}</option>
+                          <option value="create">Add as new</option>
+                        </select>
+                      ) : (
+                        <span className="font-semibold text-[#0F766E]">New</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 align-top min-w-[180px]">
+                      <input
+                        className="w-full border border-slate-200 rounded px-2 py-1 text-xs font-medium text-[#0F223D]"
+                        value={row.companyName}
+                        onChange={(e) =>
+                          setSheetRows((prev) =>
+                            prev.map((r, i) => (i === idx ? { ...r, companyName: e.target.value } : r)),
+                          )
+                        }
+                      />
+                      {row.city && <div className="text-[11px] text-slate-500 mt-0.5">{row.city}</div>}
+                    </td>
+                    <td className="px-3 py-2 align-top">
+                      <select
+                        className="border border-slate-200 rounded px-1.5 py-1 text-xs bg-white"
+                        value={row.category}
+                        onChange={(e) =>
+                          setSheetRows((prev) =>
+                            prev.map((r, i) => (i === idx ? { ...r, category: e.target.value } : r)),
+                          )
+                        }
+                      >
+                        {SUPPLIER_DEPARTMENTS.map((d) => (
+                          <option key={d} value={d}>{d}</option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="px-3 py-2 align-top">
+                      <input
+                        className="w-36 border border-slate-200 rounded px-2 py-1 text-xs font-mono"
+                        value={row.gstNumber}
+                        onChange={(e) =>
+                          setSheetRows((prev) =>
+                            prev.map((r, i) => (i === idx ? { ...r, gstNumber: e.target.value.toUpperCase() } : r)),
+                          )
+                        }
+                      />
+                    </td>
+                    <td className="px-3 py-2 align-top min-w-[150px]">
+                      <div className="text-slate-800">{row.contactPerson || '—'}</div>
+                      <div className="font-mono text-[11px] text-slate-500">{row.phone || row.email || '—'}</div>
+                    </td>
+                    <td className="px-3 py-2 align-top">
+                      <select
+                        className={`border rounded px-1.5 py-1 text-xs font-semibold bg-white ${
+                          row.isActive ? 'border-emerald-200 text-emerald-700' : 'border-rose-200 text-rose-700'
+                        }`}
+                        value={row.isActive ? 'Active' : 'Inactive'}
+                        onChange={(e) =>
+                          setSheetRows((prev) =>
+                            prev.map((r, i) => (i === idx ? { ...r, isActive: e.target.value === 'Active' } : r)),
+                          )
+                        }
+                      >
+                        <option value="Active">Active</option>
+                        <option value="Inactive">Inactive</option>
+                      </select>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+            <span className="text-xs text-slate-600">
+              {sheetRows.filter((r) => r.selected).length} selected (
+              {sheetRows.filter((r) => r.selected && r.mode === 'create').length} new,{' '}
+              {sheetRows.filter((r) => r.selected && r.mode === 'update' && r.matchedSupplier).length} update existing)
+            </span>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setSheetModalOpen(false)} className={btnSecondary}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={sheetSaving || sheetRows.filter((r) => r.selected).length === 0}
+                onClick={() => void handleBulkImportSave()}
+                className={btnPrimary}
+              >
+                {sheetSaving
+                  ? 'Saving...'
+                  : `Save & Update Selected (${sheetRows.filter((r) => r.selected).length})`}
+              </button>
+            </div>
+          </div>
+        </div>
       </Modal>
 
       {/* View Supplier Modal */}
@@ -1329,6 +2050,27 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
                 { label: 'Address', value: viewingSupplier.address, span: true },
               ]}
             />
+            {viewingSupplier.latestDoc && (
+              <div className="border-t border-slate-200 pt-4 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs">
+                  <div className="font-semibold text-[#0F223D]">Attached Supplier Sheet</div>
+                  <div className="text-slate-500 mt-0.5">{viewingSupplier.latestDoc.fileName}</div>
+                </div>
+                <button
+                  type="button"
+                  disabled={docLoadingId === viewingSupplier.id}
+                  onClick={() => void openSupplierDoc(viewingSupplier)}
+                  className={btnSecondary}
+                >
+                  {docLoadingId === viewingSupplier.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileText className="w-3.5 h-3.5 text-[#0F766E]" />
+                  )}
+                  View PDF
+                </button>
+              </div>
+            )}
             <div className="border-t border-slate-200 pt-4">
               <div className="text-xs font-semibold text-[#0F223D] mb-2">
                 {viewingSupplier.category === 'Fabric'
@@ -1369,6 +2111,44 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
               <button type="button" onClick={() => setViewingSupplier(null)} className={btnSecondary}>
                 Close
               </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Supplier Document Preview Modal */}
+      <Modal
+        open={Boolean(docPreview)}
+        title={docPreview ? `Attached Sheet — ${docPreview.supplierName}` : 'Attached Sheet'}
+        onClose={closeDocPreview}
+        maxWidth="max-w-4xl"
+      >
+        {docPreview && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+              <span className="font-medium text-[#0F223D] truncate">{docPreview.fileName}</span>
+              <a
+                href={docPreview.url}
+                download={docPreview.fileName}
+                className={`${btnSecondary} h-8 px-3`}
+              >
+                <Download className="w-3.5 h-3.5" /> Download
+              </a>
+            </div>
+            <div className="border border-slate-200 rounded-md overflow-hidden bg-slate-50 h-[70vh] flex items-center justify-center">
+              {docPreview.mimeType.startsWith('image/') ? (
+                <img
+                  src={docPreview.url}
+                  alt={docPreview.fileName}
+                  className="max-w-full max-h-full object-contain"
+                />
+              ) : (
+                <iframe
+                  src={docPreview.url}
+                  title={docPreview.fileName}
+                  className="w-full h-full border-0"
+                />
+              )}
             </div>
           </div>
         )}

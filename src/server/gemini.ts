@@ -465,6 +465,146 @@ Rules:
   return parseJsonSafe<ExtractedBuyerProfileResult>(text);
 }
 
+export interface ExtractedSupplierProfileItem {
+  companyName: string;
+  category: string;
+  subCategories: string[];
+  contactPerson: string;
+  email: string;
+  phone: string;
+  gstNumber: string;
+  city: string;
+  address: string;
+  paymentTerms: string;
+  currency: string;
+  rating: number;
+  status: string;
+  notes: string;
+}
+
+export interface ExtractedSupplierSheetResult {
+  suppliers: ExtractedSupplierProfileItem[];
+  confidenceScore: number;
+  warnings: string[];
+}
+
+export async function extractSupplierSheetWithGemini(
+  base64Data: string,
+  mimeType: string,
+): Promise<ExtractedSupplierSheetResult> {
+  const ai = getGeminiClient();
+  const isPdf = mimeType === 'application/pdf';
+  const prompt = `You are an expert garment manufacturing ERP data-entry parser for Ayngaran Apparels (Tiruppur, India).
+Analyze this Supplier document (which may be a single supplier profile / vendor registration form / GST certificate / letterhead / visiting card / invoice, OR a multi-supplier list / table / directory sheet PDF) and extract EVERY supplier record accurately.
+
+Rules:
+- Never fabricate missing information: use "" for missing text fields, [] for empty arrays, and 0 for missing rating (the ERP defaults 0 to 4.5).
+- If the document is a supplier invoice/bill/letterhead from a vendor to Ayngaran Apparels, extract the SUPPLIER/VENDOR company, NOT Ayngaran Apparels.
+- If the document contains a table or list of multiple suppliers, return ALL supplier rows in the "suppliers" array.
+- companyName: Supplier / vendor / mill / job-work unit company name.
+- category: Best match strictly from: "Fabric", "Trims", "Packing", "Printing", "Embroidery", "Washing", "Job Work", "Other".
+- subCategories: Array of fabric processes (e.g., "Yarn Purchase", "Knitting", "Heat Setting", "Compacting", "Dyeing", "Yarn Dyeing", "Stenter Finish", "Bio-Wash / Enzyme Wash") OR trim items (e.g., "Main Label", "Size Label", "Care Label", "Hangtag", "Sewing Thread", "Button", "Zipper", "Elastic", "Polybag", "Master Carton & Packing Tape") OR other specializations clearly shown.
+- contactPerson: Primary contact / owner / manager / sales person name.
+- email: Email address.
+- phone: Phone / mobile / WhatsApp number.
+- gstNumber: Indian GSTIN (15-character format) or tax registration number if visible.
+- city: City / town (e.g., "Tiruppur", "Erode", "Coimbatore", "Karur").
+- address: Full registered / factory / billing address.
+- paymentTerms: Payment terms such as "Net 30 Days", "Net 45 Days", "Advance", "Against Delivery", etc., if mentioned.
+- currency: ISO code ("INR", "USD", "EUR", "GBP", "AED") if visible; otherwise "".
+- rating: Numeric rating between 1 and 5 if printed; otherwise 0.
+- status: "Active" if marked active/approved/verified, "Inactive" if marked inactive/blocked/blacklisted/closed/hold, otherwise "".
+- notes: Any extra remarks, bank details hint, MSME/certifications (GOTS, OEKO-TEX), or status notes.
+- confidenceScore: Realistic 0-100 score reflecting legibility and completeness.
+- warnings: List any ambiguous fields, illegible cells, missing GST/contact details, or rows skipped.`;
+
+  const interaction = await createInteractionWithFallback(
+    ai,
+    {
+      input: [
+        isPdf
+          ? {
+              type: 'document' as const,
+              mime_type: mimeType,
+              data: base64Data,
+            }
+          : {
+              type: 'image' as const,
+              mime_type: mimeType,
+              data: base64Data,
+            },
+        {
+          type: 'text' as const,
+          text: prompt,
+        },
+      ],
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            suppliers: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  companyName: { type: 'string' },
+                  category: { type: 'string' },
+                  subCategories: {
+                    type: 'array',
+                    items: { type: 'string' },
+                  },
+                  contactPerson: { type: 'string' },
+                  email: { type: 'string' },
+                  phone: { type: 'string' },
+                  gstNumber: { type: 'string' },
+                  city: { type: 'string' },
+                  address: { type: 'string' },
+                  paymentTerms: { type: 'string' },
+                  currency: { type: 'string' },
+                  rating: { type: 'number' },
+                  status: { type: 'string' },
+                  notes: { type: 'string' },
+                },
+                required: [
+                  'companyName',
+                  'category',
+                  'subCategories',
+                  'contactPerson',
+                  'email',
+                  'phone',
+                  'gstNumber',
+                  'city',
+                  'address',
+                  'paymentTerms',
+                  'currency',
+                  'rating',
+                  'status',
+                  'notes',
+                ],
+              },
+            },
+            confidenceScore: { type: 'number' },
+            warnings: {
+              type: 'array',
+              items: { type: 'string' },
+            },
+          },
+          required: ['suppliers', 'confidenceScore', 'warnings'],
+        },
+      },
+    },
+    ['gemini-3.5-flash-lite', 'gemini-helium'],
+  );
+
+  const text = interaction.output_text?.trim();
+  if (!text) {
+    throw new Error('Could not extract supplier details. Please try a clearer PDF or image.');
+  }
+  return parseJsonSafe<ExtractedSupplierSheetResult>(text);
+}
+
 export interface ExtractedCostingSheetResult {
   styleNumber: string;
   linkedOrderNo: string;

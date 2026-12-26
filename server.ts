@@ -62,6 +62,7 @@ import {
   extractBuyerOrderSheetWithGemini,
   extractCostingSheetWithGemini,
   extractDocumentWithGemini,
+  extractSupplierSheetWithGemini,
   generateManagementInsightWithGemini,
 } from './src/server/gemini.ts';
 import {
@@ -1608,22 +1609,409 @@ app.delete('/api/buyers/:id', requireAuth, async (req: AuthRequest, res) => {
 });
 
 // ================= SUPPLIERS =================
+const ALLOWED_SUPPLIER_CATEGORIES = new Set([
+  'Fabric',
+  'Trims',
+  'Packing',
+  'Printing',
+  'Embroidery',
+  'Washing',
+  'Job Work',
+  'Other',
+]);
+const ALLOWED_SUPPLIER_CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED']);
+
+function normalizeSupplierCategory(raw: unknown): string {
+  const val = String(raw ?? '').trim();
+  if (ALLOWED_SUPPLIER_CATEGORIES.has(val)) return val;
+  const lower = val.toLowerCase();
+  if (lower.includes('fabric') || lower.includes('yarn') || lower.includes('knit') || lower.includes('dye')) return 'Fabric';
+  if (lower.includes('trim') || lower.includes('label') || lower.includes('tag') || lower.includes('thread') || lower.includes('button') || lower.includes('zip')) return 'Trims';
+  if (lower.includes('pack') || lower.includes('carton') || lower.includes('poly')) return 'Packing';
+  if (lower.includes('print')) return 'Printing';
+  if (lower.includes('emb')) return 'Embroidery';
+  if (lower.includes('wash')) return 'Washing';
+  if (lower.includes('job') || lower.includes('cmt') || lower.includes('stitch') || lower.includes('cut')) return 'Job Work';
+  return 'Other';
+}
+
+function normalizeSupplierCurrency(raw: unknown): string {
+  const up = String(raw ?? '').trim().toUpperCase();
+  return ALLOWED_SUPPLIER_CURRENCIES.has(up) ? up : 'INR';
+}
+
+function clampSupplierRating(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 4.5;
+  return Math.min(5, Math.max(1, Math.round(n * 10) / 10));
+}
+
+function resolveSupplierActive(statusVal: unknown, fallback = true): boolean {
+  if (typeof statusVal === 'boolean') return statusVal;
+  const s = String(statusVal ?? '').trim().toLowerCase();
+  if (!s) return fallback;
+  if (['inactive', 'disabled', 'blocked', 'blacklisted', 'closed', 'hold', 'suspended', 'false', '0'].some((k) => s.includes(k))) {
+    return false;
+  }
+  if (['active', 'approved', 'verified', 'open', 'enabled', 'true', '1'].some((k) => s.includes(k))) {
+    return true;
+  }
+  return fallback;
+}
+
+async function hasSupplierPermission(
+  req: AuthRequest,
+  res: Response,
+  actions: Array<keyof PermissionSet>,
+): Promise<boolean> {
+  const role = req.erpUser?.role ?? 'Merchandiser';
+  if (role === 'Managing Director') return true;
+  const rows = await db
+    .select()
+    .from(rolePermissions)
+    .where(and(eq(rolePermissions.role, role), eq(rolePermissions.moduleKey, 'suppliers')))
+    .limit(1);
+  const perm = rows[0] ?? getDefaultPermissionForRole(role, 'suppliers');
+  if (actions.some((a) => Boolean(perm[a]))) return true;
+  res.status(403).json({
+    error: `Permission denied: your role (${role}) does not have access to modify suppliers.`,
+  });
+  return false;
+}
+
 app.get('/api/suppliers', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
     const categoryQuery = typeof req.query.category === 'string' ? req.query.category.trim() : '';
-    const rows =
+    const [rows, supplierDocs] = await Promise.all([
       categoryQuery && categoryQuery !== 'All'
-        ? await db.select().from(suppliers).where(eq(suppliers.category, categoryQuery)).orderBy(desc(suppliers.id))
-        : await db.select().from(suppliers).orderBy(desc(suppliers.id));
+        ? db.select().from(suppliers).where(eq(suppliers.category, categoryQuery)).orderBy(desc(suppliers.id))
+        : db.select().from(suppliers).orderBy(desc(suppliers.id)),
+      db
+        .select({
+          id: ocrDocuments.id,
+          fileName: ocrDocuments.fileName,
+          mimeType: ocrDocuments.mimeType,
+          postedRefId: ocrDocuments.postedRefId,
+          status: ocrDocuments.status,
+          createdAt: ocrDocuments.createdAt,
+        })
+        .from(ocrDocuments)
+        .where(eq(ocrDocuments.postedModule, 'suppliers'))
+        .orderBy(desc(ocrDocuments.id)),
+    ]);
+
+    const docByCode = new Map<string, { id: number; fileName: string; mimeType: string; status: string; createdAt: Date }>();
+    for (const d of supplierDocs) {
+      const refs = String(d.postedRefId ?? '')
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean);
+      for (const ref of refs) {
+        if (!docByCode.has(ref)) {
+          docByCode.set(ref, {
+            id: d.id,
+            fileName: d.fileName,
+            mimeType: d.mimeType,
+            status: d.status,
+            createdAt: d.createdAt,
+          });
+        }
+      }
+    }
+
     res.json(
       rows.map((r) => ({
         ...r,
         subCategories: parseSubCategories(r.subCategories),
+        latestDoc: docByCode.get(r.supplierCode) ?? null,
       })),
     );
   } catch (err) {
     sendError(res, err, 'Failed to fetch suppliers.');
+  }
+});
+
+app.post('/api/suppliers/extract-document', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await hasSupplierPermission(req, res, ['canCreate', 'canEdit']))) return;
+  try {
+    const { fileName, mimeType, fileDataBase64 } = req.body ?? {};
+    const safeMime = String(mimeType ?? '').toLowerCase();
+    const allowedMimes = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp']);
+    if (!allowedMimes.has(safeMime)) {
+      res.status(400).json({ error: 'Please upload a PDF, PNG, JPG, or WEBP file containing supplier details.' });
+      return;
+    }
+    if (!fileDataBase64 || typeof fileDataBase64 !== 'string') {
+      res.status(400).json({ error: 'Uploaded file content is missing.' });
+      return;
+    }
+    const cleanBase64 = fileDataBase64.includes(',')
+      ? fileDataBase64.split(',')[1]
+      : fileDataBase64;
+    if (cleanBase64.length > 14_000_000) {
+      res.status(400).json({ error: 'File is too large. Please keep uploads under 10 MB.' });
+      return;
+    }
+
+    const extracted = await extractSupplierSheetWithGemini(cleanBase64, safeMime);
+    const existingSuppliers = await db
+      .select({
+        id: suppliers.id,
+        supplierCode: suppliers.supplierCode,
+        companyName: suppliers.companyName,
+        gstNumber: suppliers.gstNumber,
+        email: suppliers.email,
+        isActive: suppliers.isActive,
+      })
+      .from(suppliers);
+
+    const rawItems = Array.isArray(extracted.suppliers) ? extracted.suppliers : [];
+    const enriched = rawItems
+      .filter((item) => item && String(item.companyName ?? '').trim().length > 0)
+      .map((item) => {
+        const nameNeedle = String(item.companyName ?? '').trim().toLowerCase();
+        const gstNeedle = String(item.gstNumber ?? '').trim().toUpperCase();
+        const emailNeedle = String(item.email ?? '').trim().toLowerCase();
+        const matched = existingSuppliers.find((s) => {
+          if (gstNeedle && s.gstNumber && s.gstNumber.trim().toUpperCase() === gstNeedle) return true;
+          if (emailNeedle && s.email && s.email.trim().toLowerCase() === emailNeedle) return true;
+          if (!nameNeedle) return false;
+          const sn = s.companyName.trim().toLowerCase();
+          return sn === nameNeedle || (sn.length >= 4 && nameNeedle.length >= 4 && (sn.includes(nameNeedle) || nameNeedle.includes(sn)));
+        });
+        return {
+          companyName: String(item.companyName ?? '').trim(),
+          category: normalizeSupplierCategory(item.category),
+          subCategories: Array.isArray(item.subCategories)
+            ? Array.from(new Set(item.subCategories.map((x) => String(x ?? '').trim()).filter(Boolean)))
+            : [],
+          contactPerson: String(item.contactPerson ?? '').trim(),
+          email: String(item.email ?? '').trim(),
+          phone: String(item.phone ?? '').trim(),
+          gstNumber: String(item.gstNumber ?? '').trim().toUpperCase(),
+          city: String(item.city ?? '').trim() || 'Tiruppur',
+          address: String(item.address ?? '').trim(),
+          paymentTerms: String(item.paymentTerms ?? '').trim() || 'Net 30 Days',
+          currency: normalizeSupplierCurrency(item.currency),
+          rating: clampSupplierRating(item.rating),
+          isActive: resolveSupplierActive(item.status, matched ? matched.isActive : true),
+          detectedStatus: String(item.status ?? '').trim(),
+          notes: String(item.notes ?? '').trim(),
+          matchedSupplier: matched
+            ? {
+                id: matched.id,
+                supplierCode: matched.supplierCode,
+                companyName: matched.companyName,
+                isActive: matched.isActive,
+              }
+            : null,
+        };
+      });
+
+    const firstSupplier = enriched[0];
+    const [archived] = await db
+      .insert(ocrDocuments)
+      .values({
+        fileName: String(fileName ?? 'supplier-sheet.pdf').slice(0, 200),
+        mimeType: safeMime,
+        docType: 'Supplier Sheet',
+        fileDataBase64: cleanBase64,
+        extractedJson: JSON.stringify({ ...extracted, suppliers: enriched }),
+        supplierName:
+          enriched.length > 1
+            ? `${firstSupplier?.companyName ?? 'Supplier Sheet'} (+${enriched.length - 1} more)`
+            : firstSupplier?.companyName || '',
+        invoiceNumber: firstSupplier?.gstNumber || firstSupplier?.email || firstSupplier?.phone || '',
+        invoiceDate: new Date().toISOString().slice(0, 10),
+        totalAmount: 0,
+        currency: firstSupplier?.currency || 'INR',
+        confidenceScore: Number(extracted.confidenceScore || 0),
+        status: 'Pending Review',
+        uploadedBy: req.erpUser?.fullName || req.erpUser?.email || 'User',
+      })
+      .returning({ id: ocrDocuments.id });
+
+    await logActivity(
+      req,
+      'suppliers',
+      'EXTRACT_DOC',
+      'ocr_document',
+      archived.id,
+      `Supplier Sheet: ${String(fileName ?? 'upload')} (${enriched.length} supplier${enriched.length === 1 ? '' : 's'} detected)`,
+    );
+
+    res.json({
+      suppliers: enriched,
+      confidenceScore: Number(extracted.confidenceScore || 0),
+      warnings: Array.isArray(extracted.warnings) ? extracted.warnings : [],
+      ocrDocId: archived.id,
+      fileName: String(fileName ?? 'supplier-sheet.pdf').slice(0, 200),
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to extract supplier details from the uploaded file.');
+  }
+});
+
+app.post('/api/suppliers/bulk-import', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const items = Array.isArray(req.body?.suppliers) ? req.body.suppliers : [];
+    const ocrDocId = Number(req.body?.ocrDocId);
+    if (!items.length) {
+      res.status(400).json({ error: 'Please select at least one supplier to save or update.' });
+      return;
+    }
+
+    const needsCreate = items.some((x: Record<string, unknown>) => !x.updateSupplierId);
+    const needsEdit = items.some((x: Record<string, unknown>) => Boolean(x.updateSupplierId));
+    const requiredActions: Array<keyof PermissionSet> = [];
+    if (needsCreate) requiredActions.push('canCreate');
+    if (needsEdit) requiredActions.push('canEdit');
+    for (const act of requiredActions) {
+      if (!(await checkPermission(req, res, 'suppliers', act))) return;
+    }
+
+    const result = await db.transaction(async (tx) => {
+      let createdCount = 0;
+      let updatedCount = 0;
+      const linkedCodes: string[] = [];
+      const savedRows: Array<Record<string, unknown>> = [];
+
+      for (let i = 0; i < items.length; i++) {
+        const s = items[i] ?? {};
+        const companyName = String(s.companyName ?? '').trim();
+        if (!companyName) continue;
+
+        const payload = {
+          companyName,
+          category: normalizeSupplierCategory(s.category),
+          subCategories: normalizeSubCategories(s.subCategories),
+          contactPerson: String(s.contactPerson ?? '').trim(),
+          email: String(s.email ?? '').trim(),
+          phone: String(s.phone ?? '').trim(),
+          address: String(s.address ?? '').trim(),
+          city: String(s.city ?? 'Tiruppur').trim() || 'Tiruppur',
+          gstNumber: String(s.gstNumber ?? '').trim().toUpperCase(),
+          paymentTerms: String(s.paymentTerms ?? 'Net 30 Days').trim() || 'Net 30 Days',
+          currency: normalizeSupplierCurrency(s.currency),
+          rating: clampSupplierRating(s.rating),
+          isActive: resolveSupplierActive(s.isActive, true),
+        };
+
+        const targetId = Number(s.updateSupplierId);
+        if (Number.isInteger(targetId) && targetId > 0) {
+          const [updated] = await tx
+            .update(suppliers)
+            .set(payload)
+            .where(eq(suppliers.id, targetId))
+            .returning();
+          if (updated) {
+            updatedCount++;
+            linkedCodes.push(updated.supplierCode);
+            savedRows.push({ ...updated, subCategories: parseSubCategories(updated.subCategories) });
+          }
+        } else {
+          const uniqueSuffix = `${String(Date.now()).slice(-5)}${String(i).padStart(2, '0')}`;
+          const [created] = await tx
+            .insert(suppliers)
+            .values({
+              supplierCode: String(s.supplierCode ?? '').trim() || `SUP-${uniqueSuffix}`,
+              ...payload,
+            })
+            .returning();
+          if (created) {
+            createdCount++;
+            linkedCodes.push(created.supplierCode);
+            savedRows.push({ ...created, subCategories: parseSubCategories(created.subCategories) });
+          }
+        }
+      }
+
+      if (Number.isInteger(ocrDocId) && ocrDocId > 0 && linkedCodes.length > 0) {
+        await tx
+          .update(ocrDocuments)
+          .set({
+            status: 'Posted',
+            postedModule: 'suppliers',
+            postedRefId: linkedCodes.join(',').slice(0, 500),
+          })
+          .where(eq(ocrDocuments.id, ocrDocId));
+      }
+
+      return { createdCount, updatedCount, linkedCodes, savedRows };
+    });
+
+    await logActivity(
+      req,
+      'suppliers',
+      'BULK_IMPORT',
+      'supplier',
+      result.linkedCodes.join(',').slice(0, 120),
+      `Imported from PDF sheet: ${result.createdCount} added, ${result.updatedCount} updated`,
+    );
+
+    res.json({
+      createdCount: result.createdCount,
+      updatedCount: result.updatedCount,
+      suppliers: result.savedRows,
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to import suppliers from uploaded sheet.');
+  }
+});
+
+app.get('/api/suppliers/:id/document', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid supplier ID.' });
+      return;
+    }
+    const [supplier] = await db
+      .select({ id: suppliers.id, supplierCode: suppliers.supplierCode })
+      .from(suppliers)
+      .where(eq(suppliers.id, id))
+      .limit(1);
+    if (!supplier) {
+      res.status(404).json({ error: 'Supplier not found.' });
+      return;
+    }
+
+    const docs = await db
+      .select({
+        id: ocrDocuments.id,
+        fileName: ocrDocuments.fileName,
+        mimeType: ocrDocuments.mimeType,
+        fileDataBase64: ocrDocuments.fileDataBase64,
+        postedRefId: ocrDocuments.postedRefId,
+      })
+      .from(ocrDocuments)
+      .where(eq(ocrDocuments.postedModule, 'suppliers'))
+      .orderBy(desc(ocrDocuments.id));
+
+    const match = docs.find((d) =>
+      String(d.postedRefId ?? '')
+        .split(',')
+        .map((x) => x.trim())
+        .includes(supplier.supplierCode),
+    );
+    if (!match || !match.fileDataBase64) {
+      res.status(404).json({ error: 'No attached PDF sheet found for this supplier.' });
+      return;
+    }
+
+    const safeFileName = String(match.fileName || 'supplier-sheet.pdf').replace(/["\r\n]/g, '_');
+    const safeMime = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'].includes(match.mimeType)
+      ? match.mimeType
+      : 'application/pdf';
+    const buf = Buffer.from(match.fileDataBase64, 'base64');
+    res.setHeader('Content-Type', safeMime);
+    res.setHeader('Content-Disposition', `inline; filename="${safeFileName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(buf);
+  } catch (err) {
+    sendError(res, err, 'Failed to retrieve supplier document.');
   }
 });
 
@@ -1640,20 +2028,32 @@ app.post('/api/suppliers', requireAuth, async (req: AuthRequest, res) => {
       .values({
         supplierCode: s.supplierCode?.trim() || `SUP-${String(Date.now()).slice(-4)}`,
         companyName: s.companyName.trim(),
-        category: String(s.category ?? 'Fabric'),
+        category: normalizeSupplierCategory(s.category ?? 'Fabric'),
         subCategories: normalizeSubCategories(s.subCategories),
         contactPerson: String(s.contactPerson ?? ''),
         email: String(s.email ?? ''),
         phone: String(s.phone ?? ''),
         address: String(s.address ?? ''),
         city: String(s.city ?? 'Tiruppur'),
-        gstNumber: String(s.gstNumber ?? ''),
+        gstNumber: String(s.gstNumber ?? '').trim().toUpperCase(),
         paymentTerms: String(s.paymentTerms ?? 'Net 30 Days'),
-        currency: String(s.currency ?? 'INR'),
-        rating: Number(s.rating ?? 4.5),
-        isActive: s.isActive !== false,
+        currency: normalizeSupplierCurrency(s.currency ?? 'INR'),
+        rating: clampSupplierRating(s.rating ?? 4.5),
+        isActive: resolveSupplierActive(s.isActive, true),
       })
       .returning();
+
+    if (s.ocrDocId && Number.isInteger(Number(s.ocrDocId)) && Number(s.ocrDocId) > 0) {
+      await db
+        .update(ocrDocuments)
+        .set({
+          status: 'Posted',
+          postedModule: 'suppliers',
+          postedRefId: inserted[0].supplierCode,
+        })
+        .where(eq(ocrDocuments.id, Number(s.ocrDocId)));
+    }
+
     await logActivity(req, 'suppliers', 'CREATE', 'supplier', inserted[0].id, inserted[0].companyName);
     res.status(201).json({
       ...inserted[0],
@@ -1675,17 +2075,17 @@ app.put('/api/suppliers/:id', requireAuth, async (req: AuthRequest, res) => {
     const s = req.body ?? {};
     const updatePayload: Record<string, unknown> = {};
     if (s.companyName !== undefined) updatePayload.companyName = String(s.companyName).trim();
-    if (s.category !== undefined) updatePayload.category = String(s.category);
+    if (s.category !== undefined) updatePayload.category = normalizeSupplierCategory(s.category);
     if (s.subCategories !== undefined) updatePayload.subCategories = normalizeSubCategories(s.subCategories);
     if (s.contactPerson !== undefined) updatePayload.contactPerson = String(s.contactPerson ?? '');
     if (s.email !== undefined) updatePayload.email = String(s.email ?? '');
     if (s.phone !== undefined) updatePayload.phone = String(s.phone ?? '');
     if (s.address !== undefined) updatePayload.address = String(s.address ?? '');
     if (s.city !== undefined) updatePayload.city = String(s.city ?? '');
-    if (s.gstNumber !== undefined) updatePayload.gstNumber = String(s.gstNumber ?? '');
+    if (s.gstNumber !== undefined) updatePayload.gstNumber = String(s.gstNumber ?? '').trim().toUpperCase();
     if (s.paymentTerms !== undefined) updatePayload.paymentTerms = String(s.paymentTerms ?? '');
-    if (s.currency !== undefined) updatePayload.currency = String(s.currency ?? 'INR');
-    if (s.rating !== undefined) updatePayload.rating = Number(s.rating ?? 4.5);
+    if (s.currency !== undefined) updatePayload.currency = normalizeSupplierCurrency(s.currency);
+    if (s.rating !== undefined) updatePayload.rating = clampSupplierRating(s.rating);
     if (s.isActive !== undefined) updatePayload.isActive = Boolean(s.isActive);
 
     const updated = await db
@@ -1697,6 +2097,18 @@ app.put('/api/suppliers/:id', requireAuth, async (req: AuthRequest, res) => {
       res.status(404).json({ error: 'Supplier not found.' });
       return;
     }
+
+    if (s.ocrDocId && Number.isInteger(Number(s.ocrDocId)) && Number(s.ocrDocId) > 0) {
+      await db
+        .update(ocrDocuments)
+        .set({
+          status: 'Posted',
+          postedModule: 'suppliers',
+          postedRefId: updated[0].supplierCode,
+        })
+        .where(eq(ocrDocuments.id, Number(s.ocrDocId)));
+    }
+
     await logActivity(req, 'suppliers', 'UPDATE', 'supplier', id, updated[0].companyName);
     res.json({
       ...updated[0],
