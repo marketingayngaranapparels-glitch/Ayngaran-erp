@@ -17,6 +17,7 @@ export interface ErpUserRecord {
   role: string;
   department: string;
   buyerId: number | null;
+  supplierId: number | null;
   authProvider: string;
   isActive: boolean;
 }
@@ -35,6 +36,7 @@ function toSafeUser(row: typeof users.$inferSelect): ErpUserRecord {
     role: row.role,
     department: row.department,
     buyerId: row.buyerId ?? null,
+    supplierId: row.supplierId ?? null,
     authProvider: row.authProvider,
     isActive: row.isActive,
   };

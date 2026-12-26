@@ -15,6 +15,7 @@ import { ProductionView, QualityView } from './components/modules/ProductionQual
 import { FinanceView, ShipmentsView } from './components/modules/ShipmentsFinanceViews.tsx';
 import { AdminView, HrView, ReportsView } from './components/modules/HrAdminReportsViews.tsx';
 import { OcrView } from './components/modules/OcrView.tsx';
+import { SupplierPortalView } from './components/modules/SupplierPortalView.tsx';
 
 interface ErpUser {
   id: number;
@@ -24,6 +25,7 @@ interface ErpUser {
   department: string;
   username?: string | null;
   buyerId?: number | null;
+  supplierId?: number | null;
 }
 
 export default function App() {
@@ -31,6 +33,7 @@ export default function App() {
   const [permissions, setPermissions] = useState<Record<string, PermissionSet>>({});
   const [bootError, setBootError] = useState('');
   const [activeModule, setActiveModule] = useState<NavModuleKey>('dashboard');
+  const [costingTarget, setCostingTarget] = useState<{ buyerId: number; orderId: number } | null>(null);
 
   const allowedModules = useMemo(() => {
     const s = new Set<string>();
@@ -74,6 +77,22 @@ export default function App() {
     return <LoginScreen error={bootError} onPasswordLogin={handlePasswordLogin} />;
   }
 
+  if (erpUser.role === 'Supplier') {
+    return (
+      <SupplierPortalView
+        user={erpUser}
+        onLogout={() => {
+          void logOut().finally(() => {
+            setErpUser(null);
+            setPermissions({});
+            setActiveModule('dashboard');
+            setCostingTarget(null);
+          });
+        }}
+      />
+    );
+  }
+
   const p = perm(activeModule === 'onhand' ? 'dashboard' : activeModule);
 
   return (
@@ -103,7 +122,15 @@ export default function App() {
         <SuppliersView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
       )}
       {activeModule === 'orders' && (
-        <OrdersView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
+        <OrdersView
+          canCreate={p.canCreate}
+          canEdit={p.canEdit}
+          canDelete={p.canDelete}
+          onOpenCosting={(bId, oId) => {
+            setCostingTarget({ buyerId: bId, orderId: oId });
+            setActiveModule('costing');
+          }}
+        />
       )}
       {activeModule === 'costing' && (
         <CostingView
@@ -112,6 +139,9 @@ export default function App() {
           canApprove={p.canApprove}
           canDelete={p.canDelete}
           isAdmin={erpUser.role === 'Managing Director'}
+          preselectedBuyerId={costingTarget?.buyerId ?? null}
+          preselectedOrderId={costingTarget?.orderId ?? null}
+          onConsumePreselect={() => setCostingTarget(null)}
         />
       )}
       {activeModule === 'fabric' && (

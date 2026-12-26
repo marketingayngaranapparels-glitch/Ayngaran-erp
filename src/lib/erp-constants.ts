@@ -15,6 +15,7 @@ export const ERP_ROLES = [
   'Accounts Manager',
   'HR Manager',
   'Buyer',
+  'Supplier',
 ] as const;
 
 export type ErpRole = (typeof ERP_ROLES)[number];
@@ -233,7 +234,7 @@ export function getDefaultPermissionForRole(role: string, moduleKey: string): Pe
     };
   }
   const base: PermissionSet = {
-    canView: moduleKey === 'dashboard',
+    canView: moduleKey === 'dashboard' && role !== 'Supplier',
     canCreate: false,
     canEdit: false,
     canApprove: false,
@@ -350,6 +351,9 @@ export function getDefaultPermissionForRole(role: string, moduleKey: string): Pe
       allow(['dashboard', 'buyers', 'orders', 'sampling', 'shipments'], {
         canView: true,
       });
+      break;
+    case 'Supplier':
+      // Supplier logins use the dedicated Supplier Portal only (no internal ERP modules).
       break;
   }
   return base;

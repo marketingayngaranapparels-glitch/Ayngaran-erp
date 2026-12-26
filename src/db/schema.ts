@@ -19,6 +19,7 @@ export const users = pgTable('users', {
   role: text('role').notNull().default('Merchandiser'),
   department: text('department').notNull().default('Merchandising'),
   buyerId: integer('buyer_id'),
+  supplierId: integer('supplier_id'),
   authProvider: text('auth_provider').notNull().default('google'),
   isActive: boolean('is_active').notNull().default(true),
   createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -129,6 +130,7 @@ export const orderItems = pgTable('order_items', {
 
 export const costingSheets = pgTable('costing_sheets', {
   id: serial('id').primaryKey(),
+  buyerId: integer('buyer_id').references(() => buyers.id, { onDelete: 'set null' }),
   orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
   styleNumber: text('style_number').notNull(),
   versionNo: integer('version_no').notNull().default(1),

@@ -411,6 +411,7 @@ interface AdminUserRow {
   role: string;
   department: string;
   buyerId: number | null;
+  supplierId: number | null;
   authProvider: string;
   isActive: boolean;
   createdAt?: string;
@@ -423,6 +424,16 @@ interface AdminBuyerOption {
   contactPerson: string;
   email: string;
   country: string;
+}
+
+interface AdminSupplierOption {
+  id: number;
+  supplierCode: string;
+  companyName: string;
+  category: string;
+  contactPerson: string;
+  email: string;
+  city: string;
 }
 
 interface IssuedCredential {
@@ -449,6 +460,7 @@ function generateClientPassword(len = 10): string {
 export function AdminView() {
   const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [buyers, setBuyers] = useState<AdminBuyerOption[]>([]);
+  const [suppliers, setSuppliers] = useState<AdminSupplierOption[]>([]);
   const [perms, setPerms] = useState<
     Array<{
       role: string;
@@ -475,7 +487,7 @@ export function AdminView() {
   const [selectedRole, setSelectedRole] = useState<string>('Merchandiser');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [roleFilter, setRoleFilter] = useState<'All' | 'Merchandiser' | 'Buyer' | 'Staff'>('All');
+  const [roleFilter, setRoleFilter] = useState<'All' | 'Merchandiser' | 'Buyer' | 'Supplier' | 'Staff'>('All');
 
   // Create / Edit User modal
   const [userModalOpen, setUserModalOpen] = useState(false);
@@ -503,6 +515,7 @@ export function AdminView() {
     role: 'Buyer',
     department: 'Buyer Portal',
     buyerId: '',
+    supplierId: '',
     isActive: true,
   });
 
@@ -512,6 +525,7 @@ export function AdminView() {
       const json = await res.json();
       setUsers(json.users ?? []);
       setBuyers(json.buyers ?? []);
+      setSuppliers(json.suppliers ?? []);
       setPerms(json.permissions ?? []);
       setLogs(json.activityLogs ?? []);
     } else {
@@ -530,8 +544,17 @@ export function AdminView() {
     return b ? `${b.companyName} (${b.buyerCode})` : `Buyer #${buyerId}`;
   }
 
+  function getSupplierLabel(supplierId: number | null) {
+    if (!supplierId) return '—';
+    const s = suppliers.find((x) => x.id === supplierId);
+    return s ? `${s.companyName} (${s.supplierCode})` : `Supplier #${supplierId}`;
+  }
+
   const linkedBuyerIds = new Set(
     users.filter((u) => u.role === 'Buyer' && u.buyerId).map((u) => Number(u.buyerId)),
+  );
+  const linkedSupplierIds = new Set(
+    users.filter((u) => u.role === 'Supplier' && u.supplierId).map((u) => Number(u.supplierId)),
   );
   const unlinkedBuyers = buyers.filter((b) => !linkedBuyerIds.has(b.id));
   const adminUsersCount = users.filter((u) => u.role === 'Managing Director').length;
@@ -562,10 +585,13 @@ export function AdminView() {
       department:
         presetRole === 'Buyer'
           ? 'Buyer Portal'
-          : presetRole.includes('Merchandis')
-            ? 'Merchandising'
-            : 'Operations',
+          : presetRole === 'Supplier'
+            ? 'Supplier Portal'
+            : presetRole.includes('Merchandis')
+              ? 'Merchandising'
+              : 'Operations',
       buyerId: '',
+      supplierId: '',
       isActive: true,
     });
     setUserModalOpen(true);
@@ -626,6 +652,7 @@ export function AdminView() {
       role: u.role,
       department: u.department || '',
       buyerId: u.buyerId ? String(u.buyerId) : '',
+      supplierId: u.supplierId ? String(u.supplierId) : '',
       isActive: u.isActive,
     });
     setUserModalOpen(true);
@@ -644,6 +671,7 @@ export function AdminView() {
         role: form.role,
         department: form.department,
         buyerId: form.role === 'Buyer' && form.buyerId ? Number(form.buyerId) : null,
+        supplierId: form.role === 'Supplier' && form.supplierId ? Number(form.supplierId) : null,
         isActive: form.isActive,
         ...(form.password.trim() ? { password: form.password.trim() } : {}),
       };
@@ -662,10 +690,11 @@ export function AdminView() {
 
       if (!editingUser && json.user && json.generatedPassword) {
         const b = buyers.find((x) => x.id === json.user.buyerId);
+        const s = suppliers.find((x) => x.id === json.user.supplierId);
         setIssuedList([
           {
-            buyerName: b?.companyName,
-            buyerCode: b?.buyerCode,
+            buyerName: b?.companyName ?? s?.companyName,
+            buyerCode: b?.buyerCode ?? s?.supplierCode,
             fullName: json.user.fullName,
             email: json.user.email,
             role: json.user.role,
@@ -676,10 +705,11 @@ export function AdminView() {
         setNotice(`Created login "${json.user.username}". Save or send the credentials shown.`);
       } else if (editingUser && form.password.trim()) {
         const b = buyers.find((x) => x.id === json.buyerId);
+        const s = suppliers.find((x) => x.id === json.supplierId);
         setIssuedList([
           {
-            buyerName: b?.companyName,
-            buyerCode: b?.buyerCode,
+            buyerName: b?.companyName ?? s?.companyName,
+            buyerCode: b?.buyerCode ?? s?.supplierCode,
             fullName: json.fullName,
             email: json.email,
             role: json.role,
@@ -709,10 +739,11 @@ export function AdminView() {
       return;
     }
     const b = buyers.find((x) => x.id === u.buyerId);
+    const s = suppliers.find((x) => x.id === u.supplierId);
     setIssuedList([
       {
-        buyerName: b?.companyName,
-        buyerCode: b?.buyerCode,
+        buyerName: b?.companyName ?? s?.companyName,
+        buyerCode: b?.buyerCode ?? s?.supplierCode,
         fullName: u.fullName,
         email: u.email,
         role: u.role,
@@ -862,8 +893,9 @@ export function AdminView() {
   const visibleUsers = users.filter((u) => {
     if (roleFilter === 'All') return true;
     if (roleFilter === 'Buyer') return u.role === 'Buyer';
+    if (roleFilter === 'Supplier') return u.role === 'Supplier';
     if (roleFilter === 'Merchandiser') return u.role === 'Merchandiser' || u.role === 'Merchandising Manager';
-    return u.role !== 'Buyer' && u.role !== 'Merchandiser' && u.role !== 'Merchandising Manager';
+    return u.role !== 'Buyer' && u.role !== 'Supplier' && u.role !== 'Merchandiser' && u.role !== 'Merchandising Manager';
   });
 
   return (
@@ -888,6 +920,13 @@ export function AdminView() {
               className={`${btnPrimary} whitespace-nowrap shrink-0`}
             >
               <UserPlus className="w-3.5 h-3.5" /> Add Merch ID
+            </button>
+            <button
+              type="button"
+              onClick={() => openCreateUser('Supplier')}
+              className={`${btnSecondary} whitespace-nowrap shrink-0`}
+            >
+              <UserPlus className="w-3.5 h-3.5" /> Add Supplier Login
             </button>
             {unlinkedBuyers.length > 0 && (
               <button
@@ -952,7 +991,7 @@ export function AdminView() {
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <h2 className="font-display text-sm font-semibold text-[#0F223D]">Registered Admin &amp; Merchandiser Logins</h2>
           <div className="flex items-center gap-1 p-1 bg-slate-50 border border-slate-200 rounded-md text-xs">
-            {(['All', 'Merchandiser', 'Buyer', 'Staff'] as const).map((tab) => (
+            {(['All', 'Merchandiser', 'Buyer', 'Supplier', 'Staff'] as const).map((tab) => (
               <button
                 key={tab}
                 type="button"
@@ -972,7 +1011,7 @@ export function AdminView() {
               <tr>
                 <th className="px-4 py-2.5 text-left">User / Name</th>
                 <th className="px-4 py-2.5 text-left">Username / Email</th>
-                <th className="px-4 py-2.5 text-left">Linked Buyer / Dept</th>
+                <th className="px-4 py-2.5 text-left">Linked Party / Dept</th>
                 <th className="px-4 py-2.5 text-left">Assigned Role</th>
                 <th className="px-4 py-2.5 text-left">Status</th>
                 <th className="px-4 py-2.5 text-right">Actions</th>
@@ -1001,7 +1040,11 @@ export function AdminView() {
                     <div className="font-mono text-xs text-slate-500">{u.email}</div>
                   </td>
                   <td className="px-4 py-3 text-xs text-slate-700">
-                    {u.role === 'Buyer' ? getBuyerLabel(u.buyerId) : u.department || '—'}
+                    {u.role === 'Buyer'
+                      ? getBuyerLabel(u.buyerId)
+                      : u.role === 'Supplier'
+                        ? getSupplierLabel(u.supplierId)
+                        : u.department || '—'}
                   </td>
                   <td className="px-4 py-3">
                     <select
@@ -1206,7 +1249,13 @@ export function AdminView() {
                     ...f,
                     role: r,
                     department:
-                      r === 'Buyer' ? 'Buyer Portal' : r.includes('Merchandis') ? 'Merchandising' : f.department,
+                      r === 'Buyer'
+                        ? 'Buyer Portal'
+                        : r === 'Supplier'
+                          ? 'Supplier Portal'
+                          : r.includes('Merchandis')
+                            ? 'Merchandising'
+                            : f.department,
                   }));
                 }}
               >
@@ -1243,6 +1292,39 @@ export function AdminView() {
                     return (
                       <option key={b.id} value={b.id} disabled={taken}>
                         {b.companyName} ({b.buyerCode}){taken ? ' — Already has login' : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+              </FormField>
+            ) : form.role === 'Supplier' ? (
+              <FormField label="Assign Supplier (1 login per supplier)" required>
+                <select
+                  className={selectClass}
+                  required
+                  value={form.supplierId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    const s = suppliers.find((x) => String(x.id) === id);
+                    setForm((f) => ({
+                      ...f,
+                      supplierId: id,
+                      fullName: s && !f.fullName ? s.contactPerson || s.companyName : f.fullName,
+                      email: s && !f.email ? s.email || '' : f.email,
+                      username:
+                        s && !f.username && !editingUser
+                          ? `${s.companyName.split(/\s+/)[0].toLowerCase().replace(/[^a-z0-9]/g, '')}.${s.supplierCode.toLowerCase().replace(/[^a-z0-9]/g, '')}`
+                          : f.username,
+                    }));
+                  }}
+                >
+                  <option value="">Select Supplier…</option>
+                  {suppliers.map((s) => {
+                    const taken =
+                      linkedSupplierIds.has(s.id) && String(editingUser?.supplierId ?? '') !== String(s.id);
+                    return (
+                      <option key={s.id} value={s.id} disabled={taken}>
+                        {s.companyName} ({s.supplierCode}){taken ? ' — Already has login' : ''}
                       </option>
                     );
                   })}

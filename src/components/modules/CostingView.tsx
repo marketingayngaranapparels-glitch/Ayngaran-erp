@@ -80,7 +80,15 @@ interface StageRateItem {
 
 interface CostingSheet {
   id: number;
+  buyerId?: number | null;
+  buyerName?: string;
+  buyerCode?: string;
   orderId: number | null;
+  orderNo?: string;
+  buyerPoNumber?: string;
+  orderCurrency?: string;
+  orderUnitPrice?: number | null;
+  orderQtyLinked?: number | null;
   styleNumber: string;
   versionNo: number;
   currency: string;
@@ -357,15 +365,24 @@ export function CostingView({
   canApprove,
   canDelete,
   isAdmin = false,
+  preselectedBuyerId = null,
+  preselectedOrderId = null,
+  onConsumePreselect,
 }: {
   canCreate: boolean;
   canEdit: boolean;
   canApprove: boolean;
   canDelete: boolean;
   isAdmin?: boolean;
+  preselectedBuyerId?: number | null;
+  preselectedOrderId?: number | null;
+  onConsumePreselect?: () => void;
 }) {
   const [sheets, setSheets] = useState<CostingSheet[]>([]);
-  const [orders, setOrders] = useState<Array<{ id: number; orderNo: string; styleNumber: string; orderQty: number; currency?: string; fabricComposition?: string; gsm?: number; colour?: string }>>([]);
+  const [buyers, setBuyers] = useState<Array<{ id: number; buyerCode: string; companyName: string; currency?: string }>>([]);
+  const [orders, setOrders] = useState<Array<{ id: number; buyerId: number; buyerName?: string; orderNo: string; buyerPoNumber?: string; styleNumber: string; orderQty: number; unitPrice?: number; currency?: string; fabricComposition?: string; gsm?: number; colour?: string }>>([]);
+  const [buyerFilter, setBuyerFilter] = useState<string>('ALL');
+  const [orderFilter, setOrderFilter] = useState<string>('ALL');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [viewingSheet, setViewingSheet] = useState<CostingSheet | null>(null);
@@ -389,6 +406,7 @@ export function CostingView({
   const techpackInputRef = useRef<HTMLInputElement | null>(null);
 
   const [styleNumber, setStyleNumber] = useState('');
+  const [buyerId, setBuyerId] = useState('');
   const [orderId, setOrderId] = useState('');
   const [orderQty, setOrderQty] = useState(1000);
   const [marginPct, setMarginPct] = useState(18);
@@ -422,14 +440,61 @@ export function CostingView({
   const [templateData, setTemplateData] = useState<CostingTemplateData>(() => createBlankCostingTemplate(500));
 
   async function load() {
-    const [cRes, oRes] = await Promise.all([authFetch('/api/costing'), authFetch('/api/orders')]);
+    const [cRes, oRes, bRes] = await Promise.all([
+      authFetch('/api/costing'),
+      authFetch('/api/orders'),
+      authFetch('/api/buyers'),
+    ]);
     if (cRes.ok) setSheets(await cRes.json());
     if (oRes.ok) setOrders(await oRes.json());
+    if (bRes.ok) setBuyers(await bRes.json());
   }
 
   useEffect(() => {
     void load();
   }, []);
+
+  // Open Costing pre-filtered and pre-linked when jumped from a Buyer Order row
+  useEffect(() => {
+    if (!preselectedOrderId && !preselectedBuyerId) return;
+    if (orders.length === 0 && sheets.length === 0 && buyers.length === 0) return;
+
+    if (preselectedBuyerId) {
+      setBuyerFilter(String(preselectedBuyerId));
+    }
+    if (preselectedOrderId) {
+      setOrderFilter(String(preselectedOrderId));
+      const matchedSheet = sheets.find((s) => s.orderId === preselectedOrderId);
+      const matchedOrder = orders.find((o) => o.id === preselectedOrderId);
+      if (matchedOrder && !preselectedBuyerId) {
+        setBuyerFilter(String(matchedOrder.buyerId));
+      }
+      if (matchedSheet) {
+        if (canEdit && (!matchedSheet.isLocked || isAdmin)) {
+          openEdit(matchedSheet);
+        } else {
+          setViewingSheet(matchedSheet);
+        }
+      } else if (canCreate && matchedOrder) {
+        setEditingId(null);
+        setExtractionBanner(null);
+        setError('');
+        setNotice('');
+        resetFormToDefaults();
+        setBuyerId(String(matchedOrder.buyerId));
+        setOrderId(String(matchedOrder.id));
+        setStyleNumber(matchedOrder.styleNumber || '');
+        setOrderQty(Number(matchedOrder.orderQty || 1000));
+        if (matchedOrder.currency && (CURRENCIES as readonly string[]).includes(matchedOrder.currency)) {
+          setCurrency(matchedOrder.currency);
+        }
+        setModalOpen(true);
+        void autoFetchFromOrder(String(matchedOrder.id));
+      }
+    }
+    onConsumePreselect?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preselectedBuyerId, preselectedOrderId, orders.length, sheets.length, buyers.length]);
 
   function buildCadListFromSheet(s: CostingSheet): CadSlotItem[] {
     const list: CadSlotItem[] = [];
@@ -645,6 +710,7 @@ export function CostingView({
 
   function resetFormToDefaults() {
     setStyleNumber('');
+    setBuyerId('');
     setOrderId('');
     setOrderQty(1000);
     setMarginPct(18);
@@ -673,12 +739,25 @@ export function CostingView({
     setTemplateData(createBlankCostingTemplate(500));
   }
 
-  function openNew() {
+  function openNew(presetBuyer?: string, presetOrder?: string) {
     setEditingId(null);
     setExtractionBanner(null);
     setError('');
     setNotice('');
     resetFormToDefaults();
+    if (presetBuyer && presetBuyer !== 'ALL') {
+      setBuyerId(presetBuyer);
+    }
+    if (presetOrder && presetOrder !== 'ALL') {
+      setOrderId(presetOrder);
+      const matched = orders.find((o) => String(o.id) === presetOrder);
+      if (matched) {
+        setBuyerId(String(matched.buyerId));
+        setStyleNumber(matched.styleNumber || '');
+        setOrderQty(Number(matched.orderQty || 1000));
+        void autoFetchFromOrder(presetOrder);
+      }
+    }
     setModalOpen(true);
   }
 
@@ -688,6 +767,8 @@ export function CostingView({
     setError('');
     setNotice('');
     setStyleNumber(s.styleNumber);
+    const linkedOrder = s.orderId ? orders.find((o) => o.id === s.orderId) : undefined;
+    setBuyerId(s.buyerId ? String(s.buyerId) : linkedOrder ? String(linkedOrder.buyerId) : '');
     setOrderId(s.orderId ? String(s.orderId) : '');
     setOrderQty(s.orderQty);
     setMarginPct(s.profitMarginPct);
@@ -907,6 +988,7 @@ export function CostingView({
       const res = await authFetch(url, {
         method: editingId ? 'PUT' : 'POST',
         body: JSON.stringify({
+          buyerId: buyerId ? Number(buyerId) : null,
           orderId: orderId ? Number(orderId) : null,
           styleNumber,
           currency,
@@ -931,12 +1013,17 @@ export function CostingView({
           templateJson: JSON.stringify({ ...templateData, enabled: true }),
         }),
       });
+      const savedJson = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const json = await res.json().catch(() => ({}));
-        setError(json.error || 'Failed to save costing sheet.');
+        setError(savedJson.error || 'Failed to save costing sheet.');
         return;
       }
-      setNotice(editingId ? `Updated costing sheet ${styleNumber}.` : `Saved costing sheet ${styleNumber}.`);
+      const orderSyncMsg = savedJson.updatedOrder
+        ? ` Updated ONLY Order ${savedJson.updatedOrder.orderNo} price to ${formatCurrency(savedJson.updatedOrder.unitPrice, savedJson.updatedOrder.currency)} (common rates unchanged).`
+        : '';
+      setNotice(
+        `${editingId ? 'Updated' : 'Saved'} costing sheet ${styleNumber}.${orderSyncMsg}`,
+      );
       setModalOpen(false);
       setEditingId(null);
       setDraftTechpackIds([]);
@@ -956,7 +1043,12 @@ export function CostingView({
       return;
     }
     const updated = await res.json().catch(() => null);
-    setNotice('Costing sheet FIXED & LOCKED. Supplier POs and bills are now capped to this budget.');
+    const orderSyncMsg = updated?.updatedOrder
+      ? ` Order ${updated.updatedOrder.orderNo} unit price set to ${formatCurrency(updated.updatedOrder.unitPrice, updated.updatedOrder.currency)}.`
+      : '';
+    setNotice(
+      `Admin confirmed & locked costing sheet.${orderSyncMsg} Now live in the Supplier Portal and capping supplier POs/bills.`,
+    );
     await load();
     if (viewingSheet && viewingSheet.id === id && updated) {
       setViewingSheet({ ...viewingSheet, ...updated });
@@ -1062,8 +1154,12 @@ export function CostingView({
                   </>
                 )}
               </button>
-              <button type="button" onClick={openNew} className={`${btnPrimary} whitespace-nowrap shrink-0`}>
-                <Plus className="w-3.5 h-3.5" /> New costing sheet
+              <button
+                type="button"
+                onClick={() => openNew(buyerFilter, orderFilter)}
+                className={`${btnPrimary} whitespace-nowrap shrink-0`}
+              >
+                <Plus className="w-3.5 h-3.5" /> New Buyer Order Costing
               </button>
             </div>
           ) : undefined
@@ -1088,11 +1184,119 @@ export function CostingView({
         </div>
       )}
 
+      {/* Buyer-Wise & Order-Wise Filter Buttons */}
+      <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setBuyerFilter('ALL');
+                setOrderFilter('ALL');
+              }}
+              className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+                buyerFilter === 'ALL'
+                  ? 'bg-[#0F223D] text-white border-[#0F223D]'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              All Buyers ({sheets.length})
+            </button>
+            {buyers.map((b) => {
+              const count = sheets.filter((s) => String(s.buyerId ?? '') === String(b.id)).length;
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => {
+                    setBuyerFilter(String(b.id));
+                    setOrderFilter('ALL');
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+                    buyerFilter === String(b.id)
+                      ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-teal-50'
+                  }`}
+                >
+                  {b.companyName} ({count})
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-2">
+            <select
+              value={orderFilter}
+              onChange={(e) => setOrderFilter(e.target.value)}
+              className="h-8 px-2.5 rounded-md border border-slate-200 text-xs bg-slate-50 text-slate-800"
+              aria-label="Filter by buyer order"
+            >
+              <option value="ALL">All Orders</option>
+              {orders
+                .filter((o) => buyerFilter === 'ALL' || String(o.buyerId) === buyerFilter)
+                .map((o) => (
+                  <option key={o.id} value={String(o.id)}>
+                    {o.orderNo} · {o.styleNumber}
+                  </option>
+                ))}
+            </select>
+            {canCreate && buyerFilter !== 'ALL' && (
+              <button
+                type="button"
+                onClick={() => openNew(buyerFilter, orderFilter)}
+                className={`${btnTeal} py-1 px-2.5 text-xs whitespace-nowrap`}
+              >
+                <Plus className="w-3 h-3" /> Costing for Buyer
+              </button>
+            )}
+          </div>
+        </div>
+        {buyerFilter !== 'ALL' && (() => {
+          const buyerOrders = orders.filter((o) => String(o.buyerId) === buyerFilter);
+          if (!buyerOrders.length) return null;
+          return (
+            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+              <span className="text-[11px] font-medium text-slate-500 mr-1">Order-Wise:</span>
+              <button
+                type="button"
+                onClick={() => setOrderFilter('ALL')}
+                className={`px-2 py-0.5 rounded text-[11px] font-medium border cursor-pointer ${
+                  orderFilter === 'ALL'
+                    ? 'bg-[#0F223D] text-white border-[#0F223D]'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                All ({buyerOrders.length})
+              </button>
+              {buyerOrders.map((o) => {
+                const hasSheet = sheets.some((s) => s.orderId === o.id);
+                return (
+                  <button
+                    key={o.id}
+                    type="button"
+                    onClick={() => setOrderFilter(String(o.id))}
+                    className={`px-2 py-0.5 rounded text-[11px] font-mono border cursor-pointer flex items-center gap-1 ${
+                      orderFilter === String(o.id)
+                        ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                        : hasSheet
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {o.orderNo} · {o.styleNumber}
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })()}
+      </div>
+
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-xs font-medium text-slate-500 border-b border-slate-200">
               <tr>
+                <th className="px-4 py-2.5 text-left">Buyer / Order</th>
                 <th className="px-4 py-2.5 text-left">Style / Rev</th>
                 <th className="px-4 py-2.5 text-right">Fabric</th>
                 <th className="px-4 py-2.5 text-right">Trims</th>
@@ -1106,14 +1310,20 @@ export function CostingView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {sheets.length === 0 && (
+              {sheets.filter((s) => {
+                if (buyerFilter !== 'ALL' && String(s.buyerId ?? '') !== buyerFilter) return false;
+                if (orderFilter !== 'ALL' && String(s.orderId ?? '') !== orderFilter) return false;
+                return true;
+              }).length === 0 && (
                 <tr>
-                  <td colSpan={10} className="px-6 py-12 text-center">
+                  <td colSpan={11} className="px-6 py-12 text-center">
                     <div className="max-w-md mx-auto space-y-3">
                       <FileText className="w-8 h-8 text-slate-300 mx-auto" />
-                      <div className="text-sm font-semibold text-[#0F223D]">No costing sheets yet</div>
+                      <div className="text-sm font-semibold text-[#0F223D]">
+                        {sheets.length === 0 ? 'No costing sheets yet' : 'No costing sheets for this buyer / order filter'}
+                      </div>
                       <p className="text-xs text-slate-500">
-                        Upload a costing sheet PDF or image to extract fabric, trims, printing, CM, and overhead rates automatically, or create one manually.
+                        Select a buyer order and create its dedicated costing sheet. Updating it updates only that particular buyer order price.
                       </p>
                       {canCreate && (
                         <div className="flex items-center justify-center gap-2 pt-1">
@@ -1130,8 +1340,8 @@ export function CostingView({
                             )}
                             Upload Costing PDF
                           </button>
-                          <button type="button" onClick={openNew} className={btnSecondary}>
-                            <Plus className="w-3.5 h-3.5" /> Create manually
+                          <button type="button" onClick={() => openNew(buyerFilter, orderFilter)} className={btnSecondary}>
+                            <Plus className="w-3.5 h-3.5" /> Create for Buyer Order
                           </button>
                         </div>
                       )}
@@ -1139,7 +1349,13 @@ export function CostingView({
                   </td>
                 </tr>
               )}
-              {sheets.map((s) => {
+              {sheets
+                .filter((s) => {
+                  if (buyerFilter !== 'ALL' && String(s.buyerId ?? '') !== buyerFilter) return false;
+                  if (orderFilter !== 'ALL' && String(s.orderId ?? '') !== orderFilter) return false;
+                  return true;
+                })
+                .map((s) => {
                 const locked = Boolean(s.isLocked || s.status === 'Approved');
                 const usedPct =
                   s.budgetUsage && s.budgetUsage.totalBudgetInr > 0
@@ -1147,6 +1363,17 @@ export function CostingView({
                     : 0;
                 return (
                 <tr key={s.id} className="hover:bg-slate-50/70">
+                  <td className="px-4 py-3 whitespace-nowrap">
+                    <div className="text-xs font-semibold text-[#0F223D]">{s.buyerName || 'Standalone'}</div>
+                    <div className="font-mono text-[11px] text-[#0F766E]">
+                      {s.orderNo ? `${s.orderNo}${s.buyerPoNumber ? ` · PO ${s.buyerPoNumber}` : ''}` : 'No order linked'}
+                    </div>
+                    {s.orderId && s.orderUnitPrice !== null && s.orderUnitPrice !== undefined && (
+                      <div className="text-[10px] text-slate-500 font-mono">
+                        Order Price: {formatCurrency(s.orderUnitPrice, s.orderCurrency || s.currency)}
+                      </div>
+                    )}
+                  </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2.5">
                       {(() => {
@@ -1366,75 +1593,117 @@ export function CostingView({
             </div>
           )}
 
-          {/* Compact Top Linking Bar — keeps the exact Editable Costing Sheet front-and-center */}
-          <div className="grid sm:grid-cols-12 gap-2.5 items-end bg-slate-50 border border-slate-200 rounded-md p-2.5">
-            <div className="sm:col-span-4">
-              <FormField label="Linked Order (Auto-Fetch)">
-                <div className="flex gap-1.5">
+          {/* Compact Top Linking Bar — Buyer → Specific Order (updates ONLY this order, NOT common pricing) */}
+          <div className="space-y-2 bg-slate-50 border border-slate-200 rounded-md p-2.5">
+            <div className="grid sm:grid-cols-12 gap-2.5 items-end">
+              <div className="sm:col-span-3">
+                <FormField label="1. Buyer">
                   <select
                     className={selectClass}
-                    value={orderId}
+                    value={buyerId}
                     onChange={(e) => {
-                      const id = e.target.value;
-                      setOrderId(id);
-                      if (id) void autoFetchFromOrder(id);
+                      setBuyerId(e.target.value);
+                      setOrderId('');
                     }}
                   >
-                    <option value="">Standalone style</option>
-                    {orders.map((o) => (
-                      <option key={o.id} value={o.id}>
-                        {o.orderNo} · {o.styleNumber}
+                    <option value="">Select buyer…</option>
+                    {buyers.map((b) => (
+                      <option key={b.id} value={String(b.id)}>
+                        {b.companyName} ({b.buyerCode})
                       </option>
                     ))}
                   </select>
-                  {orderId && (
-                    <button
-                      type="button"
-                      disabled={fetchingOrder}
-                      onClick={() => void autoFetchFromOrder(orderId)}
-                      title="Auto-fetch order fabric & trims"
-                      className={`${btnSecondary} px-2 shrink-0`}
+                </FormField>
+              </div>
+              <div className="sm:col-span-4">
+                <FormField label="2. Buyer Order (Auto-Fetch)">
+                  <div className="flex gap-1.5">
+                    <select
+                      className={selectClass}
+                      value={orderId}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        setOrderId(id);
+                        if (id) {
+                          const ord = orders.find((o) => String(o.id) === id);
+                          if (ord) setBuyerId(String(ord.buyerId));
+                          void autoFetchFromOrder(id);
+                        }
+                      }}
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${fetchingOrder ? 'animate-spin' : ''}`} />
-                    </button>
-                  )}
-                </div>
-              </FormField>
+                      <option value="">Select buyer order…</option>
+                      {orders
+                        .filter((o) => !buyerId || String(o.buyerId) === buyerId)
+                        .map((o) => (
+                          <option key={o.id} value={String(o.id)}>
+                            {o.orderNo} · {o.styleNumber} ({o.orderQty} pcs)
+                          </option>
+                        ))}
+                    </select>
+                    {orderId && (
+                      <button
+                        type="button"
+                        disabled={fetchingOrder}
+                        onClick={() => void autoFetchFromOrder(orderId)}
+                        title="Auto-fetch order fabric & trims"
+                        className={`${btnSecondary} px-2 shrink-0`}
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${fetchingOrder ? 'animate-spin' : ''}`} />
+                      </button>
+                    )}
+                  </div>
+                </FormField>
+              </div>
+              <div className="sm:col-span-2">
+                <FormField label="Style Number" required>
+                  <input
+                    className={inputClass}
+                    required
+                    value={styleNumber}
+                    placeholder="e.g. AYN-MTS-101"
+                    onChange={(e) => setStyleNumber(e.target.value)}
+                  />
+                </FormField>
+              </div>
+              <div className="sm:col-span-2">
+                <FormField label="Order Qty (pcs)">
+                  <input
+                    type="number"
+                    className={inputClass}
+                    value={orderQty}
+                    onChange={(e) => {
+                      const q = Number(e.target.value);
+                      setOrderQty(q);
+                      setTemplateData((prev) => ({ ...prev, enabled: true, qtyTop: q, qtyBottom: q }));
+                    }}
+                  />
+                </FormField>
+              </div>
+              <div className="sm:col-span-1">
+                <FormField label="Cur.">
+                  <select className={selectClass} value={currency} onChange={(e) => setCurrency(e.target.value)}>
+                    {CURRENCIES.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </FormField>
+              </div>
             </div>
-            <div className="sm:col-span-4">
-              <FormField label="Style Number" required>
-                <input
-                  className={inputClass}
-                  required
-                  value={styleNumber}
-                  placeholder="e.g. AYN-MTS-101"
-                  onChange={(e) => setStyleNumber(e.target.value)}
-                />
-              </FormField>
-            </div>
-            <div className="sm:col-span-2">
-              <FormField label="Order Qty (pcs)">
-                <input
-                  type="number"
-                  className={inputClass}
-                  value={orderQty}
-                  onChange={(e) => {
-                    const q = Number(e.target.value);
-                    setOrderQty(q);
-                    setTemplateData((prev) => ({ ...prev, enabled: true, qtyTop: q, qtyBottom: q }));
-                  }}
-                />
-              </FormField>
-            </div>
-            <div className="sm:col-span-2">
-              <FormField label="Currency">
-                <select className={selectClass} value={currency} onChange={(e) => setCurrency(e.target.value)}>
-                  {CURRENCIES.map((c) => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
-                </select>
-              </FormField>
-            </div>
+            {orderId ? (
+              <div className="text-[11px] text-[#0F766E] font-medium flex flex-wrap items-center gap-1.5 px-1">
+                <Lock className="w-3 h-3 shrink-0" />
+                Saving updates the unit price ONLY for{' '}
+                <span className="font-mono font-semibold">
+                  {buyers.find((b) => String(b.id) === buyerId)?.companyName ?? 'Selected Buyer'} →{' '}
+                  {orders.find((o) => String(o.id) === orderId)?.orderNo ?? `Order #${orderId}`}
+                </span>{' '}
+                (common rates stay unchanged). Once Admin confirms, it reflects in the Supplier Login Portal.
+              </div>
+            ) : (
+              <div className="text-[11px] text-amber-800 px-1">
+                Select a Buyer and specific Buyer Order above so this costing updates that exact order and appears in the Supplier Portal after Admin confirmation.
+              </div>
+            )}
           </div>
 
           {/* EXACT EDITABLE EXCEL COSTING SHEET TEMPLATE — FRONT & CENTER */}
@@ -1787,6 +2056,32 @@ export function CostingView({
 
           return (
             <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-slate-50 border border-slate-200 text-xs">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span>
+                    <span className="text-slate-500">Buyer: </span>
+                    <strong className="text-[#0F223D]">{viewingSheet.buyerName || 'Standalone'}</strong>
+                  </span>
+                  <span>
+                    <span className="text-slate-500">Order: </span>
+                    <strong className="font-mono text-[#0F766E]">
+                      {viewingSheet.orderNo || 'Not linked'}
+                      {viewingSheet.buyerPoNumber ? ` (PO ${viewingSheet.buyerPoNumber})` : ''}
+                    </strong>
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {viewingSheet.isLocked || viewingSheet.status === 'Approved' ? (
+                    <span className="text-emerald-700 font-semibold flex items-center gap-1">
+                      <Lock className="w-3 h-3" /> Confirmed &amp; Live in Supplier Portal
+                    </span>
+                  ) : (
+                    <span className="text-amber-700 font-medium">
+                      Draft — hidden from Supplier Portal until Admin confirms
+                    </span>
+                  )}
+                </div>
+              </div>
               {/* EXACT EXCEL COSTING TEMPLATE — SHOWN FIRST */}
               <CostingTemplateSheet data={viewTemplate} readonly />
 

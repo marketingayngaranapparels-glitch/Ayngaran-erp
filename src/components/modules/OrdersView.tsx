@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Calculator,
   CheckCircle2,
   FileDown,
   FileText,
@@ -146,10 +147,12 @@ export function OrdersView({
   canCreate,
   canEdit,
   canDelete,
+  onOpenCosting,
 }: {
   canCreate: boolean;
   canEdit: boolean;
   canDelete: boolean;
+  onOpenCosting?: (buyerId: number, orderId: number) => void;
 }) {
   const [orders, setOrders] = useState<OrderRow[]>([]);
   const [buyers, setBuyers] = useState<BuyerSummary[]>([]);
@@ -907,15 +910,28 @@ export function OrdersView({
                         onEdit={canEdit ? () => openEdit(o) : undefined}
                         onDelete={canDelete ? () => setDeleteTarget(o) : undefined}
                         extra={
-                          <button
-                            type="button"
-                            onClick={() => exportOrderSheetPdf(o)}
-                            title="Download Order Sheet PDF"
-                            aria-label={`Download PDF for ${o.orderNo}`}
-                            className="p-1.5 rounded-md border border-slate-200 text-[#0F766E] hover:bg-teal-50 hover:border-teal-300 transition-colors cursor-pointer"
-                          >
-                            <FileDown className="w-3.5 h-3.5" />
-                          </button>
+                          <>
+                            {onOpenCosting && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenCosting(o.buyerId, o.id)}
+                                title={`Open costing for ${o.buyerName} · ${o.orderNo}`}
+                                aria-label={`Open costing for ${o.orderNo}`}
+                                className="p-1.5 rounded-md border border-teal-200 bg-teal-50/70 text-[#0F766E] hover:bg-teal-100 hover:border-teal-300 transition-colors cursor-pointer"
+                              >
+                                <Calculator className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => exportOrderSheetPdf(o)}
+                              title="Download Order Sheet PDF"
+                              aria-label={`Download PDF for ${o.orderNo}`}
+                              className="p-1.5 rounded-md border border-slate-200 text-[#0F766E] hover:bg-teal-50 hover:border-teal-300 transition-colors cursor-pointer"
+                            >
+                              <FileDown className="w-3.5 h-3.5" />
+                            </button>
+                          </>
                         }
                       />
                     </td>
@@ -1603,6 +1619,19 @@ export function OrdersView({
             </div>
 
             <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-200">
+              {onOpenCosting && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const o = viewingOrder;
+                    setViewingOrder(null);
+                    onOpenCosting(o.buyerId, o.id);
+                  }}
+                  className={`${btnSecondary} border-teal-300 text-[#0F766E] hover:bg-teal-50`}
+                >
+                  <Calculator className="w-3.5 h-3.5" /> Open Order Costing
+                </button>
+              )}
               <button type="button" onClick={() => exportOrderSheetPdf(viewingOrder)} className={btnSecondary}>
                 <FileDown className="w-3.5 h-3.5" /> Download PDF
               </button>

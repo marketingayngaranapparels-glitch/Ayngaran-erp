@@ -33,7 +33,11 @@ import {
 } from './src/db/schema.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { seedInitialErpDataIfEmpty, ensureRolePermissionsSeeded } from './src/server/seed.ts';
-import { parseCostingTemplateJson, templateToLegacyItems } from './src/lib/costing-template.ts';
+import {
+  computeCostingTemplate,
+  parseCostingTemplateJson,
+  templateToLegacyItems,
+} from './src/lib/costing-template.ts';
 import {
   clearFailedLogins,
   checkLoginRateLimit,
@@ -264,7 +268,27 @@ function getScopedBuyerId(req: AuthRequest): number | null | 'none' {
   return null;
 }
 
+function getScopedSupplierId(req: AuthRequest): number | null | 'none' {
+  if (req.erpUser?.role === 'Supplier') {
+    return req.erpUser.supplierId ? Number(req.erpUser.supplierId) : 'none';
+  }
+  return null;
+}
+
+function denySupplier(req: AuthRequest, res: Response): boolean {
+  if (req.erpUser?.role === 'Supplier') {
+    res.status(403).json({
+      error: 'Access restricted: Supplier accounts can only view Admin-confirmed costing sheets and their own purchase orders in the Supplier Portal.',
+    });
+    return true;
+  }
+  return false;
+}
+
 function denyBuyer(req: AuthRequest, res: Response): boolean {
+  if (req.erpUser?.role === 'Supplier') {
+    return denySupplier(req, res);
+  }
   if (req.erpUser?.role === 'Buyer') {
     res.status(403).json({ error: 'Access restricted: Buyer accounts can only view their own orders, samples, and shipments.' });
     return true;
@@ -281,6 +305,7 @@ const publicUserColumns = {
   role: users.role,
   department: users.department,
   buyerId: users.buyerId,
+  supplierId: users.supplierId,
   authProvider: users.authProvider,
   isActive: users.isActive,
   createdAt: users.createdAt,
@@ -440,6 +465,7 @@ app.post('/api/auth/setup-admin', async (req, res) => {
         role: adminRow.role,
         department: adminRow.department,
         buyerId: adminRow.buyerId,
+        supplierId: adminRow.supplierId,
         authProvider: adminRow.authProvider,
         isActive: adminRow.isActive,
       },
@@ -518,6 +544,7 @@ app.post('/api/auth/login', async (req, res) => {
         role: userRow.role,
         department: userRow.department,
         buyerId: userRow.buyerId,
+        supplierId: userRow.supplierId,
         authProvider: userRow.authProvider,
         isActive: userRow.isActive,
       },
@@ -560,6 +587,7 @@ function toInr(amount: number, currency = 'INR', explicitRate?: number): number 
 
 // ================= DASHBOARD =================
 app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
+  if (denySupplier(req, res)) return;
   try {
     const scopedBuyer = getScopedBuyerId(req);
     const buyerIdFilter =
@@ -765,6 +793,7 @@ function oSafeTarget(qty: number) {
 
 // ================= ALL ON-HAND BUYER STATUS (CROSS-MODULE LINKED) =================
 app.get('/api/onhand-buyer-status', requireAuth, async (req: AuthRequest, res) => {
+  if (denySupplier(req, res)) return;
   try {
     const scopedBuyer = getScopedBuyerId(req);
     if (scopedBuyer === 'none') {
@@ -1263,6 +1292,7 @@ app.get('/api/onhand-buyer-status', requireAuth, async (req: AuthRequest, res) =
 
 // ================= BUYERS =================
 app.get('/api/buyers', requireAuth, async (req: AuthRequest, res) => {
+  if (denySupplier(req, res)) return;
   try {
     const scopedBuyer = getScopedBuyerId(req);
     if (scopedBuyer === 'none') {
@@ -1685,6 +1715,7 @@ app.delete('/api/suppliers/:id', requireAuth, async (req: AuthRequest, res) => {
 
 // ================= ORDERS =================
 app.get('/api/orders', requireAuth, async (req: AuthRequest, res) => {
+  if (denySupplier(req, res)) return;
   try {
     const scopedBuyer = getScopedBuyerId(req);
     if (scopedBuyer === 'none') {
@@ -2417,7 +2448,10 @@ app.post('/api/costing/attachments/:id/complete', requireAuth, async (req: AuthR
 
 // Stream completed attachment (up to 50 MB) without loading full file into RAM
 app.get('/api/costing/attachments/:id', requireAuth, async (req: AuthRequest, res) => {
-  if (denyBuyer(req, res)) return;
+  if (req.erpUser?.role === 'Buyer') {
+    res.status(403).json({ error: 'Access restricted: Buyer accounts cannot download internal costing attachments.' });
+    return;
+  }
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
@@ -2428,6 +2462,24 @@ app.get('/api/costing/attachments/:id', requireAuth, async (req: AuthRequest, re
     if (!meta || !meta.isComplete) {
       res.status(404).json({ error: 'Attachment not found.' });
       return;
+    }
+    // Suppliers may ONLY download attachments linked to an Admin-confirmed & locked costing sheet.
+    if (req.erpUser?.role === 'Supplier') {
+      const confirmedSheet = await db
+        .select({ id: costingSheets.id })
+        .from(costingSheets)
+        .where(
+          and(
+            eq(costingSheets.techpackAttachmentId, id),
+            eq(costingSheets.status, 'Approved'),
+            eq(costingSheets.isLocked, true),
+          ),
+        )
+        .limit(1);
+      if (!confirmedSheet.length) {
+        res.status(403).json({ error: 'Only attachments for Admin-confirmed costings are available in the Supplier Portal.' });
+        return;
+      }
     }
     const safeName = sanitizeAttachmentFileName(meta.fileName, 'attachment.pdf');
     res.setHeader('Content-Type', meta.mimeType || 'application/pdf');
@@ -2477,14 +2529,297 @@ app.delete('/api/costing/attachments/:id', requireAuth, async (req: AuthRequest,
   }
 });
 
+function computeOrderUnitPriceFromCosting(params: {
+  orderCurrency: string;
+  sheetCurrency: string;
+  sellingPrice: number;
+  templateJson: string;
+}): number {
+  const orderCur = (params.orderCurrency || 'INR').toUpperCase();
+  const sheetCur = (params.sheetCurrency || 'INR').toUpperCase();
+  const parsedTpl = parseCostingTemplateJson(params.templateJson);
+  if (parsedTpl) {
+    const calc = computeCostingTemplate(parsedTpl);
+    if (orderCur === 'USD' && parsedTpl.exchangeRate > 0) {
+      return Number((calc.rateInr / parsedTpl.exchangeRate).toFixed(2));
+    }
+    if (orderCur === 'INR') {
+      return Number(calc.rateInr.toFixed(2));
+    }
+    const targetToInr = DEFAULT_FX_TO_INR[orderCur] ?? 1;
+    return Number((calc.rateInr / targetToInr).toFixed(2));
+  }
+  const amountInInr = toInr(params.sellingPrice, sheetCur);
+  if (orderCur === 'INR') {
+    return Number(amountInInr.toFixed(2));
+  }
+  const targetToInr = DEFAULT_FX_TO_INR[orderCur] ?? 1;
+  return Number((amountInInr / targetToInr).toFixed(2));
+}
+
+async function resolveBuyerAndOrderForCosting(
+  rawBuyerId: unknown,
+  rawOrderId: unknown,
+): Promise<
+  | {
+      ok: true;
+      buyerId: number | null;
+      orderId: number | null;
+      orderRow: typeof orders.$inferSelect | null;
+    }
+  | { ok: false; error: string }
+> {
+  const orderIdNum =
+    rawOrderId !== undefined && rawOrderId !== null && rawOrderId !== '' && Number(rawOrderId) > 0
+      ? Number(rawOrderId)
+      : null;
+  const buyerIdNum =
+    rawBuyerId !== undefined && rawBuyerId !== null && rawBuyerId !== '' && Number(rawBuyerId) > 0
+      ? Number(rawBuyerId)
+      : null;
+
+  if (orderIdNum !== null && (!Number.isInteger(orderIdNum) || orderIdNum <= 0)) {
+    return { ok: false, error: 'Invalid buyer order selection.' };
+  }
+  if (buyerIdNum !== null && (!Number.isInteger(buyerIdNum) || buyerIdNum <= 0)) {
+    return { ok: false, error: 'Invalid buyer selection.' };
+  }
+
+  let orderRow: typeof orders.$inferSelect | null = null;
+  if (orderIdNum !== null) {
+    const found = await db.select().from(orders).where(eq(orders.id, orderIdNum)).limit(1);
+    if (!found.length) {
+      return { ok: false, error: 'Selected buyer order was not found.' };
+    }
+    orderRow = found[0];
+    if (buyerIdNum !== null && orderRow.buyerId !== buyerIdNum) {
+      return { ok: false, error: 'Selected order does not belong to the chosen buyer.' };
+    }
+  }
+
+  const resolvedBuyerId = orderRow ? orderRow.buyerId : buyerIdNum;
+  if (resolvedBuyerId !== null) {
+    const buyerFound = await db
+      .select({ id: buyers.id })
+      .from(buyers)
+      .where(eq(buyers.id, resolvedBuyerId))
+      .limit(1);
+    if (!buyerFound.length) {
+      return { ok: false, error: 'Selected buyer was not found.' };
+    }
+  }
+
+  return {
+    ok: true,
+    buyerId: resolvedBuyerId,
+    orderId: orderRow ? orderRow.id : null,
+    orderRow,
+  };
+}
+
+// Supplier Portal overview: ONLY Admin-confirmed & locked costing sheets (redacted of internal margins/overhead/commission/buyer FOB) + Supplier's own POs
+app.get('/api/supplier-portal/overview', requireAuth, async (req: AuthRequest, res) => {
+  const role = req.erpUser?.role ?? '';
+  const isSupplier = role === 'Supplier';
+  const isAdminPreview = role === 'Managing Director' || role === 'Purchase Manager';
+  if (!isSupplier && !isAdminPreview) {
+    res.status(403).json({ error: 'Access restricted to Supplier Portal accounts.' });
+    return;
+  }
+  try {
+    const scopedSupplier = getScopedSupplierId(req);
+    const [confirmedRows, allOrders, allBuyers, allSuppliers, supplierPos] = await Promise.all([
+      db
+        .select()
+        .from(costingSheets)
+        .where(and(eq(costingSheets.status, 'Approved'), eq(costingSheets.isLocked, true)))
+        .orderBy(desc(costingSheets.id)),
+      db.select().from(orders),
+      db
+        .select({
+          id: buyers.id,
+          buyerCode: buyers.buyerCode,
+          companyName: buyers.companyName,
+        })
+        .from(buyers),
+      db
+        .select({
+          id: suppliers.id,
+          supplierCode: suppliers.supplierCode,
+          companyName: suppliers.companyName,
+          category: suppliers.category,
+          city: suppliers.city,
+        })
+        .from(suppliers),
+      isSupplier
+        ? scopedSupplier === 'none'
+          ? Promise.resolve([])
+          : db
+              .select()
+              .from(purchaseOrders)
+              .where(eq(purchaseOrders.supplierId, scopedSupplier as number))
+              .orderBy(desc(purchaseOrders.id))
+        : db.select().from(purchaseOrders).orderBy(desc(purchaseOrders.id)),
+    ]);
+
+    const orderMap = new Map(allOrders.map((o) => [o.id, o]));
+    const buyerMap = new Map(allBuyers.map((b) => [b.id, b]));
+    const supplierMap = new Map(allSuppliers.map((s) => [s.id, s]));
+
+    // Redact all internal factory profitability fields (margin, O/H, commission, rej+sample, selling price, buyer FOB).
+    const confirmedCostings = confirmedRows.map((r) => {
+      const ord = r.orderId ? orderMap.get(r.orderId) : undefined;
+      const resolvedBuyerId = r.buyerId ?? ord?.buyerId ?? null;
+      const buyer = resolvedBuyerId ? buyerMap.get(resolvedBuyerId) : undefined;
+      const tpl = parseCostingTemplateJson(r.templateJson);
+      const calc = tpl ? computeCostingTemplate(tpl) : null;
+      const fabricItems = safeJsonParse<Array<Record<string, unknown>>>(r.fabricItemsJson, []);
+      const trimsItems = safeJsonParse<Array<Record<string, unknown>>>(r.trimsItemsJson, []);
+      const printingItems = safeJsonParse<Array<Record<string, unknown>>>(r.printingItemsJson, []);
+      const manufacturingItems = safeJsonParse<Array<Record<string, unknown>>>(r.manufacturingItemsJson, []);
+
+      return {
+        id: r.id,
+        buyerId: resolvedBuyerId,
+        buyerName: buyer?.companyName ?? '—',
+        buyerCode: buyer?.buyerCode ?? '',
+        orderId: r.orderId,
+        orderNo: ord?.orderNo ?? '',
+        buyerPoNumber: ord?.buyerPoNumber ?? '',
+        styleNumber: r.styleNumber,
+        versionNo: r.versionNo,
+        currency: 'INR',
+        orderQty: r.orderQty,
+        description: tpl?.description ?? ord?.description ?? '',
+        sizeRange: tpl?.sizeRange ?? ord?.sizeRatio ?? '',
+        costingDate: tpl?.sheetDate ?? '',
+        // Production material specs & rate caps only
+        fabricTotalPerPc: Number((calc ? calc.fabTotal : r.fabricTotal).toFixed(2)),
+        trimsTotalPerPc: Number((calc ? calc.trimsTotal : r.trimsTotal).toFixed(2)),
+        printingTotalPerPc: Number(r.printingTotal.toFixed(2)),
+        cmtTotalPerPc: Number((calc ? calc.cmtTotal : r.manufacturingTotal).toFixed(2)),
+        productionBudgetCapInr: Number(
+          (
+            (calc
+              ? calc.fabTotal + calc.trimsTotal + calc.cmtTotal + r.printingTotal
+              : r.fabricTotal + r.trimsTotal + r.manufacturingTotal + r.printingTotal) *
+            Math.max(r.orderQty, 1)
+          ).toFixed(0),
+        ),
+        totalWeightKgs: calc ? calc.wtKgsTotal : 0,
+        topWeightKgs: calc ? calc.wtKgsTop : 0,
+        bottomWeightKgs: calc ? calc.wtKgsBottom : 0,
+        topConsumptionGms: calc ? calc.topConsumption : 0,
+        bottomConsumptionGms: calc ? calc.bottomConsumption : 0,
+        topFabricCostPerKg: calc ? calc.topFabCost : 0,
+        bottomFabricCostPerKg: calc ? calc.bottomFabCost : 0,
+        gsmTop: tpl?.topGsm ?? ord?.gsm ?? 0,
+        gsmBottom: tpl?.bottomGsm ?? 0,
+        fabricSpec: tpl
+          ? {
+              yarnTitle: tpl.yarnLabel ?? '',
+              topLossPct: tpl.topLossPct,
+              bottomLossPct: tpl.bottomLossPct,
+              processes: [
+                { label: tpl.yarnLabel || 'Yarn', top: tpl.yarnTop, bottom: tpl.yarnBottom },
+                ...tpl.processRows.map((p) => ({
+                  label: p.label,
+                  top: p.top,
+                  bottom: p.bottom,
+                })),
+              ],
+              yarnBlends: tpl.yarnBlend.map((b) => ({
+                yarn: b.count,
+                pct: b.pct,
+                rate: b.rate,
+              })),
+              qtyPcsTop: tpl.qtyTop,
+              qtyPcsBottom: tpl.qtyBottom,
+              excessPctTop: tpl.excessTopPct,
+              excessPctBottom: tpl.excessBottomPct,
+            }
+          : null,
+        fabricItems,
+        trimsItems,
+        printingItems,
+        manufacturingItems,
+        trimsRows: tpl ? tpl.trimsRows.map((t) => ({ label: t.label, amount: t.rate })) : [],
+        cmtRows: tpl ? tpl.cmtRows.map((c) => ({ label: c.label, top: c.top, bottom: c.bottom })) : [],
+        cadImageName: r.cadImageName,
+        cadImageDataUrl: r.cadImageDataUrl,
+        cadImage2Name: r.cadImage2Name,
+        cadImage2DataUrl: r.cadImage2DataUrl,
+        cadImage3Name: r.cadImage3Name,
+        cadImage3DataUrl: r.cadImage3DataUrl,
+        techpackName: r.techpackName,
+        techpackDataUrl: r.techpackDataUrl,
+        techpackAttachmentId: r.techpackAttachmentId,
+        techpackSizeBytes: r.techpackSizeBytes,
+        techpackMimeType: r.techpackMimeType,
+        approvedBy: r.approvedBy,
+        approvedAt: r.approvedAt,
+        notes: r.notes,
+      };
+    });
+
+    const formattedPos = supplierPos.map((po) => {
+      const ord = po.orderId ? orderMap.get(po.orderId) : undefined;
+      const buyer = ord ? buyerMap.get(ord.buyerId) : undefined;
+      const sup = supplierMap.get(po.supplierId);
+      return {
+        id: po.id,
+        poNumber: po.poNumber,
+        poDate: po.createdAt ? new Date(po.createdAt).toISOString().slice(0, 10) : '',
+        supplierId: po.supplierId,
+        supplierName: sup?.companyName ?? '—',
+        orderId: po.orderId,
+        orderNo: ord?.orderNo ?? '',
+        buyerName: buyer?.companyName ?? '',
+        styleNumber: ord?.styleNumber ?? '',
+        category: po.category,
+        deliveryDate: po.expectedDelivery || '',
+        currency: po.currency,
+        subtotal: po.subtotal,
+        totalAmount: po.totalAmount,
+        status: po.status,
+        itemsJson: po.itemsJson,
+        terms: po.notes || '',
+      };
+    });
+
+    res.json({
+      supplierProfile:
+        isSupplier && typeof scopedSupplier === 'number'
+          ? supplierMap.get(scopedSupplier) ?? null
+          : null,
+      confirmedCostings,
+      purchaseOrders: formattedPos,
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to load Supplier Portal.');
+  }
+});
+
 app.get('/api/costing', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
-    const [rows, allPos, allFin] = await Promise.all([
+    const [rows, allPos, allFin, allOrders, allBuyers] = await Promise.all([
       db.select().from(costingSheets).orderBy(desc(costingSheets.id)),
       db.select().from(purchaseOrders),
       db.select().from(financeTransactions),
+      db.select().from(orders),
+      db
+        .select({
+          id: buyers.id,
+          buyerCode: buyers.buyerCode,
+          companyName: buyers.companyName,
+          currency: buyers.currency,
+        })
+        .from(buyers),
     ]);
+
+    const orderMap = new Map(allOrders.map((o) => [o.id, o]));
+    const buyerMap = new Map(allBuyers.map((b) => [b.id, b]));
 
     const poSumByOrder = new Map<number, number>();
     for (const po of allPos) {
@@ -2500,11 +2835,23 @@ app.get('/api/costing', requireAuth, async (req: AuthRequest, res) => {
     }
 
     const enriched = rows.map((r) => {
+      const ord = r.orderId ? orderMap.get(r.orderId) : undefined;
+      const resolvedBuyerId = r.buyerId ?? ord?.buyerId ?? null;
+      const buyer = resolvedBuyerId ? buyerMap.get(resolvedBuyerId) : undefined;
       const totalBudgetInr = Number(toInr(r.totalProductionCost * Math.max(r.orderQty, 1), r.currency).toFixed(0));
       const committedPoInr = r.orderId ? Number((poSumByOrder.get(r.orderId) ?? 0).toFixed(0)) : 0;
       const billedInr = r.orderId ? Number((billSumByOrder.get(r.orderId) ?? 0).toFixed(0)) : 0;
       return {
         ...r,
+        buyerId: resolvedBuyerId,
+        buyerName: buyer?.companyName ?? '',
+        buyerCode: buyer?.buyerCode ?? '',
+        orderNo: ord?.orderNo ?? '',
+        buyerPoNumber: ord?.buyerPoNumber ?? '',
+        orderStyleNumber: ord?.styleNumber ?? '',
+        orderCurrency: ord?.currency ?? r.currency,
+        orderUnitPrice: ord?.unitPrice ?? null,
+        orderQtyLinked: ord?.orderQty ?? null,
         budgetUsage: {
           totalBudgetInr,
           committedPoInr,
@@ -2611,10 +2958,19 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
       res.status(400).json({ error: 'Style number is required.' });
       return;
     }
+    const linkCheck = await resolveBuyerAndOrderForCosting(c.buyerId, c.orderId);
+    if (!linkCheck.ok) {
+      res.status(400).json({ error: linkCheck.error });
+      return;
+    }
     const existingVersions = await db
       .select({ versionNo: costingSheets.versionNo })
       .from(costingSheets)
-      .where(eq(costingSheets.styleNumber, c.styleNumber.trim()));
+      .where(
+        linkCheck.orderId
+          ? eq(costingSheets.orderId, linkCheck.orderId)
+          : eq(costingSheets.styleNumber, c.styleNumber.trim()),
+      );
     const nextVersion =
       c.versionNo ||
       (existingVersions.length > 0
@@ -2720,7 +3076,8 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
     const inserted = await db
       .insert(costingSheets)
       .values({
-        orderId: c.orderId ? Number(c.orderId) : null,
+        buyerId: linkCheck.buyerId,
+        orderId: linkCheck.orderId,
         styleNumber: c.styleNumber.trim(),
         versionNo: nextVersion,
         currency: String(c.currency ?? 'INR'),
@@ -2741,8 +3098,20 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
         sellingPrice: Number(sellingPrice.toFixed(2)),
         fobPrice: Number(fobPrice.toFixed(2)),
         orderTotalValue: Number((sellingPrice * orderQty).toFixed(2)),
-        status: String(c.status ?? 'Draft'),
-        isLocked: String(c.status ?? 'Draft') === 'Approved',
+        status:
+          req.erpUser?.role === 'Managing Director' && String(c.status ?? 'Draft') === 'Approved'
+            ? 'Approved'
+            : 'Draft',
+        isLocked:
+          req.erpUser?.role === 'Managing Director' && String(c.status ?? 'Draft') === 'Approved',
+        approvedBy:
+          req.erpUser?.role === 'Managing Director' && String(c.status ?? 'Draft') === 'Approved'
+            ? req.erpUser?.fullName || req.erpUser?.username || 'Admin'
+            : '',
+        approvedAt:
+          req.erpUser?.role === 'Managing Director' && String(c.status ?? 'Draft') === 'Approved'
+            ? new Date().toISOString().slice(0, 10)
+            : '',
         cadImageName: cad1Check.value
           ? String(c.cadImageName ?? (cad1Check.value.startsWith('data:application/pdf') ? 'cad-1.pdf' : 'cad-1.png')).slice(0, 200)
           : '',
@@ -2776,8 +3145,43 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
         .where(eq(costingAttachments.id, linkedTechId));
     }
 
-    await logActivity(req, 'costing', 'CREATE', 'costing_sheet', inserted[0].id, `${c.styleNumber} Rev ${nextVersion}`);
-    res.status(201).json(inserted[0]);
+    // Update ONLY this specific buyer order's unit price — never common pricing or other orders.
+    let updatedOrder: {
+      id: number;
+      orderNo: string;
+      buyerId: number;
+      currency: string;
+      unitPrice: number;
+    } | null = null;
+    if (linkCheck.orderRow) {
+      const nextUnitPrice = computeOrderUnitPriceFromCosting({
+        orderCurrency: linkCheck.orderRow.currency,
+        sheetCurrency: String(c.currency ?? 'INR'),
+        sellingPrice: Number(sellingPrice.toFixed(2)),
+        templateJson: serializedTemplateJson,
+      });
+      await db
+        .update(orders)
+        .set({ unitPrice: nextUnitPrice })
+        .where(eq(orders.id, linkCheck.orderRow.id));
+      updatedOrder = {
+        id: linkCheck.orderRow.id,
+        orderNo: linkCheck.orderRow.orderNo,
+        buyerId: linkCheck.orderRow.buyerId,
+        currency: linkCheck.orderRow.currency,
+        unitPrice: nextUnitPrice,
+      };
+    }
+
+    await logActivity(
+      req,
+      'costing',
+      'CREATE',
+      'costing_sheet',
+      inserted[0].id,
+      `${c.styleNumber} Rev ${nextVersion}${updatedOrder ? ` → updated Order ${updatedOrder.orderNo} price to ${updatedOrder.currency} ${updatedOrder.unitPrice}` : ''}`,
+    );
+    res.status(201).json({ ...inserted[0], updatedOrder });
   } catch (err) {
     sendError(res, err, 'Failed to save costing sheet.');
   }
@@ -2805,8 +3209,46 @@ app.post('/api/costing/:id/approve', requireAuth, async (req: AuthRequest, res) 
       res.status(404).json({ error: 'Costing sheet not found.' });
       return;
     }
-    await logActivity(req, 'costing', 'APPROVE_LOCK', 'costing_sheet', id, `Fixed & locked costing sheet ${updated[0].styleNumber} Rev ${updated[0].versionNo}`);
-    res.json(updated[0]);
+    const sheet = updated[0];
+    let updatedOrder: {
+      id: number;
+      orderNo: string;
+      buyerId: number;
+      currency: string;
+      unitPrice: number;
+    } | null = null;
+    if (sheet.orderId) {
+      const [ord] = await db.select().from(orders).where(eq(orders.id, sheet.orderId)).limit(1);
+      if (ord) {
+        const nextUnitPrice = computeOrderUnitPriceFromCosting({
+          orderCurrency: ord.currency,
+          sheetCurrency: sheet.currency,
+          sellingPrice: sheet.sellingPrice,
+          templateJson: sheet.templateJson,
+        });
+        await db.update(orders).set({ unitPrice: nextUnitPrice }).where(eq(orders.id, ord.id));
+        if (sheet.buyerId !== ord.buyerId) {
+          await db.update(costingSheets).set({ buyerId: ord.buyerId }).where(eq(costingSheets.id, id));
+          sheet.buyerId = ord.buyerId;
+        }
+        updatedOrder = {
+          id: ord.id,
+          orderNo: ord.orderNo,
+          buyerId: ord.buyerId,
+          currency: ord.currency,
+          unitPrice: nextUnitPrice,
+        };
+      }
+    }
+    await logActivity(
+      req,
+      'costing',
+      'APPROVE_LOCK',
+      'costing_sheet',
+      id,
+      `Admin confirmed & locked ${sheet.styleNumber} Rev ${sheet.versionNo}${updatedOrder ? ` (Order ${updatedOrder.orderNo} set to ${updatedOrder.currency} ${updatedOrder.unitPrice})` : ''} — published to Supplier Portal`,
+    );
+    res.json({ ...sheet, updatedOrder });
   } catch (err) {
     sendError(res, err, 'Failed to approve costing sheet.');
   }
@@ -2864,6 +3306,14 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
     const c = req.body ?? {};
     if (!c.styleNumber?.trim()) {
       res.status(400).json({ error: 'Style number is required.' });
+      return;
+    }
+    const linkCheck = await resolveBuyerAndOrderForCosting(
+      c.buyerId !== undefined ? c.buyerId : existingSheet.buyerId,
+      c.orderId !== undefined ? c.orderId : existingSheet.orderId,
+    );
+    if (!linkCheck.ok) {
+      res.status(400).json({ error: linkCheck.error });
       return;
     }
     const allowedCadMimes = ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
@@ -2998,7 +3448,8 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
     const updated = await db
       .update(costingSheets)
       .set({
-        orderId: c.orderId ? Number(c.orderId) : null,
+        buyerId: linkCheck.buyerId,
+        orderId: linkCheck.orderId,
         styleNumber: c.styleNumber.trim(),
         currency: String(c.currency ?? 'INR'),
         orderQty,
@@ -3055,8 +3506,43 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
     if (replacedOldAttId) {
       await db.delete(costingAttachments).where(eq(costingAttachments.id, replacedOldAttId));
     }
-    await logActivity(req, 'costing', 'UPDATE', 'costing_sheet', id, `${updated[0].styleNumber} Rev ${updated[0].versionNo}`);
-    res.json(updated[0]);
+    // Update ONLY this linked buyer order's unit price — never common pricing or other orders.
+    let updatedOrder: {
+      id: number;
+      orderNo: string;
+      buyerId: number;
+      currency: string;
+      unitPrice: number;
+    } | null = null;
+    if (linkCheck.orderRow) {
+      const nextUnitPrice = computeOrderUnitPriceFromCosting({
+        orderCurrency: linkCheck.orderRow.currency,
+        sheetCurrency: String(c.currency ?? 'INR'),
+        sellingPrice: Number(sellingPrice.toFixed(2)),
+        templateJson: serializedTemplateJson,
+      });
+      await db
+        .update(orders)
+        .set({ unitPrice: nextUnitPrice })
+        .where(eq(orders.id, linkCheck.orderRow.id));
+      updatedOrder = {
+        id: linkCheck.orderRow.id,
+        orderNo: linkCheck.orderRow.orderNo,
+        buyerId: linkCheck.orderRow.buyerId,
+        currency: linkCheck.orderRow.currency,
+        unitPrice: nextUnitPrice,
+      };
+    }
+
+    await logActivity(
+      req,
+      'costing',
+      'UPDATE',
+      'costing_sheet',
+      id,
+      `${updated[0].styleNumber} Rev ${updated[0].versionNo}${updatedOrder ? ` → updated Order ${updatedOrder.orderNo} price to ${updatedOrder.currency} ${updatedOrder.unitPrice}` : ''}`,
+    );
+    res.json({ ...updated[0], updatedOrder });
   } catch (err) {
     sendError(res, err, 'Failed to update costing sheet.');
   }
@@ -3675,6 +4161,7 @@ app.delete('/api/trims-approvals/:id', requireAuth, async (req: AuthRequest, res
 
 // ================= SAMPLES =================
 app.get('/api/samples', requireAuth, async (req: AuthRequest, res) => {
+  if (denySupplier(req, res)) return;
   try {
     const scopedBuyer = getScopedBuyerId(req);
     if (scopedBuyer === 'none') {
@@ -4268,6 +4755,7 @@ app.delete('/api/quality/:id', requireAuth, async (req: AuthRequest, res) => {
 
 // ================= SHIPMENTS =================
 app.get('/api/shipments', requireAuth, async (req: AuthRequest, res) => {
+  if (denySupplier(req, res)) return;
   try {
     const scopedBuyer = getScopedBuyerId(req);
     if (scopedBuyer === 'none') {
@@ -5067,7 +5555,7 @@ app.get('/api/admin', requireAuth, async (req: AuthRequest, res) => {
   if (!(await checkPermission(req, res, 'admin', 'canView'))) return;
   try {
     await ensureRolePermissionsSeeded();
-    const [allUsers, allBuyers, perms, logs] = await Promise.all([
+    const [allUsers, allBuyers, allSuppliers, perms, logs] = await Promise.all([
       db.select(publicUserColumns).from(users).orderBy(users.id),
       db
         .select({
@@ -5080,10 +5568,22 @@ app.get('/api/admin', requireAuth, async (req: AuthRequest, res) => {
         })
         .from(buyers)
         .orderBy(buyers.companyName),
+      db
+        .select({
+          id: suppliers.id,
+          supplierCode: suppliers.supplierCode,
+          companyName: suppliers.companyName,
+          category: suppliers.category,
+          contactPerson: suppliers.contactPerson,
+          email: suppliers.email,
+          city: suppliers.city,
+        })
+        .from(suppliers)
+        .orderBy(suppliers.companyName),
       db.select().from(rolePermissions).orderBy(rolePermissions.role, rolePermissions.moduleKey),
       db.select().from(activityLogs).orderBy(desc(activityLogs.id)).limit(100),
     ]);
-    res.json({ users: allUsers, buyers: allBuyers, permissions: perms, activityLogs: logs });
+    res.json({ users: allUsers, buyers: allBuyers, suppliers: allSuppliers, permissions: perms, activityLogs: logs });
   } catch (err) {
     sendError(res, err, 'Failed to fetch admin configuration.');
   }
@@ -5135,10 +5635,21 @@ app.post('/api/admin/users', requireAuth, async (req: AuthRequest, res) => {
     const email = String(body.email ?? `${username}@ayngaranapparels.local`).trim().toLowerCase();
     const department =
       String(body.department ?? '').trim() ||
-      (role === 'Buyer' ? 'Buyer Portal' : role.includes('Merchandis') ? 'Merchandising' : 'Operations');
+      (role === 'Buyer'
+        ? 'Buyer Portal'
+        : role === 'Supplier'
+          ? 'Supplier Portal'
+          : role.includes('Merchandis')
+            ? 'Merchandising'
+            : 'Operations');
     const buyerId = role === 'Buyer' && body.buyerId ? Number(body.buyerId) : null;
     if (role === 'Buyer' && buyerId !== null && (!Number.isInteger(buyerId) || buyerId <= 0)) {
       res.status(400).json({ error: 'Invalid buyer selection.' });
+      return;
+    }
+    const supplierId = role === 'Supplier' && body.supplierId ? Number(body.supplierId) : null;
+    if (role === 'Supplier' && (!supplierId || !Number.isInteger(supplierId) || supplierId <= 0)) {
+      res.status(400).json({ error: 'Please select a Supplier to link this Supplier Portal login.' });
       return;
     }
 
@@ -5168,6 +5679,30 @@ app.post('/api/admin/users', requireAuth, async (req: AuthRequest, res) => {
       }
     }
 
+    // Enforce 1 dedicated login per Supplier
+    if (role === 'Supplier' && supplierId) {
+      const [supExists] = await db
+        .select({ id: suppliers.id })
+        .from(suppliers)
+        .where(eq(suppliers.id, supplierId))
+        .limit(1);
+      if (!supExists) {
+        res.status(400).json({ error: 'Selected supplier does not exist.' });
+        return;
+      }
+      const existingForSupplier = await db
+        .select({ id: users.id, username: users.username })
+        .from(users)
+        .where(and(eq(users.role, 'Supplier'), eq(users.supplierId, supplierId)))
+        .limit(1);
+      if (existingForSupplier.length > 0) {
+        res.status(409).json({
+          error: `This supplier already has a dedicated login (${existingForSupplier[0].username || 'User #' + existingForSupplier[0].id}). Edit or reset that account instead.`,
+        });
+        return;
+      }
+    }
+
     const uid = `local_${crypto.randomBytes(12).toString('hex')}`;
     const [created] = await db
       .insert(users)
@@ -5180,6 +5715,7 @@ app.post('/api/admin/users', requireAuth, async (req: AuthRequest, res) => {
         role,
         department,
         buyerId,
+        supplierId,
         authProvider: 'local',
         isActive: body.isActive !== false,
       })
@@ -5191,7 +5727,7 @@ app.post('/api/admin/users', requireAuth, async (req: AuthRequest, res) => {
       'CREATE_USER',
       'user',
       created.id,
-      `Created ${role} login: ${username}${buyerId ? ` (Buyer #${buyerId})` : ''}`,
+      `Created ${role} login: ${username}${buyerId ? ` (Buyer #${buyerId})` : ''}${supplierId ? ` (Supplier #${supplierId})` : ''}`,
     );
 
     res.status(201).json({
@@ -5398,7 +5934,7 @@ app.put('/api/admin/users/:id', requireAuth, async (req: AuthRequest, res) => {
       return;
     }
 
-    const { role, department, isActive, fullName, email, username, buyerId, password } = req.body ?? {};
+    const { role, department, isActive, fullName, email, username, buyerId, supplierId, password } = req.body ?? {};
     const nextRole = role ? String(role) : existing.role;
     if (!(ERP_ROLES as readonly string[]).includes(nextRole)) {
       res.status(400).json({ error: 'Please select a valid ERP role.' });
@@ -5472,6 +6008,33 @@ app.put('/api/admin/users/:id', requireAuth, async (req: AuthRequest, res) => {
       }
     }
 
+    const nextSupplierId =
+      nextRole === 'Supplier'
+        ? supplierId !== undefined
+          ? supplierId
+            ? Number(supplierId)
+            : null
+          : existing.supplierId
+        : null;
+
+    if (nextRole === 'Supplier') {
+      if (!nextSupplierId || !Number.isInteger(nextSupplierId) || nextSupplierId <= 0) {
+        res.status(400).json({ error: 'Please select a Supplier to link this Supplier Portal login.' });
+        return;
+      }
+      const dupSupplier = await db
+        .select({ id: users.id, username: users.username })
+        .from(users)
+        .where(sql`${users.role} = 'Supplier' AND ${users.supplierId} = ${nextSupplierId} AND ${users.id} <> ${id}`)
+        .limit(1);
+      if (dupSupplier.length > 0) {
+        res.status(409).json({
+          error: `This supplier is already assigned to login "${dupSupplier[0].username || 'User #' + dupSupplier[0].id}".`,
+        });
+        return;
+      }
+    }
+
     const updateSet: Partial<typeof users.$inferInsert> = {
       role: nextRole,
       department: department !== undefined ? String(department) : existing.department,
@@ -5480,6 +6043,7 @@ app.put('/api/admin/users/:id', requireAuth, async (req: AuthRequest, res) => {
       email: email !== undefined ? String(email).trim().toLowerCase() : existing.email,
       username: nextUsername,
       buyerId: nextBuyerId,
+      supplierId: nextSupplierId,
       updatedAt: new Date(),
     };
 
