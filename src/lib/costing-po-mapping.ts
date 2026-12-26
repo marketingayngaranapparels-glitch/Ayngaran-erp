@@ -421,19 +421,487 @@ export function buildCostingLineCaps(
   return caps;
 }
 
+export interface BudgetSheetLineItem {
+  key: string;
+  bucket: CostBucketKey;
+  group: 'Fabric' | 'Fabric Process' | 'Trims' | 'Print & Emb' | 'CMT / Process' | 'Other';
+  label: string;
+  unit: 'kg' | 'pc';
+  costingRate: number;
+  costingQty: number;
+  costingAmountInr: number;
+  fixedRate: number;
+  fixedQty: number;
+  fixedBudgetInr: number;
+  remarks: string;
+  topQty?: number;
+  topRate?: number;
+  bottomQty?: number;
+  bottomRate?: number;
+  costingTopRate?: number;
+  costingBottomRate?: number;
+}
+
+const DEFAULT_PROCESS_LIST = [
+  'Knitt',
+  'H Set',
+  'Dyeing',
+  'Comp',
+  'Aop',
+  'Stend',
+  'Wash',
+  'O/Comp',
+  'CPL',
+];
+
+const DEFAULT_TRIMS_LIST = [
+  'min size',
+  'Size',
+  'wcl',
+  'Pri tag',
+  'Tab',
+  'Poly',
+  'Carton',
+  'N Tape',
+  's thread',
+  'back lab',
+  'TISSUE',
+  'Elastic',
+  'Rope',
+];
+
+const DEFAULT_CMT_LIST = [
+  'cutt',
+  'str',
+  'PT',
+  'sing',
+  'check',
+  'iron',
+  'packing',
+  'Fusing',
+  'Others',
+];
+
+/**
+ * Extracts every single itemized cost row from a Costing Sheet for the separate
+ * Fixed Budget Sheet — including Yarn, ALL fabric processes (Knitt, H Set,
+ * Dyeing, Comp, Aop, Stend, Wash, O/Comp, CPL), ALL trims/labels, ALL CMT stages,
+ * and Print/Emb/FOB/Testing — keeping 0-rate rows editable and preserving Top/Bottom
+ * rates WITHOUT double-counting "Fabric (All-In)".
+ */
+export function buildBudgetSheetRefLines(
+  sheet: CostingSheetLike | null,
+  fallbackOrderQty = 0,
+  fxToInr = 1,
+): { lines: BudgetSheetLineItem[]; topWtKg: number; bottomWtKg: number; orderQty: number } {
+  const orderQty = Math.max(n(sheet?.orderQty || fallbackOrderQty), 1);
+  if (!sheet) {
+    const lines: BudgetSheetLineItem[] = [
+      {
+        key: 'process:yarn',
+        bucket: 'fabric',
+        group: 'Fabric Process',
+        label: 'Yarn',
+        unit: 'kg',
+        costingRate: 0,
+        costingQty: 0,
+        costingAmountInr: 0,
+        fixedRate: 0,
+        fixedQty: 0,
+        fixedBudgetInr: 0,
+        remarks: '',
+        topQty: 0,
+        topRate: 0,
+        bottomQty: 0,
+        bottomRate: 0,
+        costingTopRate: 0,
+        costingBottomRate: 0,
+      },
+      ...DEFAULT_PROCESS_LIST.map((label) => ({
+        key: `process:${slugKey(label)}`,
+        bucket: 'fabric' as const,
+        group: 'Fabric Process' as const,
+        label,
+        unit: 'kg' as const,
+        costingRate: 0,
+        costingQty: 0,
+        costingAmountInr: 0,
+        fixedRate: 0,
+        fixedQty: 0,
+        fixedBudgetInr: 0,
+        remarks: '',
+        topQty: 0,
+        topRate: 0,
+        bottomQty: 0,
+        bottomRate: 0,
+        costingTopRate: 0,
+        costingBottomRate: 0,
+      })),
+      ...DEFAULT_TRIMS_LIST.map((label) => ({
+        key: `trim:${slugKey(label)}`,
+        bucket: 'trims' as const,
+        group: 'Trims' as const,
+        label,
+        unit: 'pc' as const,
+        costingRate: 0,
+        costingQty: orderQty,
+        costingAmountInr: 0,
+        fixedRate: 0,
+        fixedQty: orderQty,
+        fixedBudgetInr: 0,
+        remarks: '',
+      })),
+      ...DEFAULT_CMT_LIST.map((label) => ({
+        key: `cmt:${slugKey(label)}`,
+        bucket: 'mfg' as const,
+        group: 'CMT / Process' as const,
+        label,
+        unit: 'pc' as const,
+        costingRate: 0,
+        costingQty: orderQty,
+        costingAmountInr: 0,
+        fixedRate: 0,
+        fixedQty: orderQty,
+        fixedBudgetInr: 0,
+        remarks: '',
+        topQty: orderQty,
+        topRate: 0,
+        bottomQty: orderQty,
+        bottomRate: 0,
+        costingTopRate: 0,
+        costingBottomRate: 0,
+      })),
+      {
+        key: 'print:print',
+        bucket: 'printing',
+        group: 'Print & Emb',
+        label: 'PRINT',
+        unit: 'pc',
+        costingRate: 0,
+        costingQty: orderQty,
+        costingAmountInr: 0,
+        fixedRate: 0,
+        fixedQty: orderQty,
+        fixedBudgetInr: 0,
+        remarks: '',
+      },
+      {
+        key: 'print:emb',
+        bucket: 'printing',
+        group: 'Print & Emb',
+        label: 'Embroidery',
+        unit: 'pc',
+        costingRate: 0,
+        costingQty: orderQty,
+        costingAmountInr: 0,
+        fixedRate: 0,
+        fixedQty: orderQty,
+        fixedBudgetInr: 0,
+        remarks: '',
+      },
+      {
+        key: 'other:fob',
+        bucket: 'other',
+        group: 'Other',
+        label: 'FOB / Logistics',
+        unit: 'pc',
+        costingRate: 0,
+        costingQty: orderQty,
+        costingAmountInr: 0,
+        fixedRate: 0,
+        fixedQty: orderQty,
+        fixedBudgetInr: 0,
+        remarks: '',
+      },
+      {
+        key: 'other:testing',
+        bucket: 'other',
+        group: 'Other',
+        label: 'Testing / Lab',
+        unit: 'pc',
+        costingRate: 0,
+        costingQty: orderQty,
+        costingAmountInr: 0,
+        fixedRate: 0,
+        fixedQty: orderQty,
+        fixedBudgetInr: 0,
+        remarks: '',
+      },
+    ];
+    return { lines, topWtKg: 0, bottomWtKg: 0, orderQty };
+  }
+
+  const factor = fxToInr > 0 ? fxToInr : toInrFactor(sheet.currency);
+  const parsedTpl = parseCostingTemplateJson(sheet.templateJson);
+  const tpl: CostingTemplateData =
+    parsedTpl ??
+    legacySheetToTemplate({
+      styleNumber: sheet.styleNumber,
+      orderQty: sheet.orderQty || fallbackOrderQty,
+      profitMarginPct: sheet.profitMarginPct,
+      fabricItems: safeParseArray(sheet.fabricItemsJson),
+      trimsItems: safeParseArray(sheet.trimsItemsJson),
+      printingItems: safeParseArray(sheet.printingItemsJson),
+      manufacturingItems: safeParseArray(sheet.manufacturingItemsJson),
+      otherCosts: safeParseArray(sheet.otherCostsJson),
+    });
+
+  const calc = computeCostingTemplate(tpl);
+  const topWtKg = round2(Math.max(calc.wtKgsTop, calc.qtyKgsTop));
+  const bottomWtKg = round2(Math.max(calc.wtKgsBottom, calc.qtyKgsBottom));
+  const qty = Math.max(n(tpl.qtyTop || sheet.orderQty || fallbackOrderQty), 1);
+  const usedKeys = new Set<string>();
+  const uniqKey = (base: string) => {
+    let k = base;
+    let i = 1;
+    while (usedKeys.has(k)) {
+      k = `${base}-${i++}`;
+    }
+    usedKeys.add(k);
+    return k;
+  };
+
+  const lines: BudgetSheetLineItem[] = [];
+
+  // 1. Yarn line (Top & Bottom kg + rate)
+  const yarnTopRate = round2(n(tpl.yarnTop) * factor);
+  const yarnBotRate = round2(n(tpl.yarnBottom) * factor);
+  const yarnQty = round2(topWtKg + bottomWtKg);
+  const yarnAmt = round2(topWtKg * yarnTopRate + bottomWtKg * yarnBotRate);
+  const yarnMaxRate = Math.max(yarnTopRate, yarnBotRate);
+  const yarnLabel = tpl.yarnLabel?.trim() ? `Yarn (${tpl.yarnLabel.trim()})` : 'Yarn';
+  lines.push({
+    key: uniqKey('process:yarn'),
+    bucket: 'fabric',
+    group: 'Fabric Process',
+    label: yarnLabel,
+    unit: 'kg',
+    costingRate: yarnMaxRate,
+    costingQty: yarnQty,
+    costingAmountInr: yarnAmt,
+    fixedRate: yarnMaxRate,
+    fixedQty: yarnQty,
+    fixedBudgetInr: yarnAmt,
+    remarks: '',
+    topQty: topWtKg,
+    topRate: yarnTopRate,
+    bottomQty: bottomWtKg,
+    bottomRate: yarnBotRate,
+    costingTopRate: yarnTopRate,
+    costingBottomRate: yarnBotRate,
+  });
+
+  // 2. ALL Fabric Process lines (include even 0-rate rows like H Set, Aop, Wash, O/Comp)
+  const procRows = Array.isArray(tpl.processRows) && tpl.processRows.length > 0
+    ? tpl.processRows
+    : DEFAULT_PROCESS_LIST.map((label) => ({ label, top: 0, bottom: 0 }));
+
+  for (const proc of procRows) {
+    const label = (proc.label || '').trim();
+    if (!label) continue;
+    const tRate = round2(n(proc.top) * factor);
+    const bRate = round2(n(proc.bottom) * factor);
+    const tQ = topWtKg;
+    const bQ = bottomWtKg;
+    const totalWt = round2(tQ + bQ);
+    const amt = round2(tQ * tRate + bQ * bRate);
+    const maxRate = Math.max(tRate, bRate);
+    lines.push({
+      key: uniqKey(`process:${slugKey(label)}`),
+      bucket: 'fabric',
+      group: 'Fabric Process',
+      label,
+      unit: 'kg',
+      costingRate: maxRate,
+      costingQty: totalWt,
+      costingAmountInr: amt,
+      fixedRate: maxRate,
+      fixedQty: totalWt,
+      fixedBudgetInr: amt,
+      remarks: '',
+      topQty: tQ,
+      topRate: tRate,
+      bottomQty: bQ,
+      bottomRate: bRate,
+      costingTopRate: tRate,
+      costingBottomRate: bRate,
+    });
+  }
+
+  // 3. ALL Trims & Labels lines (include even 0-rate rows like Size, N Tape, Elastic, Rope)
+  const trimRows = Array.isArray(tpl.trimsRows) && tpl.trimsRows.length > 0
+    ? tpl.trimsRows
+    : DEFAULT_TRIMS_LIST.map((label) => ({ label, rate: 0 }));
+
+  for (const tr of trimRows) {
+    const label = (tr.label || '').trim();
+    if (!label) continue;
+    const rate = round2(n(tr.rate) * factor);
+    const amt = round2(rate * qty);
+    lines.push({
+      key: uniqKey(`trim:${slugKey(label)}`),
+      bucket: 'trims',
+      group: 'Trims',
+      label,
+      unit: 'pc',
+      costingRate: rate,
+      costingQty: qty,
+      costingAmountInr: amt,
+      fixedRate: rate,
+      fixedQty: qty,
+      fixedBudgetInr: amt,
+      remarks: '',
+    });
+  }
+
+  // 4. ALL CMT / Manufacturing process lines (Top & Bottom per pc — include 0-rate rows!)
+  const cmtRows = Array.isArray(tpl.cmtRows) && tpl.cmtRows.length > 0
+    ? tpl.cmtRows
+    : DEFAULT_CMT_LIST.map((label) => ({ label, top: 0, bottom: 0 }));
+
+  for (const cm of cmtRows) {
+    const label = (cm.label || '').trim();
+    if (!label) continue;
+    const tRate = round2(n(cm.top) * factor);
+    const bRate = round2(n(cm.bottom) * factor);
+    const totalRate = round2(tRate + bRate);
+    const amt = round2(totalRate * qty);
+    lines.push({
+      key: uniqKey(`cmt:${slugKey(label)}`),
+      bucket: 'mfg',
+      group: 'CMT / Process',
+      label,
+      unit: 'pc',
+      costingRate: totalRate,
+      costingQty: qty,
+      costingAmountInr: amt,
+      fixedRate: totalRate,
+      fixedQty: qty,
+      fixedBudgetInr: amt,
+      remarks: '',
+      topQty: qty,
+      topRate: tRate,
+      bottomQty: qty,
+      bottomRate: bRate,
+      costingTopRate: tRate,
+      costingBottomRate: bRate,
+    });
+  }
+
+  // 5. Print & Embroidery (always visible)
+  const printRate = round2(n(tpl.printAmount) * factor);
+  lines.push({
+    key: uniqKey('print:print'),
+    bucket: 'printing',
+    group: 'Print & Emb',
+    label: (tpl.printLabel || 'PRINT').trim(),
+    unit: 'pc',
+    costingRate: printRate,
+    costingQty: qty,
+    costingAmountInr: round2(printRate * qty),
+    fixedRate: printRate,
+    fixedQty: qty,
+    fixedBudgetInr: round2(printRate * qty),
+    remarks: '',
+  });
+  const embRate = round2(n(tpl.embAmount) * factor);
+  lines.push({
+    key: uniqKey('print:emb'),
+    bucket: 'printing',
+    group: 'Print & Emb',
+    label: (tpl.embLabel || 'Embroidery').trim(),
+    unit: 'pc',
+    costingRate: embRate,
+    costingQty: qty,
+    costingAmountInr: round2(embRate * qty),
+    fixedRate: embRate,
+    fixedQty: qty,
+    fixedBudgetInr: round2(embRate * qty),
+    remarks: '',
+  });
+
+  // 6. Other direct cost lines (FOB, Testing, Extras)
+  const fobRate = round2(n(tpl.fobAmount) * factor);
+  lines.push({
+    key: uniqKey('other:fob'),
+    bucket: 'other',
+    group: 'Other',
+    label: 'FOB / Logistics',
+    unit: 'pc',
+    costingRate: fobRate,
+    costingQty: qty,
+    costingAmountInr: round2(fobRate * qty),
+    fixedRate: fobRate,
+    fixedQty: qty,
+    fixedBudgetInr: round2(fobRate * qty),
+    remarks: '',
+  });
+  const testRate = round2(n(tpl.testingAmount) * factor);
+  lines.push({
+    key: uniqKey('other:testing'),
+    bucket: 'other',
+    group: 'Other',
+    label: 'Testing / Lab',
+    unit: 'pc',
+    costingRate: testRate,
+    costingQty: qty,
+    costingAmountInr: round2(testRate * qty),
+    fixedRate: testRate,
+    fixedQty: qty,
+    fixedBudgetInr: round2(testRate * qty),
+    remarks: '',
+  });
+  if (n(tpl.extra1Amount) > 0 || (tpl.extra1Label && tpl.extra1Label.trim() !== '' && tpl.extra1Label.trim() !== 'x')) {
+    const r = round2(n(tpl.extra1Amount) * factor);
+    lines.push({
+      key: uniqKey('other:extra1'),
+      bucket: 'other',
+      group: 'Other',
+      label: (tpl.extra1Label && tpl.extra1Label !== 'x' ? tpl.extra1Label : 'Extra Cost 1').trim(),
+      unit: 'pc',
+      costingRate: r,
+      costingQty: qty,
+      costingAmountInr: round2(r * qty),
+      fixedRate: r,
+      fixedQty: qty,
+      fixedBudgetInr: round2(r * qty),
+      remarks: '',
+    });
+  }
+  if (n(tpl.extra2Amount) > 0 || (tpl.extra2Label && tpl.extra2Label.trim() !== '' && tpl.extra2Label.trim() !== 'x')) {
+    const r = round2(n(tpl.extra2Amount) * factor);
+    lines.push({
+      key: uniqKey('other:extra2'),
+      bucket: 'other',
+      group: 'Other',
+      label: (tpl.extra2Label && tpl.extra2Label !== 'x' ? tpl.extra2Label : 'Extra Cost 2').trim(),
+      unit: 'pc',
+      costingRate: r,
+      costingQty: qty,
+      costingAmountInr: round2(r * qty),
+      fixedRate: r,
+      fixedQty: qty,
+      fixedBudgetInr: round2(r * qty),
+      remarks: '',
+    });
+  }
+
+  return { lines, topWtKg, bottomWtKg, orderQty: qty };
+}
+
 const KEYWORD_ALIASES: Array<{ match: RegExp; prefer: RegExp }> = [
   { match: /knit/i, prefer: /knit/i },
-  { match: /heat\s*set|h\s*set/i, prefer: /h\s*set|heat/i },
+  { match: /heat\s*seat|heat\s*set|h\s*set/i, prefer: /h\s*set|heat/i },
   { match: /dye/i, prefer: /dye/i },
   { match: /o\s*\/?\s*comp/i, prefer: /o\s*\/?\s*comp/i },
   { match: /comp/i, prefer: /^comp|compact/i },
   { match: /aop|all\s*over|rotary/i, prefer: /aop/i },
   { match: /stend|stenter/i, prefer: /stend|stenter/i },
-  { match: /wash|bio/i, prefer: /wash/i },
+  { match: /wash\s*care|care\s*lab|\bwcl\b/i, prefer: /wcl|care/i },
+  { match: /wash|bio/i, prefer: /^wash|bio/i },
   { match: /cpl/i, prefer: /cpl/i },
   { match: /yarn|34s|10s|30s|24s|40s/i, prefer: /yarn/i },
-  { match: /single\s*jersey|terry|fleece|pique|interlock|rib|lycra|body\s*fabric|bottom\s*fabric/i, prefer: /fabric\s*\(all-in\)/i },
-  { match: /wcl|wash\s*care|care\s*label/i, prefer: /wcl|care/i },
+  { match: /single\s*jersey|terry|fleece|pique|interlock|rib|lycra|body\s*fabric|bottom\s*fabric/i, prefer: /fabric\s*\(all-in\)|yarn/i },
   { match: /main\s*size|min\s*size/i, prefer: /min\s*size|main\s*size/i },
   { match: /size\s*label|size\s*sticker|^size$/i, prefer: /^size$/i },
   { match: /pri\s*tag|price\s*tag|hang\s*tag|tag/i, prefer: /pri\s*tag|tag/i },
@@ -441,7 +909,7 @@ const KEYWORD_ALIASES: Array<{ match: RegExp; prefer: RegExp }> = [
   { match: /poly/i, prefer: /poly/i },
   { match: /carton|box|corrugat/i, prefer: /carton/i },
   { match: /n\s*tape|neck\s*tape|twill\s*tape/i, prefer: /n\s*tape|tape/i },
-  { match: /thread|cone/i, prefer: /s\s*thread|thread/i },
+  { match: /sewing\s*thread|s\s*thread|thread|cone/i, prefer: /s\s*thread|thread/i },
   { match: /tissue/i, prefer: /tissue/i },
   { match: /elastic/i, prefer: /elastic/i },
   { match: /rope|draw\s*cord|cord/i, prefer: /rope|cord/i },

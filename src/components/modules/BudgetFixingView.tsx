@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ClipboardCopy,
+  Columns3,
   FileDown,
   FileText,
   GitBranch,
@@ -11,6 +12,7 @@ import {
   RefreshCw,
   Save,
   ShieldAlert,
+  Table2,
   Trash2,
   Unlock,
   Upload,
@@ -86,6 +88,12 @@ interface BudgetSheetLine {
   fixedQty: number;
   fixedBudgetInr: number;
   remarks: string;
+  topQty?: number;
+  topRate?: number;
+  bottomQty?: number;
+  bottomRate?: number;
+  costingTopRate?: number;
+  costingBottomRate?: number;
 }
 
 interface BudgetSheetMeta {
@@ -219,6 +227,11 @@ function buildTemplateFromSheet(
   }
 }
 
+function n(v: unknown): number {
+  const num = Number(v);
+  return Number.isFinite(num) ? Math.max(0, num) : 0;
+}
+
 export function BudgetFixingView({
   canCreate = false,
   canEdit = false,
@@ -242,6 +255,7 @@ export function BudgetFixingView({
   const [filterMode, setFilterMode] = useState<'ALL' | 'BS_LOCKED' | 'BS_DRAFT' | 'COSTING' | 'OVER' | 'MISSING'>('ALL');
   const [selectedOrderId, setSelectedOrderId] = useState<number | null>(null);
   const [workspaceTab, setWorkspaceTab] = useState<'budget' | 'mapping' | 'costing'>('budget');
+  const [sheetViewMode, setSheetViewMode] = useState<'columns' | 'table'>('columns');
 
   // SEPARATE Fixed Budget Sheet state
   const [bsLoading, setBsLoading] = useState(false);
@@ -249,6 +263,8 @@ export function BudgetFixingView({
   const [sourceCostingMeta, setSourceCostingMeta] = useState<SourceCostingMeta | null>(null);
   const [costingRefLines, setCostingRefLines] = useState<BudgetSheetLine[]>([]);
   const [budgetLines, setBudgetLines] = useState<BudgetSheetLine[]>([]);
+  const [topWtKg, setTopWtKg] = useState<number>(0);
+  const [bottomWtKg, setBottomWtKg] = useState<number>(0);
   const [sheetRemarks, setSheetRemarks] = useState('');
   const [groupFilter, setGroupFilter] = useState<'ALL' | BudgetGroup>('ALL');
   const [bsDirty, setBsDirty] = useState(false);
@@ -311,16 +327,25 @@ export function BudgetFixingView({
         const bsJson = await bsRes.json();
         const existingSheet = (bsJson.budgetSheet ?? null) as BudgetSheetMeta | null;
         const refLines = (Array.isArray(bsJson.costingRefLines) ? bsJson.costingRefLines : []) as BudgetSheetLine[];
+        const refMeta = bsJson.refMeta ?? { topWtKg: 0, bottomWtKg: 0 };
         setBudgetSheetMeta(existingSheet);
         setSourceCostingMeta((bsJson.sourceCosting ?? null) as SourceCostingMeta | null);
         setCostingRefLines(refLines);
         setSheetRemarks(existingSheet?.remarks ?? '');
+
         if (existingSheet && Array.isArray(existingSheet.lines) && existingSheet.lines.length > 0) {
           setBudgetLines(existingSheet.lines);
+          const procWithWt = existingSheet.lines.find(
+            (l) => l.group === 'Fabric Process' && ((l.topQty ?? 0) > 0 || (l.bottomQty ?? 0) > 0),
+          );
+          setTopWtKg(procWithWt?.topQty ?? n(refMeta.topWtKg));
+          setBottomWtKg(procWithWt?.bottomQty ?? n(refMeta.bottomWtKg));
           setBsDirty(false);
         } else {
-          // Pre-populate draft rows from the Costing Sheet so user can edit & fix immediately
+          // Pre-populate draft rows from the Costing Sheet (all Yarn/Processes/Trims/Labels/CMT/Print/Emb)
           setBudgetLines(refLines.map((l) => ({ ...l })));
+          setTopWtKg(n(refMeta.topWtKg));
+          setBottomWtKg(n(refMeta.bottomWtKg));
           setBsDirty(false);
         }
       } else {
@@ -328,6 +353,8 @@ export function BudgetFixingView({
         setSourceCostingMeta(null);
         setCostingRefLines([]);
         setBudgetLines([]);
+        setTopWtKg(0);
+        setBottomWtKg(0);
         setSheetRemarks('');
         setBsDirty(false);
       }
@@ -408,6 +435,7 @@ export function BudgetFixingView({
   // Budget Sheet derived permissions & totals
   const isBudgetSheetLocked = Boolean(budgetSheetMeta?.isLocked || budgetSheetMeta?.status === 'Fixed');
   const canEditBudgetSheet = Boolean(selectedRow && (canEdit || canCreate) && (!isBudgetSheetLocked || isAdmin));
+  const liveOrderQty = Math.max(1, Number(selectedRow?.orderQty || templateData.qtyTop || 1));
 
   const groupCounts = useMemo(() => {
     const counts: Record<string, number> = { ALL: budgetLines.length };
@@ -416,6 +444,26 @@ export function BudgetFixingView({
       counts[l.group] = (counts[l.group] ?? 0) + 1;
     }
     return counts;
+  }, [budgetLines]);
+
+  // Split lines into the 4 side-by-side columns matching the attached Excel sheet
+  const columnBuckets = useMemo(() => {
+    const fabricProcess: Array<{ line: BudgetSheetLine; index: number }> = [];
+    const trims: Array<{ line: BudgetSheetLine; index: number }> = [];
+    const cmt: Array<{ line: BudgetSheetLine; index: number }> = [];
+    const printOther: Array<{ line: BudgetSheetLine; index: number }> = [];
+    budgetLines.forEach((line, index) => {
+      if (line.group === 'Fabric Process' || line.group === 'Fabric') {
+        fabricProcess.push({ line, index });
+      } else if (line.group === 'Trims') {
+        trims.push({ line, index });
+      } else if (line.group === 'CMT / Process') {
+        cmt.push({ line, index });
+      } else {
+        printOther.push({ line, index });
+      }
+    });
+    return { fabricProcess, trims, cmt, printOther };
   }, [budgetLines]);
 
   const groupTotals = useMemo(() => {
@@ -427,18 +475,52 @@ export function BudgetFixingView({
       'CMT / Process': 0,
       Other: 0,
     };
+    const refByGroup: Record<BudgetGroup, number> = {
+      Fabric: 0,
+      'Fabric Process': 0,
+      Trims: 0,
+      'Print & Emb': 0,
+      'CMT / Process': 0,
+      Other: 0,
+    };
     let grandFixed = 0;
     let grandCostingRef = 0;
+    let fabricTopRateSum = 0;
+    let fabricBotRateSum = 0;
+    let trimsPerPc = 0;
+    let cmtTopSum = 0;
+    let cmtBotSum = 0;
+
     for (const l of budgetLines) {
       totals[l.group] = Number(((totals[l.group] ?? 0) + l.fixedBudgetInr).toFixed(2));
+      refByGroup[l.group] = Number(((refByGroup[l.group] ?? 0) + l.costingAmountInr).toFixed(2));
       grandFixed += l.fixedBudgetInr;
       grandCostingRef += l.costingAmountInr;
+      if (l.group === 'Fabric Process' || l.group === 'Fabric') {
+        fabricTopRateSum += l.topRate ?? l.fixedRate ?? 0;
+        fabricBotRateSum += l.bottomRate ?? 0;
+      } else if (l.group === 'Trims') {
+        trimsPerPc += l.fixedRate ?? 0;
+      } else if (l.group === 'CMT / Process') {
+        cmtTopSum += l.topRate ?? l.fixedRate ?? 0;
+        cmtBotSum += l.bottomRate ?? 0;
+      }
     }
     return {
       byGroup: totals,
+      refByGroup,
       grandFixed: Number(grandFixed.toFixed(2)),
       grandCostingRef: Number(grandCostingRef.toFixed(2)),
       diff: Number((grandFixed - grandCostingRef).toFixed(2)),
+      fabricTopRateSum: Number(fabricTopRateSum.toFixed(2)),
+      fabricBotRateSum: Number(fabricBotRateSum.toFixed(2)),
+      trimsPerPc: Number(trimsPerPc.toFixed(2)),
+      cmtTopSum: Number(cmtTopSum.toFixed(2)),
+      cmtBotSum: Number(cmtBotSum.toFixed(2)),
+      printOtherTotal: Number((totals['Print & Emb'] + totals.Other).toFixed(2)),
+      printOtherRef: Number((refByGroup['Print & Emb'] + refByGroup.Other).toFixed(2)),
+      fabCombined: Number((totals['Fabric Process'] + totals.Fabric).toFixed(2)),
+      fabCombinedRef: Number((refByGroup['Fabric Process'] + refByGroup.Fabric).toFixed(2)),
     };
   }, [budgetLines]);
 
@@ -449,8 +531,6 @@ export function BudgetFixingView({
       .filter(({ line }) => line.group === groupFilter);
   }, [budgetLines, groupFilter]);
 
-  const liveOrderQty = Math.max(1, Number(selectedRow?.orderQty || templateData.qtyTop || 1));
-
   // Source Costing Sheet derived permissions & live calc
   const isCostingLocked = Boolean(selectedSheet?.isLocked || selectedSheet?.status === 'Approved');
   const canModifyCosting = Boolean(
@@ -459,6 +539,31 @@ export function BudgetFixingView({
   const liveCalc = useMemo(() => computeCostingTemplate(templateData), [templateData]);
 
   // --- Separate Fixed Budget Sheet handlers ---
+  function applyFabricWeights(nextTopWt: number, nextBotWt: number) {
+    const tW = n(nextTopWt);
+    const bW = n(nextBotWt);
+    setTopWtKg(tW);
+    setBottomWtKg(bW);
+    setBudgetLines((prev) =>
+      prev.map((row) => {
+        if (row.group !== 'Fabric Process') return row;
+        const tR = n(row.topRate ?? row.fixedRate);
+        const bR = n(row.bottomRate ?? 0);
+        return {
+          ...row,
+          topQty: tW,
+          bottomQty: bW,
+          topRate: tR,
+          bottomRate: bR,
+          fixedQty: Number((tW + bW).toFixed(3)),
+          fixedRate: Number(Math.max(tR, bR).toFixed(4)),
+          fixedBudgetInr: Number((tW * tR + bW * bR).toFixed(2)),
+        };
+      }),
+    );
+    setBsDirty(true);
+  }
+
   function updateBudgetLine(index: number, patch: Partial<BudgetSheetLine>) {
     setBudgetLines((prev) =>
       prev.map((row, idx) => {
@@ -467,20 +572,52 @@ export function BudgetFixingView({
         if (patch.group !== undefined) {
           next.bucket = groupToBucket(patch.group);
         }
+
+        const isTopBotEdit =
+          patch.topRate !== undefined ||
+          patch.bottomRate !== undefined ||
+          patch.topQty !== undefined ||
+          patch.bottomQty !== undefined;
+
+        if (isTopBotEdit && next.group === 'Fabric Process') {
+          const tQ = n(next.topQty ?? topWtKg);
+          const bQ = n(next.bottomQty ?? bottomWtKg);
+          const tR = n(next.topRate ?? 0);
+          const bR = n(next.bottomRate ?? 0);
+          next.topQty = tQ;
+          next.bottomQty = bQ;
+          next.topRate = tR;
+          next.bottomRate = bR;
+          next.fixedQty = Number((tQ + bQ).toFixed(3));
+          next.fixedRate = Number(Math.max(tR, bR).toFixed(4));
+          next.fixedBudgetInr = Number((tQ * tR + bQ * bR).toFixed(2));
+          return next;
+        }
+
+        if (isTopBotEdit && next.group === 'CMT / Process') {
+          const q = n(next.fixedQty > 0 ? next.fixedQty : liveOrderQty);
+          const tR = n(next.topRate ?? 0);
+          const bR = n(next.bottomRate ?? 0);
+          next.topQty = q;
+          next.bottomQty = q;
+          next.topRate = tR;
+          next.bottomRate = bR;
+          next.fixedQty = q;
+          next.fixedRate = Number((tR + bR).toFixed(4));
+          next.fixedBudgetInr = Number((q * (tR + bR)).toFixed(2));
+          return next;
+        }
+
         if (patch.fixedQty !== undefined || patch.fixedRate !== undefined) {
-          const q = Math.max(0, Number(next.fixedQty) || 0);
-          const r = Math.max(0, Number(next.fixedRate) || 0);
+          const q = n(next.fixedQty);
+          const r = n(next.fixedRate);
           next.fixedQty = q;
           next.fixedRate = r;
           next.fixedBudgetInr = q > 0 && r > 0 ? Number((q * r).toFixed(2)) : next.fixedBudgetInr;
         } else if (patch.fixedBudgetInr !== undefined) {
-          const amt = Math.max(0, Number(patch.fixedBudgetInr) || 0);
+          const amt = n(next.fixedBudgetInr);
           next.fixedBudgetInr = Number(amt.toFixed(2));
-          if (next.fixedQty > 0) {
-            next.fixedRate = Number((amt / next.fixedQty).toFixed(4));
-          } else {
-            next.fixedRate = 0;
-          }
+          next.fixedRate = next.fixedQty > 0 ? Number((amt / next.fixedQty).toFixed(4)) : 0;
         }
         return next;
       }),
@@ -488,22 +625,42 @@ export function BudgetFixingView({
     setBsDirty(true);
   }
 
-  function addBudgetLine() {
-    const group: BudgetGroup = groupFilter === 'ALL' ? 'Trims' : groupFilter;
+  function addLineForGroup(group: BudgetGroup) {
+    const isFabProc = group === 'Fabric Process';
+    const isCmt = group === 'CMT / Process';
     const key = `custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const newLine: BudgetSheetLine = {
       key,
       bucket: groupToBucket(group),
       group,
       label: '',
-      unit: group === 'Fabric' || group === 'Fabric Process' ? 'kg' : 'pc',
+      unit: isFabProc || group === 'Fabric' ? 'kg' : 'pc',
       costingRate: 0,
-      costingQty: 0,
+      costingQty: isFabProc ? Number((topWtKg + bottomWtKg).toFixed(2)) : liveOrderQty,
       costingAmountInr: 0,
       fixedRate: 0,
-      fixedQty: group === 'Fabric' || group === 'Fabric Process' ? 0 : liveOrderQty,
+      fixedQty: isFabProc ? Number((topWtKg + bottomWtKg).toFixed(2)) : liveOrderQty,
       fixedBudgetInr: 0,
       remarks: '',
+      ...(isFabProc
+        ? {
+            topQty: topWtKg,
+            topRate: 0,
+            bottomQty: bottomWtKg,
+            bottomRate: 0,
+            costingTopRate: 0,
+            costingBottomRate: 0,
+          }
+        : isCmt
+          ? {
+              topQty: liveOrderQty,
+              topRate: 0,
+              bottomQty: liveOrderQty,
+              bottomRate: 0,
+              costingTopRate: 0,
+              costingBottomRate: 0,
+            }
+          : {}),
     };
     setBudgetLines((prev) => [...prev, newLine]);
     setBsDirty(true);
@@ -516,14 +673,21 @@ export function BudgetFixingView({
 
   function loadAllFromCosting() {
     if (!costingRefLines.length) {
-      setError('No saved Costing Sheet lines found for this order yet. Create or upload a costing sheet in the "Source Costing Sheet" tab, or click "+ Add Line" to enter budgets directly.');
+      setError('No saved Costing Sheet lines found for this order yet. Add lines directly in each column below or upload a PDF in the "Source Costing Sheet" tab.');
       return;
     }
     setError('');
     setBudgetLines(costingRefLines.map((l) => ({ ...l })));
+    const procWithWt = costingRefLines.find(
+      (l) => l.group === 'Fabric Process' && ((l.topQty ?? 0) > 0 || (l.bottomQty ?? 0) > 0),
+    );
+    if (procWithWt) {
+      setTopWtKg(procWithWt.topQty ?? 0);
+      setBottomWtKg(procWithWt.bottomQty ?? 0);
+    }
     setBsDirty(true);
     setNotice(
-      `Loaded ${costingRefLines.length} line item(s) from the Costing Sheet (Rev ${sourceCostingMeta?.versionNo ?? '—'}) into your separate Fixed Budget Sheet. Edit any price/qty and click "Save & Fix Budget" to lock for POs.`,
+      `Loaded all ${costingRefLines.length} separate rows (Yarn, Knitt, H Set, Dyeing, Comp, Aop, Stend, Wash, O/Comp, CPL, all Trims/Labels, all CMT, Print & Emb) from Costing Sheet${sourceCostingMeta ? ` Rev v${sourceCostingMeta.versionNo}` : ''}. Edit any cost and click "Save & Fix Budget" to lock for Purchase Orders.`,
     );
   }
 
@@ -541,7 +705,7 @@ export function BudgetFixingView({
     if (!selectedRow) return;
     const cleaned = cleanLinesForSubmit();
     if (!cleaned.length) {
-      setError('Please enter at least one fabric, trim, or process line item before saving.');
+      setError('Please enter at least one yarn, fabric process, trim, label, or CMT line item before saving.');
       return;
     }
     setBsSaving(true);
@@ -599,7 +763,7 @@ export function BudgetFixingView({
         return;
       }
       setNotice(
-        `Fixed Budget Sheet LOCKED for ${selectedRow.orderNo} (${cleaned.length} lines · ${formatCurrency(json.totalBudgetInr ?? 0, 'INR')}). All Purchase Orders now map to and enforce these exact fixed prices.`,
+        `Fixed Budget Sheet LOCKED for ${selectedRow.orderNo} (${cleaned.length} lines · ${formatCurrency(json.totalBudgetInr ?? 0, 'INR')}). Every Purchase Order now maps to and enforces these exact fixed rates.`,
       );
       setBsDirty(false);
       await loadAll(selectedRow.orderId);
@@ -641,8 +805,10 @@ export function BudgetFixingView({
         group: l.group,
         item: l.label,
         unit: l.unit,
-        costingQty: l.costingQty,
-        costingRateInr: l.costingRate,
+        topQty: l.topQty ?? '',
+        topRateInr: l.topRate ?? '',
+        bottomQty: l.bottomQty ?? '',
+        bottomRateInr: l.bottomRate ?? '',
         costingAmountInr: l.costingAmountInr,
         fixedQty: l.fixedQty,
         fixedRateInr: l.fixedRate,
@@ -752,7 +918,7 @@ export function BudgetFixingView({
         return;
       }
       setCostingDirty(false);
-      setNotice(`Saved source costing sheet for ${selectedRow.orderNo}. You can load its lines into the Fixed Budget Sheet anytime.`);
+      setNotice(`Saved source costing sheet for ${selectedRow.orderNo}. You can load all its separate rows into the Fixed Budget Sheet anytime.`);
       await loadAll(selectedRow.orderId);
       await loadOrderBudgetAndSheet(selectedRow.orderId);
     } finally {
@@ -807,7 +973,7 @@ export function BudgetFixingView({
     <div className="space-y-5">
       <PageHeader
         title="Budget Fixing"
-        subtitle="Maintain a separate Fixed Budget Sheet for each buyer order covering all Fabric, Fabric Process, Trims, Accessories, Print & Emb, and CMT process rates. Locking it enforces exact line-by-line caps inside Purchase Orders."
+        subtitle="Separate Fixed Budget Sheet organized in clear columns for Yarn & Fabric Processes (Knitting, Heat Setting, Dyeing, Compacting, Stenter, Wash), all Trims & Labels, CMT stages, and Print/Emb — enforced automatically inside Purchase Orders."
         actions={
           <>
             <button
@@ -910,7 +1076,7 @@ export function BudgetFixingView({
             description="Create a buyer order first, or clear the search filter."
           />
         ) : (
-          <div className="overflow-x-auto max-h-[250px] overflow-y-auto">
+          <div className="overflow-x-auto max-h-[240px] overflow-y-auto">
             <table className="w-full text-sm">
               <thead className="bg-slate-50 text-xs font-medium text-slate-500 border-b border-slate-200 sticky top-0 z-10">
                 <tr>
@@ -936,17 +1102,17 @@ export function BudgetFixingView({
                         selected ? 'bg-teal-50 font-medium' : 'hover:bg-slate-50'
                       }`}
                     >
-                      <td className="px-4 py-2.5 text-xs">
+                      <td className="px-4 py-2 text-xs">
                         <div className="font-semibold text-[#0F223D]">{r.buyerName || '—'}</div>
                         <div className="font-mono text-[11px] text-slate-500">
                           {r.orderNo}{r.buyerPoNumber ? ` · PO ${r.buyerPoNumber}` : ''}
                         </div>
                       </td>
-                      <td className="px-4 py-2.5 text-xs">
+                      <td className="px-4 py-2 text-xs">
                         <div className="text-slate-800">{r.styleNumber}</div>
                         <div className="font-mono text-[11px] text-slate-500">{formatNumber(r.orderQty)} pcs</div>
                       </td>
-                      <td className="px-4 py-2.5 text-xs">
+                      <td className="px-4 py-2 text-xs">
                         <div className="flex flex-wrap items-center gap-1.5">
                           {r.budgetSheetLocked ? (
                             <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
@@ -970,19 +1136,19 @@ export function BudgetFixingView({
                           )}
                         </div>
                       </td>
-                      <td className="px-4 py-2.5 text-right font-mono text-xs text-slate-600">
+                      <td className="px-4 py-2 text-right font-mono text-xs text-slate-600">
                         {r.budgetLineCount ?? 0}
                       </td>
-                      <td className="px-4 py-2.5 text-right font-mono text-xs font-semibold text-[#0F223D]">
+                      <td className="px-4 py-2 text-right font-mono text-xs font-semibold text-[#0F223D]">
                         {formatCurrency(r.fixedTotalInr, 'INR')}
                       </td>
-                      <td className="px-4 py-2.5 text-right font-mono text-xs text-slate-700">
+                      <td className="px-4 py-2 text-right font-mono text-xs text-slate-700">
                         {formatCurrency(r.committedPoInr, 'INR')}
                       </td>
-                      <td className="px-4 py-2.5 text-right font-mono text-xs text-[#0F766E] font-medium">
+                      <td className="px-4 py-2 text-right font-mono text-xs text-[#0F766E] font-medium">
                         {formatCurrency(r.remainingInr, 'INR')}
                       </td>
-                      <td className={`px-4 py-2.5 text-right font-mono text-xs font-semibold ${isOver ? 'text-rose-700' : 'text-emerald-700'}`}>
+                      <td className={`px-4 py-2 text-right font-mono text-xs font-semibold ${isOver ? 'text-rose-700' : 'text-emerald-700'}`}>
                         {r.hasFixedCost ? `${r.varianceInr > 0 ? '+' : ''}${formatCurrency(r.varianceInr, 'INR')}` : '—'}
                       </td>
                     </tr>
@@ -994,7 +1160,7 @@ export function BudgetFixingView({
         )}
       </div>
 
-      {/* DEDICATED FIXED BUDGET SHEET WORKSPACE */}
+      {/* DEDICATED SEPARATE MULTI-COLUMN FIXED BUDGET SHEET WORKSPACE */}
       {selectedRow && (
         <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
           {/* Dark Navy Header */}
@@ -1017,7 +1183,7 @@ export function BudgetFixingView({
                   </span>
                 ) : (
                   <span className="text-[11px] bg-slate-600 text-white px-2 py-0.5 rounded font-semibold">
-                    Not Saved Yet (Preview from Costing)
+                    Separate Sheet · Not Saved Yet
                   </span>
                 )}
               </div>
@@ -1029,7 +1195,7 @@ export function BudgetFixingView({
                   </strong>
                 </span>
                 <span>
-                  Per pc:{' '}
+                  Direct Cost / pc:{' '}
                   <strong className="text-white font-mono">
                     ₹{(groupTotals.grandFixed / liveOrderQty).toFixed(2)}
                   </strong>
@@ -1213,68 +1379,50 @@ export function BudgetFixingView({
                   {isBudgetSheetLocked && !isAdmin ? (
                     <div className="p-3 rounded-md bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
                       <Lock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                      This separate Fixed Budget Sheet is <strong>Locked</strong> and actively enforced inside Purchase Orders. Contact Managing Director / Admin to unlock for revisions.
+                      This separate Fixed Budget Sheet is <strong>Locked</strong> and enforced on every Purchase Order. Contact Managing Director / Admin to unlock for revisions.
                     </div>
                   ) : !budgetSheetMeta && costingRefLines.length > 0 ? (
-                    <div className="p-3 rounded-md bg-sky-50 border border-sky-200 text-xs text-sky-900 flex flex-wrap items-center justify-between gap-2">
-                      <span>
-                        Showing <strong>{costingRefLines.length} lines</strong> pre-loaded from Costing Sheet{' '}
-                        {sourceCostingMeta ? `(Rev v${sourceCostingMeta.versionNo})` : ''}. Editing prices here will{' '}
-                        <strong>NOT</strong> alter the Costing Sheet — click <strong>Save Draft Sheet</strong> or{' '}
-                        <strong>Save &amp; Fix Budget</strong> to store and lock these caps for POs.
-                      </span>
+                    <div className="p-3 rounded-md bg-sky-50 border border-sky-200 text-xs text-sky-900">
+                      Every row from Costing Sheet {sourceCostingMeta ? `(Rev v${sourceCostingMeta.versionNo})` : ''} — including <strong>Yarn, Knitting, Heat Setting, Dyeing, Compacting, AOP, Stenter, Wash, O/Comp, CPL, all Trims &amp; Labels, CMT, Print &amp; Emb</strong> — is loaded into separate columns below. Editing here does <strong>NOT</strong> change the Costing Sheet. Click <strong>Save &amp; Fix Budget</strong> to lock these exact rates for Purchase Orders.
                     </div>
                   ) : null}
 
-                  {/* Toolbar: Group filters + Action buttons */}
+                  {/* Toolbar: View toggle + Actions */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setGroupFilter('ALL')}
-                        className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer transition-colors ${
-                          groupFilter === 'ALL'
+                        onClick={() => setSheetViewMode('columns')}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold border cursor-pointer transition-colors ${
+                          sheetViewMode === 'columns'
                             ? 'bg-[#0F223D] text-white border-[#0F223D]'
                             : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                         }`}
                       >
-                        All ({groupCounts.ALL ?? 0})
+                        <Columns3 className="w-3.5 h-3.5" /> Separate Column Sheet
                       </button>
-                      {BUDGET_GROUPS.map((g) => (
-                        <button
-                          key={g}
-                          type="button"
-                          onClick={() => setGroupFilter(g)}
-                          className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer transition-colors ${
-                            groupFilter === g
-                              ? 'bg-[#0F766E] text-white border-[#0F766E]'
-                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                          }`}
-                        >
-                          {g} ({groupCounts[g] ?? 0})
-                        </button>
-                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setSheetViewMode('table')}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold border cursor-pointer transition-colors ${
+                          sheetViewMode === 'table'
+                            ? 'bg-[#0F223D] text-white border-[#0F223D]'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Table2 className="w-3.5 h-3.5" /> Detailed Line Table
+                      </button>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
                       {canEditBudgetSheet && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={loadAllFromCosting}
-                            className={`${btnSecondary} !py-1.5 !px-2.5 !text-xs`}
-                            title="Reload every fabric, fabric process, trims, print/emb, CMT and other item from the Source Costing Sheet"
-                          >
-                            <ClipboardCopy className="w-3.5 h-3.5" /> Load All from Costing
-                          </button>
-                          <button
-                            type="button"
-                            onClick={addBudgetLine}
-                            className={`${btnSecondary} !py-1.5 !px-2.5 !text-xs`}
-                          >
-                            <Plus className="w-3.5 h-3.5" /> Add Line
-                          </button>
-                        </>
+                        <button
+                          type="button"
+                          onClick={loadAllFromCosting}
+                          className={`${btnSecondary} !py-1.5 !px-2.5 !text-xs`}
+                        >
+                          <ClipboardCopy className="w-3.5 h-3.5" /> Load All from Costing
+                        </button>
                       )}
                       <button
                         type="button"
@@ -1282,220 +1430,766 @@ export function BudgetFixingView({
                         onClick={exportBudgetSheetCsv}
                         className={`${btnSecondary} !py-1.5 !px-2.5 !text-xs`}
                       >
-                        <FileDown className="w-3.5 h-3.5" /> CSV
+                        <FileDown className="w-3.5 h-3.5" /> Export CSV
                       </button>
                     </div>
                   </div>
 
-                  {/* Editable Table */}
-                  {budgetLines.length === 0 ? (
-                    <div className="border border-dashed border-slate-300 rounded-lg py-10 px-4 text-center space-y-3 bg-slate-50/50">
-                      <FileText className="w-7 h-7 text-slate-400 mx-auto" />
-                      <div className="text-sm font-semibold text-slate-700">No budget lines entered yet for {selectedRow.orderNo}</div>
-                      <p className="text-xs text-slate-500 max-w-md mx-auto">
-                        Load all fabric, fabric process, trims, accessories, printing, embroidery, and CMT items directly from the Costing Sheet, or add custom lines manually.
-                      </p>
-                      {canEditBudgetSheet && (
-                        <div className="flex items-center justify-center gap-2">
-                          <button type="button" onClick={loadAllFromCosting} className={btnTeal}>
-                            <ClipboardCopy className="w-3.5 h-3.5" /> Load All from Costing
-                          </button>
-                          <button type="button" onClick={addBudgetLine} className={btnSecondary}>
-                            <Plus className="w-3.5 h-3.5" /> Add Custom Line
-                          </button>
+                  {/* VIEW A: 4-COLUMN EXCEL-STYLE SEPARATE BUDGET SHEET */}
+                  {sheetViewMode === 'columns' ? (
+                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
+                      {/* COLUMN 1: YARN & FABRIC PROCESSES (per kg, Top & Bottom) */}
+                      <div className="border border-slate-300 rounded-lg overflow-hidden bg-white">
+                        <div className="bg-[#0F223D] text-white px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-bold tracking-wide uppercase">
+                              1. Yarn &amp; Fabric Process Cost (₹ / kg)
+                            </div>
+                            <div className="text-[10px] text-slate-300">
+                              Yarn, Knitting, Heat Setting, Dyeing, Comp, AOP, Stenter, Wash, O/Comp, CPL
+                            </div>
+                          </div>
+                          {canEditBudgetSheet && (
+                            <button
+                              type="button"
+                              onClick={() => addLineForGroup('Fabric Process')}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/15 hover:bg-white/25 text-[11px] font-semibold cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" /> Add Process
+                            </button>
+                          )}
                         </div>
-                      )}
+
+                        {/* Top / Bottom Fabric Weight Bar */}
+                        <div className="px-3 py-2 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-3">
+                            <label className="inline-flex items-center gap-1.5 font-semibold text-amber-950">
+                              Top Wt (kg):
+                              <input
+                                type="number"
+                                min={0}
+                                step="any"
+                                disabled={!canEditBudgetSheet}
+                                value={topWtKg}
+                                onChange={(e) => applyFabricWeights(Number(e.target.value), bottomWtKg)}
+                                className="w-16 border border-amber-300 rounded px-1.5 py-0.5 text-right font-mono bg-white disabled:bg-slate-50"
+                              />
+                            </label>
+                            <label className="inline-flex items-center gap-1.5 font-semibold text-amber-950">
+                              Bottom Wt (kg):
+                              <input
+                                type="number"
+                                min={0}
+                                step="any"
+                                disabled={!canEditBudgetSheet}
+                                value={bottomWtKg}
+                                onChange={(e) => applyFabricWeights(topWtKg, Number(e.target.value))}
+                                className="w-16 border border-amber-300 rounded px-1.5 py-0.5 text-right font-mono bg-white disabled:bg-slate-50"
+                              />
+                            </label>
+                          </div>
+                          <span className="font-mono font-bold text-[#0F223D]">
+                            Total Wt: {(topWtKg + bottomWtKg).toFixed(1)} kg
+                          </span>
+                        </div>
+
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-[11px]">
+                            <thead className="bg-slate-100 text-slate-600 border-b border-slate-200">
+                              <tr>
+                                <th className="px-2 py-1.5 text-left">Process / Yarn</th>
+                                <th className="px-1.5 py-1.5 text-right w-[68px]">Ref ₹/kg</th>
+                                <th className="px-1.5 py-1.5 text-right w-[74px]">Top ₹/kg</th>
+                                <th className="px-1.5 py-1.5 text-right w-[74px]">Bot ₹/kg</th>
+                                <th className="px-2 py-1.5 text-right w-[94px]">Fixed ₹</th>
+                                {canEditBudgetSheet && <th className="px-1 w-[26px]" />}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {columnBuckets.fabricProcess.length === 0 ? (
+                                <tr>
+                                  <td colSpan={6} className="px-3 py-4 text-center text-slate-400">
+                                    Click &ldquo;Add Process&rdquo; or &ldquo;Load All from Costing&rdquo;
+                                  </td>
+                                </tr>
+                              ) : (
+                                columnBuckets.fabricProcess.map(({ line, index }) => {
+                                  const refRateTop = line.costingTopRate ?? line.costingRate ?? 0;
+                                  const refRateBot = line.costingBottomRate ?? 0;
+                                  const refText = refRateTop > 0 || refRateBot > 0
+                                    ? `${refRateTop}${refRateBot > 0 ? `/${refRateBot}` : ''}`
+                                    : '—';
+                                  return (
+                                    <tr key={line.key} className="hover:bg-teal-50/30">
+                                      <td className="px-1.5 py-1">
+                                        <input
+                                          disabled={!canEditBudgetSheet}
+                                          value={line.label}
+                                          onChange={(e) => updateBudgetLine(index, { label: e.target.value })}
+                                          placeholder="Process name"
+                                          className="w-full border border-transparent hover:border-slate-200 focus:border-teal-400 rounded px-1.5 py-0.5 text-[11px] font-medium text-[#0F223D] bg-transparent focus:bg-white disabled:text-slate-700"
+                                        />
+                                      </td>
+                                      <td className="px-1.5 py-1 text-right font-mono text-slate-400 whitespace-nowrap">
+                                        {refText}
+                                      </td>
+                                      <td className="px-1 py-1">
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          step="any"
+                                          disabled={!canEditBudgetSheet}
+                                          value={line.topRate ?? line.fixedRate ?? 0}
+                                          onChange={(e) =>
+                                            updateBudgetLine(index, {
+                                              group: 'Fabric Process',
+                                              topQty: line.topQty ?? topWtKg,
+                                              bottomQty: line.bottomQty ?? bottomWtKg,
+                                              topRate: Number(e.target.value),
+                                            })
+                                          }
+                                          className="w-full border border-slate-200 rounded px-1.5 py-0.5 text-right font-mono bg-white disabled:bg-slate-50"
+                                        />
+                                      </td>
+                                      <td className="px-1 py-1">
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          step="any"
+                                          disabled={!canEditBudgetSheet}
+                                          value={line.bottomRate ?? 0}
+                                          onChange={(e) =>
+                                            updateBudgetLine(index, {
+                                              group: 'Fabric Process',
+                                              topQty: line.topQty ?? topWtKg,
+                                              bottomQty: line.bottomQty ?? bottomWtKg,
+                                              bottomRate: Number(e.target.value),
+                                            })
+                                          }
+                                          className="w-full border border-slate-200 rounded px-1.5 py-0.5 text-right font-mono bg-white disabled:bg-slate-50"
+                                        />
+                                      </td>
+                                      <td className="px-2 py-1 text-right font-mono font-semibold text-[#0F223D] bg-yellow-50/60 whitespace-nowrap">
+                                        {formatCurrency(line.fixedBudgetInr, 'INR')}
+                                      </td>
+                                      {canEditBudgetSheet && (
+                                        <td className="px-1 py-1 text-center">
+                                          <button
+                                            type="button"
+                                            onClick={() => removeBudgetLine(index)}
+                                            className="text-slate-300 hover:text-rose-600 cursor-pointer"
+                                            title="Remove row"
+                                          >
+                                            <Trash2 className="w-3 h-3" />
+                                          </button>
+                                        </td>
+                                      )}
+                                    </tr>
+                                  );
+                                })
+                              )}
+                            </tbody>
+                            <tfoot className="bg-yellow-100/80 border-t border-amber-300 font-bold text-[#0F223D]">
+                              <tr>
+                                <td colSpan={2} className="px-2 py-1.5 text-[11px]">
+                                  TOTAL FABRIC PROCESS
+                                </td>
+                                <td className="px-1.5 py-1.5 text-right font-mono">₹{groupTotals.fabricTopRateSum}</td>
+                                <td className="px-1.5 py-1.5 text-right font-mono">₹{groupTotals.fabricBotRateSum}</td>
+                                <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap">
+                                  {formatCurrency(groupTotals.fabCombined, 'INR')}
+                                </td>
+                                {canEditBudgetSheet && <td />}
+                              </tr>
+                            </tfoot>
+                          </table>
+                        </div>
+                      </div>
+
+                      {/* COLUMN 2: TRIMS, LABELS & PACKING (per pc) */}
+                      <div className="border border-slate-300 rounded-lg overflow-hidden bg-white">
+                        <div className="bg-[#0F766E] text-white px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-bold tracking-wide uppercase">
+                              2. Trims, All Labels &amp; Packing (₹ / pc)
+                            </div>
+                            <div className="text-[10px] text-teal-100">
+                              min size, Size, wcl, Pri tag, Tab, Poly, Carton, N Tape, s thread, back lab, Tissue, Elastic, Rope
+                            </div>
+                          </div>
+                          {canEditBudgetSheet && (
+                            <button
+                              type="button"
+                              onClick={() => addLineForGroup('Trims')}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/15 hover:bg-white/25 text-[11px] font-semibold cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" /> Add Label/Trim
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-[11px]">
+                            <thead className="bg-slate-100 text-slate-600 border-b border-slate-200">
+                              <tr>
+                                <th className="px-2 py-1.5 text-left">Label / Trim / Accessory</th>
+                                <th className="px-1.5 py-1.5 text-right w-[60px]">Ref ₹</th>
+                                <th className="px-1.5 py-1.5 text-right w-[68px]">Qty pcs</th>
+                                <th className="px-1.5 py-1.5 text-right w-[74px]">Rate ₹/pc</th>
+                                <th className="px-2 py-1.5 text-right w-[94px]">Fixed ₹</th>
+                                {canEditBudgetSheet && <th className="px-1 w-[26px]" />}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {columnBuckets.trims.length === 0 ? (
+                                <tr>
+                                  <td colSpan={6} className="px-3 py-4 text-center text-slate-400">
+                                    Click &ldquo;Add Label/Trim&rdquo; or &ldquo;Load All from Costing&rdquo;
+                                  </td>
+                                </tr>
+                              ) : (
+                                columnBuckets.trims.map(({ line, index }) => (
+                                  <tr key={line.key} className="hover:bg-teal-50/30">
+                                    <td className="px-1.5 py-1">
+                                      <input
+                                        disabled={!canEditBudgetSheet}
+                                        value={line.label}
+                                        onChange={(e) => updateBudgetLine(index, { label: e.target.value })}
+                                        placeholder="Label / trim name"
+                                        className="w-full border border-transparent hover:border-slate-200 focus:border-teal-400 rounded px-1.5 py-0.5 text-[11px] font-medium text-[#0F223D] bg-transparent focus:bg-white disabled:text-slate-700"
+                                      />
+                                    </td>
+                                    <td className="px-1.5 py-1 text-right font-mono text-slate-400 whitespace-nowrap">
+                                      {line.costingRate > 0 ? line.costingRate : '—'}
+                                    </td>
+                                    <td className="px-1 py-1">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        step="any"
+                                        disabled={!canEditBudgetSheet}
+                                        value={line.fixedQty}
+                                        onChange={(e) => updateBudgetLine(index, { fixedQty: Number(e.target.value) })}
+                                        className="w-full border border-slate-200 rounded px-1.5 py-0.5 text-right font-mono bg-white disabled:bg-slate-50"
+                                      />
+                                    </td>
+                                    <td className="px-1 py-1">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        step="any"
+                                        disabled={!canEditBudgetSheet}
+                                        value={line.fixedRate}
+                                        onChange={(e) => updateBudgetLine(index, { fixedRate: Number(e.target.value) })}
+                                        className="w-full border border-slate-200 rounded px-1.5 py-0.5 text-right font-mono bg-white disabled:bg-slate-50"
+                                      />
+                                    </td>
+                                    <td className="px-2 py-1 text-right font-mono font-semibold text-[#0F223D] bg-yellow-50/60 whitespace-nowrap">
+                                      {formatCurrency(line.fixedBudgetInr, 'INR')}
+                                    </td>
+                                    {canEditBudgetSheet && (
+                                      <td className="px-1 py-1 text-center">
+                                        <button
+                                          type="button"
+                                          onClick={() => removeBudgetLine(index)}
+                                          className="text-slate-300 hover:text-rose-600 cursor-pointer"
+                                          title="Remove row"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                        </button>
+                                      </td>
+                                    )}
+                                  </tr>
+                                ))
+                              )}
+                            </tbody>
+                            <tfoot className="bg-yellow-100/80 border-t border-amber-300 font-bold text-[#0F223D]">
+                              <tr>
+                                <td colSpan={3} className="px-2 py-1.5 text-[11px]">
+                                  TOTAL TRIMS &amp; LABELS
+                                </td>
+                                <td className="px-1.5 py-1.5 text-right font-mono">₹{groupTotals.trimsPerPc}</td>
+                                <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap">
+                                  {formatCurrency(groupTotals.byGroup.Trims, 'INR')}
+                                </td>
+                                {canEditBudgetSheet && <td />}
+                              </tr>
+                            </tfoot>
+                          </table>
+                        </div>
+                      </div>
+
+                      {/* COLUMN 3: CMT / PRODUCTION PROCESS (per pc, Top & Bottom) */}
+                      <div className="border border-slate-300 rounded-lg overflow-hidden bg-white">
+                        <div className="bg-slate-800 text-white px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-bold tracking-wide uppercase">
+                              3. CMT / Production Processes (₹ / pc)
+                            </div>
+                            <div className="text-[10px] text-slate-300">
+                              Cutting, Stitching, PT, Singer, Checking, Iron, Packing, Fusing, Others ({formatNumber(liveOrderQty)} pcs)
+                            </div>
+                          </div>
+                          {canEditBudgetSheet && (
+                            <button
+                              type="button"
+                              onClick={() => addLineForGroup('CMT / Process')}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/15 hover:bg-white/25 text-[11px] font-semibold cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" /> Add Stage
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-[11px]">
+                            <thead className="bg-slate-100 text-slate-600 border-b border-slate-200">
+                              <tr>
+                                <th className="px-2 py-1.5 text-left">CMT Stage</th>
+                                <th className="px-1.5 py-1.5 text-right w-[60px]">Ref ₹</th>
+                                <th className="px-1.5 py-1.5 text-right w-[74px]">Top ₹/pc</th>
+                                <th className="px-1.5 py-1.5 text-right w-[74px]">Bot ₹/pc</th>
+                                <th className="px-2 py-1.5 text-right w-[94px]">Fixed ₹</th>
+                                {canEditBudgetSheet && <th className="px-1 w-[26px]" />}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {columnBuckets.cmt.length === 0 ? (
+                                <tr>
+                                  <td colSpan={6} className="px-3 py-4 text-center text-slate-400">
+                                    Click &ldquo;Add Stage&rdquo; or &ldquo;Load All from Costing&rdquo;
+                                  </td>
+                                </tr>
+                              ) : (
+                                columnBuckets.cmt.map(({ line, index }) => (
+                                  <tr key={line.key} className="hover:bg-teal-50/30">
+                                    <td className="px-1.5 py-1">
+                                      <input
+                                        disabled={!canEditBudgetSheet}
+                                        value={line.label}
+                                        onChange={(e) => updateBudgetLine(index, { label: e.target.value })}
+                                        placeholder="Stage name"
+                                        className="w-full border border-transparent hover:border-slate-200 focus:border-teal-400 rounded px-1.5 py-0.5 text-[11px] font-medium text-[#0F223D] bg-transparent focus:bg-white disabled:text-slate-700"
+                                      />
+                                    </td>
+                                    <td className="px-1.5 py-1 text-right font-mono text-slate-400 whitespace-nowrap">
+                                      {line.costingRate > 0 ? line.costingRate : '—'}
+                                    </td>
+                                    <td className="px-1 py-1">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        step="any"
+                                        disabled={!canEditBudgetSheet}
+                                        value={line.topRate ?? line.fixedRate ?? 0}
+                                        onChange={(e) =>
+                                          updateBudgetLine(index, {
+                                            group: 'CMT / Process',
+                                            topQty: line.fixedQty || liveOrderQty,
+                                            bottomQty: line.fixedQty || liveOrderQty,
+                                            topRate: Number(e.target.value),
+                                          })
+                                        }
+                                        className="w-full border border-slate-200 rounded px-1.5 py-0.5 text-right font-mono bg-white disabled:bg-slate-50"
+                                      />
+                                    </td>
+                                    <td className="px-1 py-1">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        step="any"
+                                        disabled={!canEditBudgetSheet}
+                                        value={line.bottomRate ?? 0}
+                                        onChange={(e) =>
+                                          updateBudgetLine(index, {
+                                            group: 'CMT / Process',
+                                            topQty: line.fixedQty || liveOrderQty,
+                                            bottomQty: line.fixedQty || liveOrderQty,
+                                            bottomRate: Number(e.target.value),
+                                          })
+                                        }
+                                        className="w-full border border-slate-200 rounded px-1.5 py-0.5 text-right font-mono bg-white disabled:bg-slate-50"
+                                      />
+                                    </td>
+                                    <td className="px-2 py-1 text-right font-mono font-semibold text-[#0F223D] bg-yellow-50/60 whitespace-nowrap">
+                                      {formatCurrency(line.fixedBudgetInr, 'INR')}
+                                    </td>
+                                    {canEditBudgetSheet && (
+                                      <td className="px-1 py-1 text-center">
+                                        <button
+                                          type="button"
+                                          onClick={() => removeBudgetLine(index)}
+                                          className="text-slate-300 hover:text-rose-600 cursor-pointer"
+                                          title="Remove row"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                        </button>
+                                      </td>
+                                    )}
+                                  </tr>
+                                ))
+                              )}
+                            </tbody>
+                            <tfoot className="bg-yellow-100/80 border-t border-amber-300 font-bold text-[#0F223D]">
+                              <tr>
+                                <td colSpan={2} className="px-2 py-1.5 text-[11px]">
+                                  TOTAL CMT
+                                </td>
+                                <td className="px-1.5 py-1.5 text-right font-mono">₹{groupTotals.cmtTopSum}</td>
+                                <td className="px-1.5 py-1.5 text-right font-mono">₹{groupTotals.cmtBotSum}</td>
+                                <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap">
+                                  {formatCurrency(groupTotals.byGroup['CMT / Process'], 'INR')}
+                                </td>
+                                {canEditBudgetSheet && <td />}
+                              </tr>
+                            </tfoot>
+                          </table>
+                        </div>
+                      </div>
+
+                      {/* COLUMN 4: PRINT / EMB / OTHER + FIXED BUDGET SUMMARY */}
+                      <div className="space-y-4">
+                        <div className="border border-slate-300 rounded-lg overflow-hidden bg-white">
+                          <div className="bg-sky-900 text-white px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="text-xs font-bold tracking-wide uppercase">
+                                4. Print, Embroidery, Testing &amp; Other (₹ / pc)
+                              </div>
+                              <div className="text-[10px] text-sky-200">
+                                Print, Emb, FOB, Testing &amp; custom direct costs
+                              </div>
+                            </div>
+                            {canEditBudgetSheet && (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => addLineForGroup('Print & Emb')}
+                                  className="inline-flex items-center gap-0.5 px-2 py-1 rounded bg-white/15 hover:bg-white/25 text-[10px] font-semibold cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3" /> Print/Emb
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => addLineForGroup('Other')}
+                                  className="inline-flex items-center gap-0.5 px-2 py-1 rounded bg-white/15 hover:bg-white/25 text-[10px] font-semibold cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3" /> Other
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-[11px]">
+                              <thead className="bg-slate-100 text-slate-600 border-b border-slate-200">
+                                <tr>
+                                  <th className="px-2 py-1.5 text-left">Item</th>
+                                  <th className="px-1.5 py-1.5 text-right w-[60px]">Ref ₹</th>
+                                  <th className="px-1.5 py-1.5 text-right w-[68px]">Qty pcs</th>
+                                  <th className="px-1.5 py-1.5 text-right w-[74px]">Rate ₹/pc</th>
+                                  <th className="px-2 py-1.5 text-right w-[94px]">Fixed ₹</th>
+                                  {canEditBudgetSheet && <th className="px-1 w-[26px]" />}
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100">
+                                {columnBuckets.printOther.map(({ line, index }) => (
+                                  <tr key={line.key} className="hover:bg-sky-50/40">
+                                    <td className="px-1.5 py-1">
+                                      <input
+                                        disabled={!canEditBudgetSheet}
+                                        value={line.label}
+                                        onChange={(e) => updateBudgetLine(index, { label: e.target.value })}
+                                        placeholder="Item name"
+                                        className="w-full border border-transparent hover:border-slate-200 focus:border-teal-400 rounded px-1.5 py-0.5 text-[11px] font-medium text-[#0F223D] bg-transparent focus:bg-white disabled:text-slate-700"
+                                      />
+                                    </td>
+                                    <td className="px-1.5 py-1 text-right font-mono text-slate-400 whitespace-nowrap">
+                                      {line.costingRate > 0 ? line.costingRate : '—'}
+                                    </td>
+                                    <td className="px-1 py-1">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        step="any"
+                                        disabled={!canEditBudgetSheet}
+                                        value={line.fixedQty}
+                                        onChange={(e) => updateBudgetLine(index, { fixedQty: Number(e.target.value) })}
+                                        className="w-full border border-slate-200 rounded px-1.5 py-0.5 text-right font-mono bg-white disabled:bg-slate-50"
+                                      />
+                                    </td>
+                                    <td className="px-1 py-1">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        step="any"
+                                        disabled={!canEditBudgetSheet}
+                                        value={line.fixedRate}
+                                        onChange={(e) => updateBudgetLine(index, { fixedRate: Number(e.target.value) })}
+                                        className="w-full border border-slate-200 rounded px-1.5 py-0.5 text-right font-mono bg-white disabled:bg-slate-50"
+                                      />
+                                    </td>
+                                    <td className="px-2 py-1 text-right font-mono font-semibold text-[#0F223D] bg-yellow-50/60 whitespace-nowrap">
+                                      {formatCurrency(line.fixedBudgetInr, 'INR')}
+                                    </td>
+                                    {canEditBudgetSheet && (
+                                      <td className="px-1 py-1 text-center">
+                                        <button
+                                          type="button"
+                                          onClick={() => removeBudgetLine(index)}
+                                          className="text-slate-300 hover:text-rose-600 cursor-pointer"
+                                          title="Remove row"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                        </button>
+                                      </td>
+                                    )}
+                                  </tr>
+                                ))}
+                              </tbody>
+                              <tfoot className="bg-yellow-100/80 border-t border-amber-300 font-bold text-[#0F223D]">
+                                <tr>
+                                  <td colSpan={4} className="px-2 py-1.5 text-[11px]">
+                                    TOTAL PRINT / EMB / OTHER
+                                  </td>
+                                  <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap">
+                                    {formatCurrency(groupTotals.printOtherTotal, 'INR')}
+                                  </td>
+                                  {canEditBudgetSheet && <td />}
+                                </tr>
+                              </tfoot>
+                            </table>
+                          </div>
+                        </div>
+
+                        {/* Live Summary Card */}
+                        <div className="border border-slate-300 rounded-lg overflow-hidden bg-slate-50">
+                          <div className="px-3 py-2 bg-slate-200/80 border-b border-slate-300 text-xs font-bold text-[#0F223D]">
+                            Fixed Budget Summary — Enforced on Purchase Orders
+                          </div>
+                          <table className="w-full text-xs">
+                            <thead className="text-[10px] text-slate-500 border-b border-slate-200">
+                              <tr>
+                                <th className="px-3 py-1.5 text-left">Cost Section</th>
+                                <th className="px-2 py-1.5 text-right">Costing Ref</th>
+                                <th className="px-3 py-1.5 text-right">Fixed Budget</th>
+                                <th className="px-2 py-1.5 text-right">Diff</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200/70 bg-white">
+                              {[
+                                { label: '1. Yarn & Fabric Process', ref: groupTotals.fabCombinedRef, fix: groupTotals.fabCombined },
+                                { label: '2. Trims, Labels & Packing', ref: groupTotals.refByGroup.Trims, fix: groupTotals.byGroup.Trims },
+                                { label: '3. CMT / Production', ref: groupTotals.refByGroup['CMT / Process'], fix: groupTotals.byGroup['CMT / Process'] },
+                                { label: '4. Print, Emb & Other', ref: groupTotals.printOtherRef, fix: groupTotals.printOtherTotal },
+                              ].map((s) => {
+                                const d = Number((s.fix - s.ref).toFixed(2));
+                                return (
+                                  <tr key={s.label}>
+                                    <td className="px-3 py-1.5 font-medium text-slate-700">{s.label}</td>
+                                    <td className="px-2 py-1.5 text-right font-mono text-slate-500">{formatCurrency(s.ref, 'INR')}</td>
+                                    <td className="px-3 py-1.5 text-right font-mono font-semibold text-[#0F223D]">{formatCurrency(s.fix, 'INR')}</td>
+                                    <td className={`px-2 py-1.5 text-right font-mono text-[11px] font-semibold ${s.ref <= 0 ? 'text-slate-400' : d > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                      {s.ref > 0 ? `${d > 0 ? '+' : ''}${formatCurrency(d, 'INR')}` : '—'}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                            <tfoot className="bg-[#0F223D] text-white font-bold">
+                              <tr>
+                                <td className="px-3 py-2">GRAND TOTAL (₹{(groupTotals.grandFixed / liveOrderQty).toFixed(2)} / pc)</td>
+                                <td className="px-2 py-2 text-right font-mono text-slate-300">{formatCurrency(groupTotals.grandCostingRef, 'INR')}</td>
+                                <td className="px-3 py-2 text-right font-mono text-teal-300">{formatCurrency(groupTotals.grandFixed, 'INR')}</td>
+                                <td className={`px-2 py-2 text-right font-mono text-[11px] ${groupTotals.diff > 0 ? 'text-rose-300' : 'text-emerald-300'}`}>
+                                  {groupTotals.grandCostingRef > 0 ? `${groupTotals.diff > 0 ? '+' : ''}${formatCurrency(groupTotals.diff, 'INR')}` : '—'}
+                                </td>
+                              </tr>
+                            </tfoot>
+                          </table>
+                        </div>
+                      </div>
                     </div>
                   ) : (
-                    <div className="border border-slate-200 rounded-lg overflow-x-auto">
-                      <table className="w-full text-xs">
-                        <thead className="bg-slate-50 text-[11px] font-semibold text-slate-600 border-b border-slate-200">
-                          <tr>
-                            <th className="px-2.5 py-2 text-left min-w-[138px]">Group</th>
-                            <th className="px-2.5 py-2 text-left min-w-[200px]">Item / Process Name</th>
-                            <th className="px-2 py-2 text-left w-[68px]">Unit</th>
-                            <th className="px-2.5 py-2 text-right min-w-[140px]">Costing Ref (₹)</th>
-                            <th className="px-2 py-2 text-right w-[92px]">Fixed Qty</th>
-                            <th className="px-2 py-2 text-right w-[98px]">Fixed Rate (₹)</th>
-                            <th className="px-2 py-2 text-right w-[122px]">Fixed Budget (₹)</th>
-                            <th className="px-2.5 py-2 text-right w-[108px]">Diff vs Costing</th>
-                            <th className="px-2.5 py-2 text-left min-w-[140px]">Remarks</th>
-                            {canEditBudgetSheet && <th className="px-2 py-2 w-[38px]" />}
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {visibleBudgetLines.map(({ line, index }) => {
-                            const hasCostRef = line.costingAmountInr > 0 || line.costingRate > 0;
-                            const diff = hasCostRef ? Number((line.fixedBudgetInr - line.costingAmountInr).toFixed(2)) : 0;
-                            return (
-                              <tr key={line.key} className="hover:bg-slate-50/70">
-                                <td className="px-2 py-1.5">
-                                  <select
-                                    disabled={!canEditBudgetSheet}
-                                    className="w-full border border-slate-200 rounded px-1.5 py-1 text-xs bg-white disabled:bg-slate-50"
-                                    value={line.group}
-                                    onChange={(e) => updateBudgetLine(index, { group: e.target.value as BudgetGroup })}
-                                  >
-                                    {BUDGET_GROUPS.map((g) => (
-                                      <option key={g} value={g}>{g}</option>
-                                    ))}
-                                  </select>
-                                </td>
-                                <td className="px-2 py-1.5">
-                                  <input
-                                    disabled={!canEditBudgetSheet}
-                                    className="w-full border border-slate-200 rounded px-2 py-1 text-xs bg-white disabled:bg-slate-50"
-                                    placeholder="e.g. 100% Cotton SJ 180 GSM, Dyeing, Woven Label..."
-                                    value={line.label}
-                                    onChange={(e) => updateBudgetLine(index, { label: e.target.value })}
-                                  />
-                                </td>
-                                <td className="px-1.5 py-1.5">
-                                  <select
-                                    disabled={!canEditBudgetSheet}
-                                    className="w-full border border-slate-200 rounded px-1 py-1 text-xs bg-white disabled:bg-slate-50"
-                                    value={line.unit}
-                                    onChange={(e) => updateBudgetLine(index, { unit: e.target.value === 'kg' ? 'kg' : 'pc' })}
-                                  >
-                                    <option value="pc">pc</option>
-                                    <option value="kg">kg</option>
-                                  </select>
-                                </td>
-                                <td className="px-2.5 py-1.5 text-right font-mono text-[11px] text-slate-500 whitespace-nowrap">
-                                  {hasCostRef ? (
-                                    <div>
-                                      <div className="font-semibold text-slate-700">
-                                        {formatCurrency(line.costingAmountInr, 'INR')}
-                                      </div>
-                                      <div className="text-[10px]">
-                                        ₹{line.costingRate} × {line.costingQty} {line.unit}
-                                      </div>
-                                    </div>
-                                  ) : (
-                                    <span className="italic text-slate-400">Custom</span>
-                                  )}
-                                </td>
-                                <td className="px-1.5 py-1.5">
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    step="any"
-                                    disabled={!canEditBudgetSheet}
-                                    className="w-full border border-slate-200 rounded px-2 py-1 text-xs text-right font-mono bg-white disabled:bg-slate-50"
-                                    value={line.fixedQty}
-                                    onChange={(e) => updateBudgetLine(index, { fixedQty: Number(e.target.value) })}
-                                  />
-                                </td>
-                                <td className="px-1.5 py-1.5">
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    step="any"
-                                    disabled={!canEditBudgetSheet}
-                                    className="w-full border border-slate-200 rounded px-2 py-1 text-xs text-right font-mono bg-white disabled:bg-slate-50"
-                                    value={line.fixedRate}
-                                    onChange={(e) => updateBudgetLine(index, { fixedRate: Number(e.target.value) })}
-                                  />
-                                </td>
-                                <td className="px-1.5 py-1.5">
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    step="any"
-                                    disabled={!canEditBudgetSheet}
-                                    className="w-full border border-teal-300 rounded px-2 py-1 text-xs text-right font-mono font-semibold text-[#0F223D] bg-teal-50/40 disabled:bg-slate-50 disabled:border-slate-200"
-                                    value={line.fixedBudgetInr}
-                                    onChange={(e) => updateBudgetLine(index, { fixedBudgetInr: Number(e.target.value) })}
-                                  />
-                                </td>
-                                <td
-                                  className={`px-2.5 py-1.5 text-right font-mono text-[11px] font-semibold whitespace-nowrap ${
-                                    !hasCostRef
-                                      ? 'text-slate-400'
-                                      : diff > 0.01
-                                        ? 'text-rose-700'
-                                        : 'text-emerald-700'
-                                  }`}
-                                >
-                                  {hasCostRef ? `${diff > 0 ? '+' : ''}${formatCurrency(diff, 'INR')}` : '—'}
-                                </td>
-                                <td className="px-2 py-1.5">
-                                  <input
-                                    disabled={!canEditBudgetSheet}
-                                    className="w-full border border-slate-200 rounded px-2 py-1 text-xs bg-white disabled:bg-slate-50"
-                                    placeholder="Supplier / note"
-                                    value={line.remarks}
-                                    onChange={(e) => updateBudgetLine(index, { remarks: e.target.value })}
-                                  />
-                                </td>
-                                {canEditBudgetSheet && (
-                                  <td className="px-1.5 py-1.5 text-center">
-                                    <button
-                                      type="button"
-                                      onClick={() => removeBudgetLine(index)}
-                                      className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                                      title="Remove line"
+                    /* VIEW B: DETAILED LINE-BY-LINE AUDIT TABLE */
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setGroupFilter('ALL')}
+                            className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
+                              groupFilter === 'ALL'
+                                ? 'bg-[#0F223D] text-white border-[#0F223D]'
+                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            All ({groupCounts.ALL ?? 0})
+                          </button>
+                          {BUDGET_GROUPS.map((g) => (
+                            <button
+                              key={g}
+                              type="button"
+                              onClick={() => setGroupFilter(g)}
+                              className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
+                                groupFilter === g
+                                  ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                              }`}
+                            >
+                              {g} ({groupCounts[g] ?? 0})
+                            </button>
+                          ))}
+                        </div>
+                        {canEditBudgetSheet && (
+                          <button
+                            type="button"
+                            onClick={() => addLineForGroup(groupFilter === 'ALL' ? 'Trims' : groupFilter)}
+                            className={`${btnSecondary} !py-1 !px-2.5 !text-xs`}
+                          >
+                            <Plus className="w-3.5 h-3.5" /> Add Line
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="border border-slate-200 rounded-lg overflow-x-auto">
+                        <table className="w-full text-xs">
+                          <thead className="bg-slate-50 text-[11px] font-semibold text-slate-600 border-b border-slate-200">
+                            <tr>
+                              <th className="px-2.5 py-2 text-left min-w-[130px]">Group</th>
+                              <th className="px-2.5 py-2 text-left min-w-[180px]">Item / Process Name</th>
+                              <th className="px-2 py-2 text-left w-[62px]">Unit</th>
+                              <th className="px-2.5 py-2 text-right min-w-[120px]">Costing Ref (₹)</th>
+                              <th className="px-2 py-2 text-right w-[86px]">Fixed Qty</th>
+                              <th className="px-2 py-2 text-right w-[92px]">Fixed Rate (₹)</th>
+                              <th className="px-2 py-2 text-right w-[114px]">Fixed Budget (₹)</th>
+                              <th className="px-2.5 py-2 text-right w-[100px]">Diff</th>
+                              <th className="px-2.5 py-2 text-left min-w-[140px]">Remarks</th>
+                              {canEditBudgetSheet && <th className="px-2 py-2 w-[36px]" />}
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {visibleBudgetLines.map(({ line, index }) => {
+                              const hasCostRef = line.costingAmountInr > 0 || line.costingRate > 0;
+                              const diff = hasCostRef ? Number((line.fixedBudgetInr - line.costingAmountInr).toFixed(2)) : 0;
+                              return (
+                                <tr key={line.key} className="hover:bg-slate-50/70">
+                                  <td className="px-2 py-1.5">
+                                    <select
+                                      disabled={!canEditBudgetSheet}
+                                      className="w-full border border-slate-200 rounded px-1.5 py-1 text-xs bg-white disabled:bg-slate-50"
+                                      value={line.group}
+                                      onChange={(e) => updateBudgetLine(index, { group: e.target.value as BudgetGroup })}
                                     >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
+                                      {BUDGET_GROUPS.map((g) => (
+                                        <option key={g} value={g}>{g}</option>
+                                      ))}
+                                    </select>
                                   </td>
-                                )}
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
+                                  <td className="px-2 py-1.5">
+                                    <input
+                                      disabled={!canEditBudgetSheet}
+                                      className="w-full border border-slate-200 rounded px-2 py-1 text-xs bg-white disabled:bg-slate-50"
+                                      value={line.label}
+                                      onChange={(e) => updateBudgetLine(index, { label: e.target.value })}
+                                    />
+                                  </td>
+                                  <td className="px-1.5 py-1.5">
+                                    <select
+                                      disabled={!canEditBudgetSheet}
+                                      className="w-full border border-slate-200 rounded px-1 py-1 text-xs bg-white disabled:bg-slate-50"
+                                      value={line.unit}
+                                      onChange={(e) => updateBudgetLine(index, { unit: e.target.value === 'kg' ? 'kg' : 'pc' })}
+                                    >
+                                      <option value="pc">pc</option>
+                                      <option value="kg">kg</option>
+                                    </select>
+                                  </td>
+                                  <td className="px-2.5 py-1.5 text-right font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                                    {hasCostRef ? formatCurrency(line.costingAmountInr, 'INR') : '—'}
+                                  </td>
+                                  <td className="px-1.5 py-1.5">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step="any"
+                                      disabled={!canEditBudgetSheet}
+                                      className="w-full border border-slate-200 rounded px-2 py-1 text-xs text-right font-mono bg-white disabled:bg-slate-50"
+                                      value={line.fixedQty}
+                                      onChange={(e) => updateBudgetLine(index, { fixedQty: Number(e.target.value) })}
+                                    />
+                                  </td>
+                                  <td className="px-1.5 py-1.5">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step="any"
+                                      disabled={!canEditBudgetSheet}
+                                      className="w-full border border-slate-200 rounded px-2 py-1 text-xs text-right font-mono bg-white disabled:bg-slate-50"
+                                      value={line.fixedRate}
+                                      onChange={(e) => updateBudgetLine(index, { fixedRate: Number(e.target.value) })}
+                                    />
+                                  </td>
+                                  <td className="px-1.5 py-1.5">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step="any"
+                                      disabled={!canEditBudgetSheet}
+                                      className="w-full border border-teal-300 rounded px-2 py-1 text-xs text-right font-mono font-semibold text-[#0F223D] bg-teal-50/40 disabled:bg-slate-50 disabled:border-slate-200"
+                                      value={line.fixedBudgetInr}
+                                      onChange={(e) => updateBudgetLine(index, { fixedBudgetInr: Number(e.target.value) })}
+                                    />
+                                  </td>
+                                  <td className={`px-2.5 py-1.5 text-right font-mono text-[11px] font-semibold whitespace-nowrap ${!hasCostRef ? 'text-slate-400' : diff > 0.01 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                    {hasCostRef ? `${diff > 0 ? '+' : ''}${formatCurrency(diff, 'INR')}` : '—'}
+                                  </td>
+                                  <td className="px-2 py-1.5">
+                                    <input
+                                      disabled={!canEditBudgetSheet}
+                                      className="w-full border border-slate-200 rounded px-2 py-1 text-xs bg-white disabled:bg-slate-50"
+                                      placeholder="Supplier / note"
+                                      value={line.remarks}
+                                      onChange={(e) => updateBudgetLine(index, { remarks: e.target.value })}
+                                    />
+                                  </td>
+                                  {canEditBudgetSheet && (
+                                    <td className="px-1.5 py-1.5 text-center">
+                                      <button
+                                        type="button"
+                                        onClick={() => removeBudgetLine(index)}
+                                        className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                        title="Remove line"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </td>
+                                  )}
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
                   )}
 
-                  {/* Group Subtotals Footer */}
-                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-3">
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
-                      {BUDGET_GROUPS.map((g) => (
-                        <div key={g} className="bg-white border border-slate-200 rounded px-2.5 py-1.5">
-                          <div className="text-[10px] font-medium text-slate-500">{g}</div>
-                          <div className="font-mono font-semibold text-[#0F223D]">
-                            {formatCurrency(groupTotals.byGroup[g] ?? 0, 'INR')}
-                          </div>
-                        </div>
-                      ))}
+                  {/* Sheet Remarks Bar */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex-1 min-w-[240px]">
+                      <input
+                        disabled={!canEditBudgetSheet}
+                        className={inputClass}
+                        placeholder="Budget fixing notes / supplier rate remarks (optional)..."
+                        value={sheetRemarks}
+                        onChange={(e) => {
+                          setSheetRemarks(e.target.value);
+                          setBsDirty(true);
+                        }}
+                      />
                     </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
-                      <div className="flex-1 min-w-[240px]">
-                        <input
-                          disabled={!canEditBudgetSheet}
-                          className={inputClass}
-                          placeholder="Budget sheet remarks / negotiation notes (optional)..."
-                          value={sheetRemarks}
-                          onChange={(e) => {
-                            setSheetRemarks(e.target.value);
-                            setBsDirty(true);
-                          }}
-                        />
-                      </div>
-                      <div className="flex flex-wrap items-center gap-4 text-xs">
-                        <div>
-                          <div className="text-[10px] text-slate-500">Costing Ref Total</div>
-                          <div className="font-mono font-semibold text-slate-700">
-                            {formatCurrency(groupTotals.grandCostingRef, 'INR')}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[10px] text-slate-500">Variance vs Costing</div>
-                          <div className={`font-mono font-semibold ${groupTotals.diff > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                            {groupTotals.grandCostingRef > 0
-                              ? `${groupTotals.diff > 0 ? '+' : ''}${formatCurrency(groupTotals.diff, 'INR')}`
-                              : '—'}
-                          </div>
-                        </div>
-                        <div className="pl-3 border-l border-slate-300">
-                          <div className="text-[10px] font-semibold text-[#0F766E]">Grand Total Fixed Budget</div>
-                          <div className="font-mono text-base font-bold text-[#0F223D]">
-                            {formatCurrency(groupTotals.grandFixed, 'INR')}
-                          </div>
-                        </div>
-                      </div>
+                    <div className="flex items-center gap-2 text-xs text-slate-600">
+                      <FileText className="w-3.5 h-3.5 text-[#0F766E]" />
+                      <span>Costing Sheet stays separate &amp; untouched. Locking this sheet enforces every line inside Purchase Orders.</span>
                     </div>
                   </div>
                 </div>
@@ -1569,7 +2263,7 @@ export function BudgetFixingView({
                 </div>
               ) : (
                 <div className="py-8 text-center text-xs text-slate-500">
-                  No saved budget lines yet for <strong>{selectedRow.orderNo}</strong>. Open the <strong>Fixed Budget Sheet</strong> tab, load from Costing or add lines, and click <strong>Save &amp; Fix Budget</strong>.
+                  No saved budget lines yet for <strong>{selectedRow.orderNo}</strong>. Open the <strong>Fixed Budget Sheet</strong> tab, enter your rates, and click <strong>Save &amp; Fix Budget</strong>.
                 </div>
               )
             )}
@@ -1600,7 +2294,7 @@ export function BudgetFixingView({
                     }}
                     className={`${btnSecondary} !py-1 !px-2.5 !text-[11px]`}
                   >
-                    <ClipboardCopy className="w-3.5 h-3.5" /> Copy Lines to Fixed Budget Sheet
+                    <ClipboardCopy className="w-3.5 h-3.5" /> Copy All Columns to Fixed Budget Sheet
                   </button>
                 </div>
                 <CostingTemplateSheet

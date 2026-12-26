@@ -51,6 +51,7 @@ import {
   templateToLegacyItems,
 } from './src/lib/costing-template.ts';
 import {
+  buildBudgetSheetRefLines,
   buildCostingLineCaps,
   evaluatePoAgainstCosting,
   normalizeCostBucket,
@@ -2665,6 +2666,12 @@ interface BudgetSheetLine {
   fixedQty: number;
   fixedBudgetInr: number;
   remarks: string;
+  topQty?: number;
+  topRate?: number;
+  bottomQty?: number;
+  bottomRate?: number;
+  costingTopRate?: number;
+  costingBottomRate?: number;
 }
 
 const VALID_BUDGET_BUCKETS = new Set<CostBucketKey>(['fabric', 'trims', 'printing', 'mfg', 'other']);
@@ -2705,13 +2712,33 @@ function sanitizeBudgetSheetLines(raw: unknown): BudgetSheetLine[] {
               ? 'CMT / Process'
               : 'Other';
     const unit: 'kg' | 'pc' = String(r.unit ?? 'pc').toLowerCase() === 'kg' ? 'kg' : 'pc';
-    const fixedQty = Math.max(0, Number(r.fixedQty ?? 0) || 0);
-    const fixedRate = Math.max(0, Number(r.fixedRate ?? 0) || 0);
-    const computedAmt = Number((fixedQty * fixedRate).toFixed(2));
-    const fixedBudgetInr =
-      fixedQty > 0 && fixedRate > 0
-        ? computedAmt
-        : Math.max(0, Number(r.fixedBudgetInr ?? 0) || 0);
+    const hasTopBot =
+      r.topQty !== undefined || r.topRate !== undefined || r.bottomQty !== undefined || r.bottomRate !== undefined;
+    const topQty = Math.max(0, Number(r.topQty ?? 0) || 0);
+    const topRate = Math.max(0, Number(r.topRate ?? 0) || 0);
+    const bottomQty = Math.max(0, Number(r.bottomQty ?? 0) || 0);
+    const bottomRate = Math.max(0, Number(r.bottomRate ?? 0) || 0);
+    const costingTopRate = Math.max(0, Number(r.costingTopRate ?? 0) || 0);
+    const costingBottomRate = Math.max(0, Number(r.costingBottomRate ?? 0) || 0);
+
+    let fixedQty = Math.max(0, Number(r.fixedQty ?? 0) || 0);
+    let fixedRate = Math.max(0, Number(r.fixedRate ?? 0) || 0);
+    let fixedBudgetInr = Math.max(0, Number(r.fixedBudgetInr ?? 0) || 0);
+
+    if (hasTopBot && group === 'Fabric Process') {
+      fixedQty = Number((topQty + bottomQty).toFixed(3));
+      fixedRate = Number(Math.max(topRate, bottomRate).toFixed(4));
+      fixedBudgetInr = Number((topQty * topRate + bottomQty * bottomRate).toFixed(2));
+    } else if (hasTopBot && group === 'CMT / Process') {
+      const cmtQty = fixedQty > 0 ? fixedQty : Math.max(topQty, bottomQty);
+      fixedQty = Number(cmtQty.toFixed(3));
+      fixedRate = Number((topRate + bottomRate).toFixed(4));
+      fixedBudgetInr = Number((cmtQty * (topRate + bottomRate)).toFixed(2));
+    } else {
+      const computedAmt = Number((fixedQty * fixedRate).toFixed(2));
+      fixedBudgetInr = fixedQty > 0 && fixedRate > 0 ? computedAmt : fixedBudgetInr;
+    }
+
     let key = String(r.key ?? '').trim() || `bline_${i}_${label.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 24)}`;
     if (usedKeys.has(key)) key = `${key}_${i}`;
     usedKeys.add(key);
@@ -2728,6 +2755,16 @@ function sanitizeBudgetSheetLines(raw: unknown): BudgetSheetLine[] {
       fixedQty: Number(fixedQty.toFixed(3)),
       fixedBudgetInr: Number(fixedBudgetInr.toFixed(2)),
       remarks: String(r.remarks ?? ''),
+      ...(hasTopBot
+        ? {
+            topQty: Number(topQty.toFixed(3)),
+            topRate: Number(topRate.toFixed(4)),
+            bottomQty: Number(bottomQty.toFixed(3)),
+            bottomRate: Number(bottomRate.toFixed(4)),
+            costingTopRate: Number(costingTopRate.toFixed(4)),
+            costingBottomRate: Number(costingBottomRate.toFixed(4)),
+          }
+        : {}),
     });
   }
   return out;
@@ -3084,22 +3121,7 @@ app.get('/api/budget-sheets/:orderId', requireAuth, async (req: AuthRequest, res
     }
     const lockedCost = allCostings.find((c) => c.isLocked || c.status === 'Approved') ?? allCostings[0] ?? null;
     const fx = lockedCost ? toInr(1, lockedCost.currency) : 1;
-    const qty = lockedCost ? Math.max(lockedCost.orderQty || ord.orderQty || 0, 1) : Math.max(ord.orderQty || 0, 1);
-    const costingRefCaps = lockedCost ? buildCostingLineCaps(lockedCost, qty, fx) : [];
-    const costingRefLines: BudgetSheetLine[] = costingRefCaps.map((c) => ({
-      key: c.key,
-      bucket: c.bucket,
-      group: c.group,
-      label: c.label,
-      unit: c.unit,
-      costingRate: c.fixedRate,
-      costingQty: c.fixedQty,
-      costingAmountInr: c.fixedBudgetInr,
-      fixedRate: c.fixedRate,
-      fixedQty: c.fixedQty,
-      fixedBudgetInr: c.fixedBudgetInr,
-      remarks: '',
-    }));
+    const refData = buildBudgetSheetRefLines(lockedCost, ord.orderQty || 0, fx);
 
     const sheet = existingSheets[0] ?? null;
     res.json({
@@ -3119,7 +3141,12 @@ app.get('/api/budget-sheets/:orderId', requireAuth, async (req: AuthRequest, res
             lines: sanitizeBudgetSheetLines(sheet.linesJson),
           }
         : null,
-      costingRefLines,
+      costingRefLines: refData.lines,
+      refMeta: {
+        topWtKg: refData.topWtKg,
+        bottomWtKg: refData.bottomWtKg,
+        orderQty: refData.orderQty,
+      },
     });
   } catch (err) {
     sendError(res, err, 'Failed to load fixed budget sheet.');
