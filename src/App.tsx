@@ -162,12 +162,10 @@ export default function App() {
       )}
       {activeModule === 'budget' && (
         <BudgetFixingView
+          canCreate={p.canCreate}
+          canEdit={p.canEdit}
           canApprove={p.canApprove}
           isAdmin={erpUser.role === 'Managing Director'}
-          onOpenCosting={(bId, oId) => {
-            setCostingTarget({ buyerId: bId, orderId: oId });
-            setActiveModule('costing');
-          }}
           onOpenPurchasing={() => setActiveModule('purchasing')}
         />
       )}
