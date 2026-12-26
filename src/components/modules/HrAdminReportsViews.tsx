@@ -46,6 +46,16 @@ interface EmployeeRow {
   efficiencyPct: number;
 }
 
+interface AttendanceRow {
+  id: number;
+  logDate: string;
+  employeeId: number;
+  status: string;
+  shift: string;
+  overtimeHours: number;
+  notes: string;
+}
+
 export function HrView({
   canCreate,
   canEdit,
@@ -55,14 +65,18 @@ export function HrView({
   canEdit: boolean;
   canDelete: boolean;
 }) {
+  const [hrTab, setHrTab] = useState<'employees' | 'attendance'>('employees');
   const [employees, setEmployees] = useState<EmployeeRow[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceRow[]>([]);
   const [canSeeSalary, setCanSeeSalary] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
+  const [attModalOpen, setAttModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [viewingEmp, setViewingEmp] = useState<EmployeeRow | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<EmployeeRow | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [form, setForm] = useState({
     fullName: '',
     department: 'Sewing',
@@ -72,12 +86,21 @@ export function HrView({
     efficiencyPct: 85,
     status: 'Active',
   });
+  const [attForm, setAttForm] = useState({
+    logDate: new Date().toISOString().slice(0, 10),
+    employeeId: '',
+    shift: 'Day',
+    status: 'Present',
+    overtimeHours: 0,
+    notes: '',
+  });
 
   async function load() {
     const res = await authFetch('/api/hr');
     if (res.ok) {
       const json = await res.json();
       setEmployees(json.employees ?? []);
+      setAttendance(json.attendance ?? []);
       setCanSeeSalary(Boolean(json.canSeeSalary));
     }
   }
@@ -157,70 +180,261 @@ export function HrView({
     }
   }
 
+  async function handleSaveAttendance(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    const res = await authFetch('/api/hr/attendance', {
+      method: 'POST',
+      body: JSON.stringify({ ...attForm, employeeId: Number(attForm.employeeId) }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setError(json.error || 'Failed to record attendance.');
+      return;
+    }
+    setAttModalOpen(false);
+    setNotice('Attendance recorded.');
+    await load();
+  }
+
+  async function handleDeleteAttendance(id: number) {
+    setError('');
+    const res = await authFetch(`/api/hr/attendance/${id}`, { method: 'DELETE' });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      setError(json.error || 'Failed to delete attendance.');
+      return;
+    }
+    await load();
+  }
+
+  const empMap = new Map(employees.map((e) => [e.id, e]));
+
   return (
     <div className="space-y-5">
       <PageHeader
-        title="HR, Manpower & Payroll"
-        subtitle="Manage employee master, department-wise manpower, operator efficiency, and role-restricted salary records."
+        title="HR, Manpower, Attendance & Payroll"
+        subtitle="Manage employee master, daily attendance, shift, leave, overtime hours, operator efficiency, and role-restricted salary records."
         actions={
-          canCreate ? (
-            <button type="button" onClick={openNew} className={btnPrimary}>
-              <Plus className="w-3.5 h-3.5" /> Add employee
-            </button>
-          ) : undefined
+          <div className="flex items-center gap-2">
+            {hrTab === 'attendance' && (
+              <button
+                type="button"
+                disabled={!attendance.length}
+                onClick={() =>
+                  exportToCsv(
+                    'ayngaran-attendance.csv',
+                    attendance.map((a) => ({
+                      date: a.logDate,
+                      empCode: empMap.get(a.employeeId)?.empCode ?? '',
+                      employee: empMap.get(a.employeeId)?.fullName ?? '',
+                      department: empMap.get(a.employeeId)?.department ?? '',
+                      shift: a.shift,
+                      status: a.status,
+                      overtimeHours: a.overtimeHours,
+                      notes: a.notes,
+                    })),
+                  )
+                }
+                className={btnSecondary}
+              >
+                <FileDown className="w-3.5 h-3.5" /> CSV
+              </button>
+            )}
+            {canCreate && hrTab === 'employees' && (
+              <button type="button" onClick={openNew} className={btnPrimary}>
+                <Plus className="w-3.5 h-3.5" /> Add employee
+              </button>
+            )}
+            {canCreate && hrTab === 'attendance' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setError('');
+                  setAttForm({
+                    logDate: new Date().toISOString().slice(0, 10),
+                    employeeId: employees[0] ? String(employees[0].id) : '',
+                    shift: 'Day',
+                    status: 'Present',
+                    overtimeHours: 0,
+                    notes: '',
+                  });
+                  setAttModalOpen(true);
+                }}
+                className={btnPrimary}
+              >
+                <Plus className="w-3.5 h-3.5" /> Record attendance
+              </button>
+            )}
+          </div>
         }
       />
+
+      <div className="flex items-center gap-2 border-b border-slate-200">
+        <button
+          type="button"
+          onClick={() => setHrTab('employees')}
+          className={`px-4 py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
+            hrTab === 'employees' ? 'border-[#0F766E] text-[#0F766E]' : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          Employees ({employees.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setHrTab('attendance')}
+          className={`px-4 py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
+            hrTab === 'attendance' ? 'border-[#0F766E] text-[#0F766E]' : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          Attendance, Shift &amp; Overtime ({attendance.length})
+        </button>
+      </div>
 
       {error && (
         <div className="p-3 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-800">{error}</div>
       )}
+      {notice && (
+        <div className="p-3 rounded-md bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">{notice}</div>
+      )}
 
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-xs font-medium text-slate-500 border-b border-slate-200">
-              <tr>
-                <th className="px-4 py-2.5 text-left">ID / Name</th>
-                <th className="px-4 py-2.5 text-left">Department</th>
-                <th className="px-4 py-2.5 text-left">Designation</th>
-                <th className="px-4 py-2.5 text-left">Joined</th>
-                <th className="px-4 py-2.5 text-right">Efficiency</th>
-                {canSeeSalary && <th className="px-4 py-2.5 text-right">Monthly Salary</th>}
-                <th className="px-4 py-2.5 text-left">Status</th>
-                <th className="px-4 py-2.5 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {employees.map((emp) => (
-                <tr key={emp.id}>
-                  <td className="px-4 py-3">
-                    <div className="font-semibold text-[#0F223D]">{emp.fullName}</div>
-                    <div className="font-mono text-xs text-slate-500">{emp.empCode} · {emp.phone}</div>
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-700">{emp.department}</td>
-                  <td className="px-4 py-3 text-xs text-slate-600">{emp.designation}</td>
-                  <td className="px-4 py-3 font-mono text-xs text-slate-600">{emp.joiningDate || '—'}</td>
-                  <td className="px-4 py-3 text-right font-mono text-xs text-[#0F766E] font-semibold">{emp.efficiencyPct}%</td>
-                  {canSeeSalary && (
-                    <td className="px-4 py-3 text-right font-mono text-xs">
-                      {emp.monthlySalary !== null ? formatCurrency(emp.monthlySalary) : 'Restricted'}
-                    </td>
-                  )}
-                  <td className="px-4 py-3"><StatusText status={emp.status} /></td>
-                  <td className="px-4 py-3 text-right whitespace-nowrap">
-                    <RowActionButtons
-                      label={`employee ${emp.fullName}`}
-                      onView={() => setViewingEmp(emp)}
-                      onEdit={canEdit ? () => openEdit(emp) : undefined}
-                      onDelete={canDelete ? () => setDeleteTarget(emp) : undefined}
-                    />
-                  </td>
+      {hrTab === 'employees' ? (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-50 text-xs font-medium text-slate-500 border-b border-slate-200">
+                <tr>
+                  <th className="px-4 py-2.5 text-left">ID / Name</th>
+                  <th className="px-4 py-2.5 text-left">Department</th>
+                  <th className="px-4 py-2.5 text-left">Designation</th>
+                  <th className="px-4 py-2.5 text-left">Joined</th>
+                  <th className="px-4 py-2.5 text-right">Efficiency</th>
+                  {canSeeSalary && <th className="px-4 py-2.5 text-right">Monthly Salary</th>}
+                  <th className="px-4 py-2.5 text-left">Status</th>
+                  <th className="px-4 py-2.5 text-right">Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {employees.map((emp) => (
+                  <tr key={emp.id}>
+                    <td className="px-4 py-3">
+                      <div className="font-semibold text-[#0F223D]">{emp.fullName}</div>
+                      <div className="font-mono text-xs text-slate-500">{emp.empCode} · {emp.phone}</div>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-700">{emp.department}</td>
+                    <td className="px-4 py-3 text-xs text-slate-600">{emp.designation}</td>
+                    <td className="px-4 py-3 font-mono text-xs text-slate-600">{emp.joiningDate || '—'}</td>
+                    <td className="px-4 py-3 text-right font-mono text-xs text-[#0F766E] font-semibold">{emp.efficiencyPct}%</td>
+                    {canSeeSalary && (
+                      <td className="px-4 py-3 text-right font-mono text-xs">
+                        {emp.monthlySalary !== null ? formatCurrency(emp.monthlySalary) : 'Restricted'}
+                      </td>
+                    )}
+                    <td className="px-4 py-3"><StatusText status={emp.status} /></td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <RowActionButtons
+                        label={`employee ${emp.fullName}`}
+                        onView={() => setViewingEmp(emp)}
+                        onEdit={canEdit ? () => openEdit(emp) : undefined}
+                        onDelete={canDelete ? () => setDeleteTarget(emp) : undefined}
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-50 text-xs font-medium text-slate-500 border-b border-slate-200">
+                <tr>
+                  <th className="px-4 py-2.5 text-left">Date</th>
+                  <th className="px-4 py-2.5 text-left">Employee</th>
+                  <th className="px-4 py-2.5 text-left">Department</th>
+                  <th className="px-4 py-2.5 text-left">Shift</th>
+                  <th className="px-4 py-2.5 text-left">Status</th>
+                  <th className="px-4 py-2.5 text-right">Overtime (hrs)</th>
+                  <th className="px-4 py-2.5 text-left">Notes</th>
+                  <th className="px-4 py-2.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {attendance.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="px-4 py-8 text-center text-xs text-slate-500">
+                      No attendance logs yet. Click &ldquo;Record attendance&rdquo; to mark daily presence, leave, shifts, and overtime.
+                    </td>
+                  </tr>
+                ) : (
+                  attendance.map((a) => {
+                    const emp = empMap.get(a.employeeId);
+                    return (
+                      <tr key={a.id}>
+                        <td className="px-4 py-2.5 font-mono text-xs text-slate-700">{a.logDate}</td>
+                        <td className="px-4 py-2.5 text-xs">
+                          <div className="font-semibold text-[#0F223D]">{emp?.fullName || `Emp #${a.employeeId}`}</div>
+                          <div className="font-mono text-[11px] text-slate-500">{emp?.empCode || ''}</div>
+                        </td>
+                        <td className="px-4 py-2.5 text-xs text-slate-600">{emp?.department || '—'}</td>
+                        <td className="px-4 py-2.5 text-xs text-slate-700">{a.shift || 'Day'}</td>
+                        <td className="px-4 py-2.5"><StatusText status={a.status} /></td>
+                        <td className="px-4 py-2.5 text-right font-mono text-xs font-semibold text-[#0F766E]">{Number(a.overtimeHours || 0).toFixed(1)}</td>
+                        <td className="px-4 py-2.5 text-xs text-slate-600">{a.notes || '—'}</td>
+                        <td className="px-4 py-2.5 text-right">
+                          {canDelete && (
+                            <RowActionButtons
+                              label={`attendance ${a.logDate}`}
+                              onDelete={() => void handleDeleteAttendance(a.id)}
+                            />
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      <Modal open={attModalOpen} title="Record Daily Attendance / Leave / Overtime" onClose={() => setAttModalOpen(false)}>
+        <form onSubmit={handleSaveAttendance} className="grid sm:grid-cols-2 gap-3.5">
+          <FormField label="Date" required>
+            <input type="date" required className={inputClass} value={attForm.logDate} onChange={(e) => setAttForm({ ...attForm, logDate: e.target.value })} />
+          </FormField>
+          <FormField label="Employee" required>
+            <select required className={selectClass} value={attForm.employeeId} onChange={(e) => setAttForm({ ...attForm, employeeId: e.target.value })}>
+              <option value="">Select employee</option>
+              {employees.map((emp) => <option key={emp.id} value={emp.id}>{emp.empCode} · {emp.fullName} ({emp.department})</option>)}
+            </select>
+          </FormField>
+          <FormField label="Shift">
+            <select className={selectClass} value={attForm.shift} onChange={(e) => setAttForm({ ...attForm, shift: e.target.value })}>
+              <option>Day</option><option>Morning</option><option>Evening</option><option>Night</option>
+            </select>
+          </FormField>
+          <FormField label="Status">
+            <select className={selectClass} value={attForm.status} onChange={(e) => setAttForm({ ...attForm, status: e.target.value })}>
+              <option>Present</option><option>Absent</option><option>Half Day</option><option>Leave</option><option>Weekly Off</option>
+            </select>
+          </FormField>
+          <FormField label="Overtime Hours">
+            <input type="number" step="0.5" min="0" max="12" className={inputClass} value={attForm.overtimeHours} onChange={(e) => setAttForm({ ...attForm, overtimeHours: Number(e.target.value) })} />
+          </FormField>
+          <FormField label="Notes">
+            <input className={inputClass} value={attForm.notes} onChange={(e) => setAttForm({ ...attForm, notes: e.target.value })} placeholder="Leave reason or OT work order" />
+          </FormField>
+          <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setAttModalOpen(false)} className={btnSecondary}>Cancel</button>
+            <button type="submit" className={btnPrimary}>Save attendance</button>
+          </div>
+        </form>
+      </Modal>
 
       <Modal open={modalOpen} title={editingId ? `Edit Employee — ${form.fullName}` : 'Add Employee'} onClose={() => { setModalOpen(false); setEditingId(null); }}>
         <form onSubmit={handleSave} className="grid sm:grid-cols-2 gap-3.5">
@@ -322,37 +536,70 @@ export function HrView({
 }
 
 const REPORT_CARDS = [
+  { key: 'enquiries', label: 'Buyer Enquiry Report', desc: 'Style enquiries, fabric specs, target prices, and follow-up status.' },
+  { key: 'quotations', label: 'Quotation & Revision Report', desc: 'Multi-revision quotes, margins, approval status, and won orders.' },
   { key: 'buyers', label: 'Buyer Master Report', desc: 'Export and domestic buyer directory with payment terms.' },
   { key: 'suppliers', label: 'Supplier Performance Register', desc: 'Vendor GST details, categories, and ratings.' },
   { key: 'orders', label: 'Buyer-wise Order Register', desc: 'Order quantities, styles, values, and shipment dates.' },
   { key: 'costing', label: 'Order-wise Costing Report', desc: 'Fabric, trims, printing, CM, margins, and selling prices.' },
+  { key: 'profitability', label: 'Order Profitability & Variance', desc: 'Revenue, costing budget, PO commitments, job work, actual costs & margin %.' },
+  { key: 'tna', label: 'T&A Calendar & Delays Report', desc: 'Order milestones, owners, planned vs actual dates, and remarks.' },
+  { key: 'purchasing', label: 'Purchase Register', desc: 'PR, PO, supplier, taxes, GRN, and invoice status.' },
+  { key: 'grn', label: 'GRN & Material Inward Report', desc: 'Received, accepted, rejected qty, GSM/shade checks & stock posting.' },
   { key: 'inventory', label: 'Live Stock Statement', desc: 'Current balances, min stock alerts, and locations.' },
   { key: 'stock-ledger', label: 'Stock Movement Ledger', desc: 'Audit-safe inward and outward transactions.' },
-  { key: 'purchasing', label: 'Purchase Register', desc: 'PR, PO, supplier, taxes, GRN, and invoice status.' },
+  { key: 'job-work', label: 'Job-Work Reconciliation Report', desc: 'Outward challans, returned weights, fabric loss %, and charges.' },
   { key: 'production', label: 'Production Floor Report', desc: 'Cutting, sewing, finishing, efficiency, and rejections.' },
+  { key: 'qr-codes', label: 'Barcode / QR Traceability Report', desc: 'Unique QR labels across rolls, batches, bundles, and cartons.' },
   { key: 'quality', label: 'Quality & CAP Report', desc: 'Inspections, defect categories, and corrective actions.' },
   { key: 'shipments', label: 'Packing & Shipment Report', desc: 'Packing lists, cartons, weights, and dispatch status.' },
   { key: 'finance', label: 'Accounts & Outstanding Report', desc: 'Invoices, bills, receivables, payables, and expenses.' },
+  { key: 'attendance', label: 'HR Attendance & Overtime Report', desc: 'Daily presence, shift, leave, and overtime hours.' },
+  { key: 'alerts', label: 'Alerts & Escalations Report', desc: 'Centralised operational alerts, priorities, and resolution status.' },
+  { key: 'audit-logs', label: 'System Audit Trail', desc: 'Immutable user action history across ERP modules (MD/GM/HR).' },
 ];
 
 export function ReportsView() {
   const [busy, setBusy] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [buyerId, setBuyerId] = useState('');
+  const [buyersList, setBuyersList] = useState<Array<{ id: number; companyName: string }>>([]);
+  const [msg, setMsg] = useState('');
+
+  useEffect(() => {
+    void authFetch('/api/buyers').then(async (res) => {
+      if (res.ok) setBuyersList(await res.json());
+    });
+  }, []);
 
   async function downloadReport(key: string, format: 'csv' | 'pdf', label: string) {
     setBusy(`${key}-${format}`);
+    setMsg('');
     try {
-      const res = await authFetch(`/api/reports/${key}`);
-      if (!res.ok) return;
+      const qs = new URLSearchParams();
+      if (fromDate) qs.set('from', fromDate);
+      if (toDate) qs.set('to', toDate);
+      if (buyerId) qs.set('buyerId', buyerId);
+      const res = await authFetch(`/api/reports/${key}${qs.toString() ? `?${qs.toString()}` : ''}`);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setMsg(err.error || 'Unable to generate report.');
+        return;
+      }
       const json = await res.json();
       const rows = (json.rows ?? []) as Array<Record<string, unknown>>;
-      if (!rows.length) return;
+      if (!rows.length) {
+        setMsg(`No records found for "${label}" with the selected filters.`);
+        return;
+      }
       if (format === 'csv') {
         exportToCsv(`ayngaran-${key}-report.csv`, rows);
       } else {
         const cols = Object.keys(rows[0]).slice(0, 8);
         exportTableToPdf(
           label,
-          `${rows.length} records exported from PostgreSQL`,
+          `${rows.length} records exported from PostgreSQL${fromDate || toDate ? ` (${fromDate || 'start'} to ${toDate || 'today'})` : ''}`,
           cols,
           rows.map((r) => cols.map((c) => String(r[c] ?? ''))),
           `ayngaran-${key}-report.pdf`,
@@ -367,8 +614,34 @@ export function ReportsView() {
     <div className="space-y-5">
       <PageHeader
         title="Management Reports & Exports"
-        subtitle="Generate live downloadable CSV (Excel-compatible) and PDF reports directly from the central ERP database."
+        subtitle="Generate 21 live downloadable CSV (Excel-compatible) and PDF reports directly from the central PostgreSQL database."
       />
+
+      <div className="bg-white border border-slate-200 rounded-lg p-3.5 grid sm:grid-cols-4 gap-3 items-end">
+        <FormField label="From Date (optional)">
+          <input type="date" className={inputClass} value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+        </FormField>
+        <FormField label="To Date (optional)">
+          <input type="date" className={inputClass} value={toDate} onChange={(e) => setToDate(e.target.value)} />
+        </FormField>
+        <FormField label="Buyer Filter (optional)">
+          <select className={selectClass} value={buyerId} onChange={(e) => setBuyerId(e.target.value)}>
+            <option value="">All Buyers</option>
+            {buyersList.map((b) => <option key={b.id} value={b.id}>{b.companyName}</option>)}
+          </select>
+        </FormField>
+        <button
+          type="button"
+          onClick={() => { setFromDate(''); setToDate(''); setBuyerId(''); setMsg(''); }}
+          className={btnSecondary}
+        >
+          Clear Filters
+        </button>
+      </div>
+
+      {msg && (
+        <div className="p-3 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-900">{msg}</div>
+      )}
 
       <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {REPORT_CARDS.map((rep) => (

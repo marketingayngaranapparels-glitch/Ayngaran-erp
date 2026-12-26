@@ -446,6 +446,7 @@ export const attendanceLogs = pgTable('attendance_logs', {
     .references(() => employees.id, { onDelete: 'cascade' })
     .notNull(),
   status: text('status').notNull().default('Present'),
+  shift: text('shift').notNull().default('Day'),
   overtimeHours: doublePrecision('overtime_hours').notNull().default(0),
   notes: text('notes').notNull().default(''),
 });
@@ -554,6 +555,159 @@ export const orderClosures = pgTable('order_closures', {
   fabricLossKg: doublePrecision('fabric_loss_kg').notNull().default(0),
   checklistJson: text('checklist_json').notNull().default('[]'),
   remarks: text('remarks').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+// ================= COMMERCIAL: ENQUIRIES & QUOTATIONS =================
+export const enquiries = pgTable('enquiries', {
+  id: serial('id').primaryKey(),
+  enquiryNo: text('enquiry_no').notNull().unique(),
+  enquiryDate: text('enquiry_date').notNull(),
+  buyerId: integer('buyer_id')
+    .references(() => buyers.id, { onDelete: 'restrict' })
+    .notNull(),
+  styleRef: text('style_ref').notNull(),
+  category: text('category').notNull().default('Knitwear'),
+  description: text('description').notNull().default(''),
+  fabricSpec: text('fabric_spec').notNull().default(''),
+  gsm: integer('gsm').notNull().default(0),
+  colourSize: text('colour_size').notNull().default(''),
+  printEmbReq: text('print_emb_req').notNull().default(''),
+  sampleReq: text('sample_req').notNull().default(''),
+  qty: integer('qty').notNull().default(0),
+  targetPrice: doublePrecision('target_price').notNull().default(0),
+  currency: text('currency').notNull().default('USD'),
+  targetDeliveryDate: text('target_delivery_date').notNull().default(''),
+  followUpNotes: text('follow_up_notes').notNull().default(''),
+  status: text('status').notNull().default('Open'),
+  convertedOrderId: integer('converted_order_id').references(() => orders.id, { onDelete: 'set null' }),
+  createdBy: text('created_by').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const quotations = pgTable('quotations', {
+  id: serial('id').primaryKey(),
+  quotationNo: text('quotation_no').notNull().unique(),
+  enquiryId: integer('enquiry_id').references(() => enquiries.id, { onDelete: 'set null' }),
+  buyerId: integer('buyer_id')
+    .references(() => buyers.id, { onDelete: 'restrict' })
+    .notNull(),
+  versionNo: integer('version_no').notNull().default(1),
+  styleNumber: text('style_number').notNull(),
+  description: text('description').notNull().default(''),
+  qty: integer('qty').notNull().default(0),
+  costPerPc: doublePrecision('cost_per_pc').notNull().default(0),
+  marginPct: doublePrecision('margin_pct').notNull().default(15),
+  unitPrice: doublePrecision('unit_price').notNull().default(0),
+  currency: text('currency').notNull().default('USD'),
+  paymentTerms: text('payment_terms').notNull().default('LC 60 Days'),
+  deliveryTerms: text('delivery_terms').notNull().default('FOB Tiruppur / Tuticorin'),
+  validUntil: text('valid_until').notNull().default(''),
+  negotiationNotes: text('negotiation_notes').notNull().default(''),
+  status: text('status').notNull().default('Draft'),
+  approvedBy: text('approved_by').notNull().default(''),
+  approvedAt: text('approved_at').notNull().default(''),
+  convertedOrderId: integer('converted_order_id').references(() => orders.id, { onDelete: 'set null' }),
+  createdBy: text('created_by').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+// ================= BARCODE / QR CODE TRACKING =================
+export const qrCodes = pgTable('qr_codes', {
+  id: serial('id').primaryKey(),
+  qrCode: text('qr_code').notNull().unique(),
+  entityType: text('entity_type').notNull(),
+  entityRef: text('entity_ref').notNull(),
+  orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+  styleNumber: text('style_number').notNull().default(''),
+  buyerName: text('buyer_name').notNull().default(''),
+  supplierName: text('supplier_name').notNull().default(''),
+  colour: text('colour').notNull().default(''),
+  sizeInfo: text('size_info').notNull().default(''),
+  dyeLot: text('dye_lot').notNull().default(''),
+  gsm: integer('gsm').notNull().default(0),
+  qty: doublePrecision('qty').notNull().default(0),
+  unit: text('unit').notNull().default('pcs'),
+  currentLocation: text('current_location').notNull().default('Main Store'),
+  status: text('status').notNull().default('Active'),
+  remarks: text('remarks').notNull().default(''),
+  createdBy: text('created_by').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const qrScanLogs = pgTable('qr_scan_logs', {
+  id: serial('id').primaryKey(),
+  qrId: integer('qr_id')
+    .references(() => qrCodes.id, { onDelete: 'cascade' })
+    .notNull(),
+  qrCode: text('qr_code').notNull(),
+  scanStage: text('scan_stage').notNull(),
+  actionType: text('action_type').notNull().default('Scan Verify'),
+  location: text('location').notNull().default(''),
+  scannedBy: text('scanned_by').notNull().default(''),
+  userRole: text('user_role').notNull().default(''),
+  result: text('result').notNull().default('Success'),
+  remarks: text('remarks').notNull().default(''),
+  scannedAt: timestamp('scanned_at').defaultNow().notNull(),
+});
+
+// ================= CENTRALISED MASTER DATA =================
+export const masterRecords = pgTable('master_records', {
+  id: serial('id').primaryKey(),
+  masterType: text('master_type').notNull(),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  description: text('description').notNull().default(''),
+  extraValue: text('extra_value').notNull().default(''),
+  isActive: boolean('is_active').notNull().default(true),
+  createdBy: text('created_by').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+// ================= CENTRALISED ALERTS =================
+export const alerts = pgTable('alerts', {
+  id: serial('id').primaryKey(),
+  alertKey: text('alert_key').notNull().unique(),
+  department: text('department').notNull().default('Management'),
+  orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+  priority: text('priority').notNull().default('High'),
+  title: text('title').notNull(),
+  description: text('description').notNull().default(''),
+  requiredAction: text('required_action').notNull().default(''),
+  dueDate: text('due_date').notNull().default(''),
+  responsibleName: text('responsible_name').notNull().default(''),
+  status: text('status').notNull().default('Open'),
+  resolvedBy: text('resolved_by').notNull().default(''),
+  resolvedAt: text('resolved_at').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+// ================= GOODS RECEIPT NOTES (GRN) & MATERIAL INWARD =================
+export const grnReceipts = pgTable('grn_receipts', {
+  id: serial('id').primaryKey(),
+  grnNumber: text('grn_number').notNull().unique(),
+  grnDate: text('grn_date').notNull(),
+  poId: integer('po_id').references(() => purchaseOrders.id, { onDelete: 'set null' }),
+  orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+  supplierId: integer('supplier_id').references(() => suppliers.id, { onDelete: 'set null' }),
+  inventoryItemId: integer('inventory_item_id').references(() => inventoryItems.id, { onDelete: 'set null' }),
+  itemDescription: text('item_description').notNull(),
+  challanRef: text('challan_ref').notNull().default(''),
+  invoiceRef: text('invoice_ref').notNull().default(''),
+  dyeLot: text('dye_lot').notNull().default(''),
+  gsmChecked: integer('gsm_checked').notNull().default(0),
+  widthChecked: text('width_checked').notNull().default(''),
+  shadeStatus: text('shade_status').notNull().default('Matched'),
+  unit: text('unit').notNull().default('kg'),
+  receivedQty: doublePrecision('received_qty').notNull().default(0),
+  acceptedQty: doublePrecision('accepted_qty').notNull().default(0),
+  rejectedQty: doublePrecision('rejected_qty').notNull().default(0),
+  warehouseLocation: text('warehouse_location').notNull().default('Main Store'),
+  inspectionStatus: text('inspection_status').notNull().default('Pending'),
+  inspectorName: text('inspector_name').notNull().default(''),
+  postedToStock: boolean('posted_to_stock').notNull().default(false),
+  remarks: text('remarks').notNull().default(''),
+  createdBy: text('created_by').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 

@@ -19,6 +19,12 @@ import { SupplierPortalView } from './components/modules/SupplierPortalView.tsx'
 import { TnaView } from './components/modules/TnaView.tsx';
 import { JobWorkView } from './components/modules/JobWorkView.tsx';
 import { OrderPnlView } from './components/modules/OrderPnlView.tsx';
+import { CommercialView } from './components/modules/CommercialView.tsx';
+import { QrTrackingView } from './components/modules/QrTrackingView.tsx';
+import { AlertsApprovalsView } from './components/modules/AlertsApprovalsView.tsx';
+import { MasterSettingsView } from './components/modules/MasterSettingsView.tsx';
+import { AuditLogsView } from './components/modules/AuditLogsView.tsx';
+import { BudgetFixingView } from './components/modules/BudgetFixingView.tsx';
 
 interface ErpUser {
   id: number;
@@ -154,6 +160,17 @@ export default function App() {
           onConsumePreselect={() => setCostingTarget(null)}
         />
       )}
+      {activeModule === 'budget' && (
+        <BudgetFixingView
+          canApprove={p.canApprove}
+          isAdmin={erpUser.role === 'Managing Director'}
+          onOpenCosting={(bId, oId) => {
+            setCostingTarget({ buyerId: bId, orderId: oId });
+            setActiveModule('costing');
+          }}
+          onOpenPurchasing={() => setActiveModule('purchasing')}
+        />
+      )}
       {activeModule === 'fabric' && (
         <InventoryWorkspaceView mode="fabric" canCreate={p.canCreate} canEdit={p.canEdit} canApprove={p.canApprove} canDelete={p.canDelete} />
       )}
@@ -206,8 +223,30 @@ export default function App() {
       {activeModule === 'ocr' && (
         <OcrView canCreate={p.canCreate} canApprove={p.canApprove} canDelete={p.canDelete} />
       )}
+      {activeModule === 'commercial' && (
+        <CommercialView
+          canCreate={p.canCreate}
+          canEdit={p.canEdit}
+          canApprove={p.canApprove}
+          canDelete={p.canDelete}
+        />
+      )}
+      {activeModule === 'qr' && (
+        <QrTrackingView canCreate={p.canCreate} canDelete={p.canDelete} />
+      )}
+      {activeModule === 'alerts' && (
+        <AlertsApprovalsView canApprove={p.canApprove} canCreate={p.canCreate} />
+      )}
+      {activeModule === 'masters' && (
+        <MasterSettingsView
+          canCreate={p.canCreate}
+          canEdit={p.canEdit}
+          canDelete={p.canDelete}
+        />
+      )}
       {activeModule === 'reports' && <ReportsView />}
       {activeModule === 'admin' && <AdminView />}
+      {activeModule === 'audit' && <AuditLogsView />}
     </ErpLayout>
   );
 }

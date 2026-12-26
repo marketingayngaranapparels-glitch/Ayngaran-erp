@@ -1382,3 +1382,247 @@ export async function exportOrderPnlClosurePdf(pnl: {
 
   doc.save(`${pnl.orderNo}_PnL_Closure_Summary.pdf`);
 }
+
+export async function exportQuotationPdf(q: {
+  quotationNo: string;
+  enquiryNo?: string;
+  buyerName: string;
+  versionNo: number;
+  styleNumber: string;
+  description?: string;
+  qty: number;
+  costPerPc: number;
+  marginPct: number;
+  unitPrice: number;
+  currency: string;
+  paymentTerms?: string;
+  deliveryTerms?: string;
+  validUntil?: string;
+  negotiationNotes?: string;
+  status: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  convertedOrderNo?: string;
+}) {
+  const logoDataUrl = await loadCircularLogoDataUrl();
+  const doc = new jsPDF();
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const currency = q.currency || 'USD';
+  const totalValue = Number(q.qty || 0) * Number(q.unitPrice || 0);
+  const fmtMoney = (n: number) => `${currency} ${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  drawPdfHeader(
+    doc,
+    28,
+    'COMMERCIAL QUOTATION · TIRUPPUR, TAMIL NADU, INDIA',
+    15,
+    logoDataUrl,
+  );
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(11);
+  doc.text(`${q.quotationNo} · Rev v${q.versionNo}`, pageWidth - 14, 13, { align: 'right' });
+  doc.setFontSize(8.5);
+  doc.text(`Status: ${q.status} · ${new Date().toLocaleDateString('en-IN')}`, pageWidth - 14, 20, { align: 'right' });
+
+  autoTable(doc, {
+    startY: 36,
+    theme: 'grid',
+    styles: { fontSize: 8.6, cellPadding: 3, textColor: [15, 23, 42] },
+    columnStyles: {
+      0: { fillColor: [241, 245, 249], fontStyle: 'bold', cellWidth: 38 },
+      2: { fillColor: [241, 245, 249], fontStyle: 'bold', cellWidth: 38 },
+    },
+    body: [
+      ['Buyer', q.buyerName || '—', 'Quotation No', q.quotationNo],
+      ['Style Number', q.styleNumber || '—', 'Revision', `v${q.versionNo}`],
+      ['Enquiry Ref', q.enquiryNo || '—', 'Valid Until', q.validUntil || '—'],
+      ['Payment Terms', q.paymentTerms || '—', 'Delivery Terms', q.deliveryTerms || '—'],
+      ['Order Ref', q.convertedOrderNo || 'Not Converted', 'Approval Status', q.status],
+    ],
+  });
+
+  const y1 = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 82;
+
+  autoTable(doc, {
+    startY: y1 + 8,
+    head: [['Style / Garment Description', 'Qty (pcs)', 'Unit Price', 'Total Value']],
+    body: [
+      [
+        q.description || `${q.styleNumber} — Garment Supply`,
+        Number(q.qty || 0).toLocaleString('en-IN'),
+        fmtMoney(q.unitPrice),
+        fmtMoney(totalValue),
+      ],
+    ],
+    styles: { fontSize: 9, cellPadding: 3.5 },
+    headStyles: { fillColor: [15, 34, 61], textColor: 255 },
+    columnStyles: {
+      1: { halign: 'right', cellWidth: 28 },
+      2: { halign: 'right', cellWidth: 36 },
+      3: { halign: 'right', fontStyle: 'bold', cellWidth: 40 },
+    },
+  });
+
+  const y2 = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 116;
+
+  autoTable(doc, {
+    startY: y2 + 6,
+    head: [['Commercial Summary (Internal Reference)', 'Value']],
+    body: [
+      ['Estimated Cost / Piece', fmtMoney(q.costPerPc)],
+      ['Target Margin', `${Number(q.marginPct || 0).toFixed(2)}%`],
+      ['Quoted FOB / Unit Price', fmtMoney(q.unitPrice)],
+      ['Total Quotation Value', fmtMoney(totalValue)],
+    ],
+    styles: { fontSize: 8.5, cellPadding: 2.6 },
+    headStyles: { fillColor: [15, 118, 110], textColor: 255 },
+    columnStyles: { 1: { halign: 'right', fontStyle: 'bold', cellWidth: 50 } },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+  });
+
+  const y3 = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 162;
+
+  if (q.negotiationNotes) {
+    doc.setFontSize(8.5);
+    doc.setTextColor(15, 34, 61);
+    doc.setFont('helvetica', 'bold');
+    doc.text('Negotiation Notes / Terms:', 14, y3 + 10);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(71, 85, 105);
+    doc.text(q.negotiationNotes, 14, y3 + 16, { maxWidth: pageWidth - 28 });
+  }
+
+  const approvalText = q.approvedBy
+    ? `Approved by: ${q.approvedBy}${q.approvedAt ? ` on ${new Date(q.approvedAt).toLocaleDateString('en-IN')}` : ''}`
+    : 'Status: Subject to final buyer PO & Managing Director approval';
+  doc.setFontSize(8);
+  doc.setTextColor(100, 116, 139);
+  doc.text(approvalText, 14, 248);
+
+  const sigY = 266;
+  doc.setDrawColor(203, 213, 225);
+  doc.line(14, sigY, 72, sigY);
+  doc.line(138, sigY, 196, sigY);
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  doc.text('Prepared By (Merchandising)', 43, sigY + 5, { align: 'center' });
+  doc.text('Authorised Signatory (MD)', 167, sigY + 5, { align: 'center' });
+
+  const safeNo = (q.quotationNo || 'QTN').replace(/[^a-zA-Z0-9_-]/g, '_');
+  doc.save(`${safeNo}_v${q.versionNo}_Quotation.pdf`);
+}
+
+export async function exportPackingListPdf(s: {
+  packingListNo: string;
+  invoiceNo?: string;
+  buyerName: string;
+  orderNo: string;
+  styleNumber: string;
+  colour?: string;
+  sizeBreakdown?: string;
+  packedQty: number;
+  cartonCount: number;
+  cartonDimensions?: string;
+  grossWeightKg: number;
+  netWeightKg: number;
+  shipmentDate?: string;
+  transportMode: string;
+  carrierDetails?: string;
+  dispatchStatus: string;
+}) {
+  const logoDataUrl = await loadCircularLogoDataUrl();
+  const doc = new jsPDF();
+  const pageWidth = doc.internal.pageSize.getWidth();
+
+  drawPdfHeader(
+    doc,
+    28,
+    'PACKING LIST & DISPATCH SUMMARY · TIRUPPUR, TAMIL NADU, INDIA',
+    15,
+    logoDataUrl,
+  );
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(11);
+  doc.text(s.packingListNo, pageWidth - 14, 13, { align: 'right' });
+  doc.setFontSize(8.5);
+  doc.text(`Status: ${s.dispatchStatus} · ${s.shipmentDate || new Date().toLocaleDateString('en-IN')}`, pageWidth - 14, 20, { align: 'right' });
+
+  autoTable(doc, {
+    startY: 36,
+    theme: 'grid',
+    styles: { fontSize: 8.6, cellPadding: 3, textColor: [15, 23, 42] },
+    columnStyles: {
+      0: { fillColor: [241, 245, 249], fontStyle: 'bold', cellWidth: 40 },
+      2: { fillColor: [241, 245, 249], fontStyle: 'bold', cellWidth: 40 },
+    },
+    body: [
+      ['Buyer', s.buyerName || '—', 'Packing List No', s.packingListNo],
+      ['Order No', s.orderNo || '—', 'Invoice No', s.invoiceNo || '—'],
+      ['Style Number', s.styleNumber || '—', 'Shipment Date', s.shipmentDate || '—'],
+      ['Transport Mode', s.transportMode || '—', 'Carrier Details', s.carrierDetails || '—'],
+    ],
+  });
+
+  const y1 = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 76;
+
+  autoTable(doc, {
+    startY: y1 + 8,
+    head: [['Colour', 'Size Breakdown', 'Packed Qty (pcs)', 'Cartons', 'Dimensions', 'Net Wt (kg)', 'Gross Wt (kg)']],
+    body: [
+      [
+        s.colour || 'Assorted',
+        s.sizeBreakdown || 'Standard Ratio',
+        Number(s.packedQty || 0).toLocaleString('en-IN'),
+        Number(s.cartonCount || 0).toLocaleString('en-IN'),
+        s.cartonDimensions || '—',
+        Number(s.netWeightKg || 0).toFixed(1),
+        Number(s.grossWeightKg || 0).toFixed(1),
+      ],
+    ],
+    styles: { fontSize: 8.4, cellPadding: 3 },
+    headStyles: { fillColor: [15, 34, 61], textColor: 255 },
+    columnStyles: {
+      2: { halign: 'right', fontStyle: 'bold' },
+      3: { halign: 'right' },
+      5: { halign: 'right' },
+      6: { halign: 'right', fontStyle: 'bold' },
+    },
+  });
+
+  const y2 = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 120;
+  const pcsPerCarton = s.cartonCount > 0 ? (s.packedQty / s.cartonCount).toFixed(1) : '—';
+  const tareKg = Math.max(0, Number(s.grossWeightKg || 0) - Number(s.netWeightKg || 0)).toFixed(1);
+
+  autoTable(doc, {
+    startY: y2 + 6,
+    head: [['Dispatch Summary Metric', 'Value']],
+    body: [
+      ['Total Garments Packed', `${Number(s.packedQty || 0).toLocaleString('en-IN')} pcs`],
+      ['Total Master Cartons', `${Number(s.cartonCount || 0).toLocaleString('en-IN')} ctns`],
+      ['Average Pieces / Carton', String(pcsPerCarton)],
+      ['Total Net Weight', `${Number(s.netWeightKg || 0).toFixed(2)} kg`],
+      ['Total Carton Tare Weight', `${tareKg} kg`],
+      ['Total Gross Weight', `${Number(s.grossWeightKg || 0).toFixed(2)} kg`],
+    ],
+    styles: { fontSize: 8.5, cellPadding: 2.6 },
+    headStyles: { fillColor: [15, 118, 110], textColor: 255 },
+    columnStyles: { 1: { halign: 'right', fontStyle: 'bold', cellWidth: 50 } },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+  });
+
+  const sigY = 258;
+  doc.setDrawColor(203, 213, 225);
+  doc.line(14, sigY, 64, sigY);
+  doc.line(80, sigY, 130, sigY);
+  doc.line(146, sigY, 196, sigY);
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  doc.text('Packing Supervisor', 39, sigY + 5, { align: 'center' });
+  doc.text('QA Final Inspector', 105, sigY + 5, { align: 'center' });
+  doc.text('Dispatch / Authorised Signatory', 171, sigY + 5, { align: 'center' });
+
+  const safeNo = (s.packingListNo || 'PL').replace(/[^a-zA-Z0-9_-]/g, '_');
+  doc.save(`${safeNo}_Packing_List.pdf`);
+}
+
+

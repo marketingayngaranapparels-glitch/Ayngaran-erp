@@ -33,6 +33,7 @@ import {
 import { PO_TEMPLATES, PO_UNITS, type PoLineItem, type PoTemplate } from '../../lib/po-templates.ts';
 import { exportPurchaseOrderPdf } from '../../lib/export-utils.ts';
 import { PoCostMappingPanel, type OrderBudgetApiResponse } from './PoCostMappingPanel.tsx';
+import { GrnPanel } from './GrnPanel.tsx';
 import {
   btnDanger,
   btnPrimary,
@@ -131,6 +132,7 @@ export function PurchasingView({
 
   const [tplGroup, setTplGroup] = useState<'All' | PoTemplate['group']>('All');
   const [registerFilter, setRegisterFilter] = useState<'ALL' | 'PENDING_COST' | 'WITHIN_COST' | 'APPROVED_OVER'>('ALL');
+  const [viewTab, setViewTab] = useState<'po' | 'grn'>('po');
   const [modalOpen, setModalOpen] = useState(false);
   const [previewPo, setPreviewPo] = useState<PoRow | null>(null);
   const [editingPoId, setEditingPoId] = useState<number | null>(null);
@@ -553,16 +555,50 @@ export function PurchasingView({
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Purchase Orders & Templates"
-        subtitle="Create multi-line Purchase Orders for every fabric type, trim, accessory, packing material, and job-work process with print-ready PDF sheets."
+        title="Purchase Orders & GRN Inward"
+        subtitle="Create multi-line Purchase Orders linked to fixed order costing, record Goods Receipt Notes (GRN), inspect material, and post accepted stock."
         actions={
-          canCreate ? (
+          viewTab === 'po' && canCreate ? (
             <button type="button" onClick={() => openNewWithTemplate()} className={btnPrimary}>
               <Plus className="w-3.5 h-3.5" /> Blank PO
             </button>
           ) : undefined
         }
       />
+
+      <div className="flex items-center gap-2 border-b border-slate-200">
+        <button
+          type="button"
+          onClick={() => setViewTab('po')}
+          className={`px-4 py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
+            viewTab === 'po'
+              ? 'border-[#0F766E] text-[#0F766E]'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          Purchase Orders ({pos.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewTab('grn')}
+          className={`px-4 py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
+            viewTab === 'grn'
+              ? 'border-[#0F766E] text-[#0F766E]'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          GRN &amp; Material Inward
+        </button>
+      </div>
+
+      {viewTab === 'grn' ? (
+        <GrnPanel
+          canCreate={canCreate}
+          canDelete={canDelete}
+          onPosted={() => void load()}
+        />
+      ) : (
+        <>
 
       {error && !modalOpen && (
         <div className="bg-red-50 border border-red-200 text-red-700 text-sm px-4 py-2.5 rounded-lg flex items-center justify-between gap-3">
@@ -1501,6 +1537,8 @@ export function PurchasingView({
         onClose={() => setDeleteTarget(null)}
         onConfirm={() => void confirmDelete()}
       />
+        </>
+      )}
     </div>
   );
 }

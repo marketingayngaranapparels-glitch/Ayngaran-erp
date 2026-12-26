@@ -1,0 +1,1358 @@
+# PROJECT: AYNGARAN APPARELS – COMPLETE GARMENT MANUFACTURING ERP
+
+Act as a senior ERP software architect, full-stack developer, database designer, garment manufacturing consultant, and quality assurance engineer.
+
+I want you to design and build a **complete, professional, fully functional Garment Manufacturing ERP system for AYNGARAN APPARELS, Tiruppur, Tamil Nadu, India.**
+
+This is a completely NEW ERP application. Do not upgrade, copy, or depend on any existing application.
+
+The ERP must manage the complete business process from buyer enquiry to quotation, order confirmation, product development, purchasing, material inward, inventory, production, outside job work, quality, packing, shipment, invoicing, accounts, and final order profitability.
+
+This must be a real working ERP system, not just a dashboard design or frontend prototype.
+
+## 1. BUSINESS REQUIREMENTS
+
+Company: Ayngaran Apparels  
+Industry: Garment Manufacturing and Export  
+Location: Tiruppur, Tamil Nadu, India  
+Default Currency: INR (₹)  
+Additional Currency: USD, EUR, GBP and other currencies  
+Expected Users: 15–30 users  
+Business Model:
+- Own garment manufacturing factory.
+- Outside job-work manufacturing units.
+- Multiple buyers and suppliers.
+- Multiple styles, orders, colours and sizes.
+- Domestic and export business.
+
+The application must be responsive and usable on desktop, laptop, tablet and mobile.
+
+## 2. TECHNOLOGY ARCHITECTURE
+
+Build using a reliable and maintainable architecture.
+
+Preferred technology:
+- Frontend: React with TypeScript.
+- UI: Professional responsive design with Tailwind CSS.
+- Backend: Secure server-side Node.js with TypeScript.
+- Database: PostgreSQL with proper relational database design, where supported and configured.
+- ORM: Prisma or an equivalent reliable database layer.
+- Authentication: Firebase Authentication or a suitable secure authentication integration.
+- File storage: Google Cloud Storage or a suitable cloud storage service.
+- AI: Gemini API through secure server-side integration.
+- Hosting: Google Cloud Run or an appropriate supported deployment platform.
+
+IMPORTANT:
+Before choosing database services, verify what Google AI Studio Build mode supports in the actual project environment. Do not assume that PostgreSQL or any external service is automatically available.
+
+If PostgreSQL requires separate provisioning, clearly explain the setup and connection requirements. If another database is proposed, explain the limitations and obtain approval before changing the database architecture.
+
+Use one central source of truth for all ERP modules. Do not create separate conflicting databases for inventory, production, costing or finance.
+
+Build a modular monolithic application with properly separated modules, services and APIs. Avoid unnecessary microservices.
+
+All API keys and credentials must remain server-side. Never expose secret keys in frontend code.
+
+## 3. USER LOGIN, ROLES AND PERMISSIONS
+
+Create secure login and role-based access.
+
+Required roles:
+1. Managing Director (MD)
+2. General Manager
+3. Merchandising
+4. Purchase
+5. Fabric Department
+6. Trims Department
+7. Stores
+8. Sampling
+9. Production Manager
+10. Cutting Department
+11. Printing Department
+12. Embroidery Department
+13. Sewing Department
+14. Finishing Department
+15. Quality Department
+16. Packing and Shipment
+17. Accounts
+18. HR and Admin
+
+Features:
+- User creation and deactivation.
+- Department-wise access.
+- Role-based screen and data permissions.
+- Create, view, edit, approve and delete permissions separately.
+- Approval hierarchy.
+- Sensitive financial data restricted to authorised users.
+- User activity and audit logs.
+- Password and session security.
+- Record who created, changed, approved or cancelled every important transaction.
+
+## 4. MASTER DATA MANAGEMENT
+
+Create centralised master screens for:
+
+- Company details and branches.
+- Buyers.
+- Suppliers.
+- Outside job-work units.
+- Employees.
+- Departments.
+- Products and garment categories.
+- Styles and style codes.
+- Fabric types and compositions.
+- GSM.
+- Colours and shades.
+- Sizes and size sets.
+- Trims and accessories.
+- Printing types.
+- Embroidery types.
+- Washing processes.
+- Production operations.
+- Units of measurement.
+- Warehouses and storage locations.
+- Payment terms.
+- Delivery terms.
+- Currency and exchange rates.
+- Tax and GST settings.
+- Expense categories.
+- Quality defect categories.
+
+Avoid duplicate master records. Use unique codes and proper validation.
+
+## 5. BUYER ENQUIRY AND ORDER MANAGEMENT
+
+Create a complete commercial and merchandising module.
+
+Features:
+- Buyer enquiry registration.
+- Enquiry number and date.
+- Buyer details.
+- Style reference and product category.
+- Product specifications.
+- Fabric composition and GSM.
+- Colour and size details.
+- Printing and embroidery requirements.
+- Sample requirements.
+- Quantity and target price.
+- Target delivery date.
+- Enquiry follow-up.
+- Enquiry status.
+
+Quotation:
+- Cost sheet preparation.
+- Quotation preparation.
+- Multiple quotation revisions.
+- Price approval.
+- Buyer submission.
+- Buyer negotiation history.
+- Final price approval.
+- Quotation PDF generation.
+
+Order management:
+- Buyer purchase order entry.
+- PO number and date.
+- Buyer and delivery details.
+- Style and product information.
+- Colour-wise and size-wise quantity.
+- Unit price.
+- Currency.
+- Delivery schedule.
+- Shipment terms.
+- Payment terms.
+- Order confirmation.
+- Order amendments.
+- Order cancellation with approval.
+- Order status tracking.
+
+Every order must have a unique internal order number.
+
+## 6. COSTING MANAGEMENT
+
+Create a detailed garment costing system.
+
+Costing must include:
+
+- Fabric consumption.
+- Fabric price.
+- Fabric wastage.
+- Fabric processing.
+- Trims and accessories.
+- Printing.
+- Embroidery.
+- Washing.
+- Cutting.
+- Sewing.
+- Finishing.
+- Packing.
+- Testing.
+- Inspection.
+- Job-work charges.
+- Transportation.
+- Overheads.
+- Commission.
+- Other expenses.
+- Profit margin.
+- Final FOB or selling price.
+
+Features:
+- Estimated costing.
+- Revised costing.
+- Buyer-approved costing.
+- Costing revision history.
+- Approval workflow.
+- Estimated versus actual cost comparison.
+- Costing PDF and Excel reports.
+
+Never overwrite previously approved costing. Maintain complete revision history.
+
+## 7. SAMPLING AND PRODUCT DEVELOPMENT
+
+Create a complete sample tracking module.
+
+Sample stages:
+- Development sample.
+- Proto sample.
+- Fit sample.
+- Size set sample.
+- Photo sample.
+- PP sample.
+- Shipment sample.
+
+Record:
+- Sample request date.
+- Buyer comments.
+- Style details.
+- Fabric and trims.
+- Sample status.
+- Responsible person.
+- Target completion date.
+- Actual completion date.
+- Revisions.
+- Sample photographs.
+- Buyer approval.
+- Pending comments.
+
+Provide sample delay alerts.
+
+## 8. PURCHASE AND PROCUREMENT
+
+Create complete purchase management.
+
+Process:
+
+Purchase requisition → Supplier enquiry → Supplier quotation → Quotation comparison → Purchase order → Material inward → GRN → Invoice verification → Payment.
+
+Features:
+- Purchase requisitions.
+- Department-wise requirements.
+- Supplier enquiries.
+- Supplier quotation comparison.
+- Purchase order creation.
+- PO approval.
+- Partial inward.
+- Goods Receipt Note (GRN).
+- Material inspection.
+- Purchase invoice entry.
+- Purchase returns.
+- Supplier payment tracking.
+- Pending purchase reports.
+- Supplier performance.
+
+Prevent duplicate purchase orders and duplicate invoice posting.
+
+## 9. FABRIC MANAGEMENT
+
+Create a complete fabric inventory module.
+
+Fabric information:
+- Fabric code.
+- Fabric description.
+- Composition.
+- Knit or woven type.
+- GSM.
+- Width.
+- Colour.
+- Dye lot.
+- Shade.
+- Supplier.
+- Purchase order.
+- Roll number.
+- Received quantity.
+- Unit of measurement.
+- Warehouse and location.
+
+Features:
+- Fabric inward.
+- Roll-wise stock.
+- Fabric inspection.
+- GSM verification.
+- Width verification.
+- Shade and lot verification.
+- Fabric reservation against orders.
+- Fabric issue to cutting.
+- Partial fabric issue.
+- Fabric return.
+- Rejected fabric.
+- Fabric wastage.
+- Fabric stock ledger.
+- Low-stock alerts.
+- Roll-wise traceability.
+
+Never mix different dye lots or shades without authorised approval.
+
+## 10. TRIMS AND ACCESSORIES MANAGEMENT
+
+Manage:
+- Labels.
+- Main labels.
+- Size labels.
+- Wash-care labels.
+- Hangtags.
+- Buttons.
+- Zippers.
+- Thread.
+- Elastic.
+- Drawcords.
+- Polybags.
+- Cartons.
+- Other accessories.
+
+Features:
+- Item master.
+- Supplier details.
+- Purchase order.
+- Inward.
+- Inspection.
+- Stock balance.
+- Order allocation.
+- Issue to production.
+- Returns.
+- Rejection.
+- Consumption.
+- Reorder level.
+- Stock ledger.
+
+## 11. INVENTORY MANAGEMENT
+
+Create one common inventory transaction engine for all materials.
+
+Manage:
+- Fabric.
+- Trims.
+- Accessories.
+- Work in progress (WIP).
+- Finished garments.
+- Rejected materials.
+- Finished cartons.
+- Materials held at outside job-work units.
+
+Inventory transactions:
+- Opening stock.
+- Purchase inward.
+- Material receipt.
+- Material issue.
+- Stock transfer.
+- Reservation.
+- Return.
+- Consumption.
+- Approved wastage.
+- Rejection.
+- Stock adjustment.
+- Physical stock verification.
+
+Every transaction must record:
+- Transaction number.
+- Item.
+- Quantity.
+- Unit.
+- Source location.
+- Destination location.
+- Related order.
+- Related department.
+- User.
+- Date and time.
+- Approval status.
+
+Use database transactions to prevent incorrect or duplicate stock movements.
+
+## 12. OWN FACTORY PRODUCTION MANAGEMENT
+
+Create complete production planning and execution.
+
+Production stages:
+
+1. Production planning.
+2. Fabric issue.
+3. Cutting.
+4. Printing.
+5. Embroidery.
+6. Sewing.
+7. Finishing.
+8. Ironing.
+9. Quality inspection.
+10. Folding.
+11. Packing.
+12. Finished goods inward.
+
+Production planning:
+- Order-wise production plan.
+- Style-wise production plan.
+- Colour-wise quantity.
+- Size-wise quantity.
+- Department-wise targets.
+- Daily production targets.
+- Production start date.
+- Target completion date.
+- Responsible supervisor.
+
+Cutting:
+- Cutting plan.
+- Marker details.
+- Fabric consumption.
+- Cutting quantity.
+- Bundle creation.
+- Cutting rejection.
+- Balance quantity.
+
+Printing and embroidery:
+- Operation details.
+- Quantity sent.
+- Quantity received.
+- Accepted quantity.
+- Rejected quantity.
+- Rework quantity.
+- Responsible unit.
+- Completion date.
+
+Sewing:
+- Line allocation.
+- Operator and supervisor.
+- Daily production.
+- Hourly production, where required.
+- Target versus actual.
+- Rejection.
+- Rework.
+- Efficiency.
+
+Finishing:
+- Finishing quantity.
+- Thread trimming.
+- Measurement checking.
+- Ironing.
+- Folding.
+- Final quality.
+- Packing readiness.
+
+Provide department-wise production reports and order progress tracking.
+
+## 13. OUTSIDE JOB-WORK MANAGEMENT
+
+This is a very important requirement.
+
+Our company operates both its own factory and outside job-work units.
+
+Build a separate, fully integrated job-work management module.
+
+Job-work master:
+- Job-worker name.
+- Address.
+- Contact details.
+- Operation type.
+- Approved operation rates.
+- Payment terms.
+- Capacity.
+- Performance history.
+
+Job-work operations:
+- Cutting.
+- Printing.
+- Embroidery.
+- Sewing.
+- Washing.
+- Finishing.
+- Other subcontracted operations.
+
+Job-work process:
+
+Job-work order → Material issue → Challan → Outside unit processing → Material and garment receipt → Inspection → Rejection/rework → Reconciliation → Invoice verification → Payment.
+
+Required features:
+- Job-work order.
+- Job-work rate.
+- Order-wise quantity.
+- Operation-wise quantity.
+- Material issue challan.
+- Multiple and partial challans.
+- Material custody at job worker.
+- Return challan.
+- Accepted quantity.
+- Rejected quantity.
+- Rework quantity.
+- Approved wastage.
+- Shortage and excess.
+- Job-worker balance stock.
+- Job-work invoice.
+- Payment status.
+- Job-worker performance report.
+
+CRITICAL STOCK CONTROL:
+
+Materials sent to outside job workers must remain visible as stock held at that job worker.
+
+Do not treat material transfers as material consumption.
+
+Track:
+
+Opening balance + Material issued - Material returned - Approved consumption - Approved wastage - Approved scrap or rejection adjustment = Closing balance held at job worker.
+
+Finished garment receipts must be recorded separately from raw material returns.
+
+Allow multiple job workers to handle different production stages of the same order.
+
+Provide order-wise and job-worker-wise reconciliation reports.
+
+Prevent double counting of job-work materials, invoices and costs.
+
+## 14. BARCODE AND QR CODE TRACKING
+
+Implement barcode and QR code tracking throughout the ERP.
+
+Generate unique QR codes for:
+
+A. Fabric rolls:
+- Fabric code.
+- Composition.
+- GSM.
+- Colour.
+- Dye lot.
+- Roll number.
+- Supplier.
+- Received quantity.
+- Current location.
+- Purchase order.
+
+B. Trims batches:
+- Item code.
+- Batch number.
+- Buyer.
+- Style.
+- Order.
+- Quantity.
+- Supplier.
+- Current location.
+
+C. Production bundles:
+- Order number.
+- Style.
+- Colour.
+- Size.
+- Bundle number.
+- Cutting quantity.
+- Cutting date.
+- Supervisor.
+
+D. Finished cartons:
+- Buyer.
+- Order number.
+- Style.
+- Colour.
+- Size breakdown.
+- Carton number.
+- Quantity.
+- Net weight.
+- Gross weight.
+- Packing date.
+
+Scanning requirements:
+- Android mobile camera scanning.
+- Tablet scanning.
+- USB barcode scanner.
+- Bluetooth scanner.
+- Manual entry fallback.
+- Label printing.
+- Configurable QR label sizes.
+
+Allow scanning at:
+- Fabric inward.
+- Fabric inspection.
+- Stores.
+- Fabric issue.
+- Cutting.
+- Printing.
+- Embroidery.
+- Sewing.
+- Finishing.
+- Quality.
+- Packing.
+- Shipment.
+
+Every scan must record the user, time, location, item, order, transaction type and result.
+
+Prevent duplicate scans and unauthorised stock movements.
+
+Scanning should retrieve the relevant record and allow only authorised actions.
+
+## 15. QUALITY MANAGEMENT AND CORRECTIVE ACTION
+
+Create a complete quality control module.
+
+Quality stages:
+- Fabric inspection.
+- Trims inspection.
+- Cutting quality.
+- Printing quality.
+- Embroidery quality.
+- Sewing inline inspection.
+- End-line inspection.
+- Finishing inspection.
+- Final inspection.
+- Shipment inspection.
+
+Features:
+- Inspection checklist.
+- Defect categories.
+- Defect quantity.
+- Rejection percentage.
+- Rework quantity.
+- Accepted quantity.
+- Inspector details.
+- Photographic evidence.
+- Inspection reports.
+- Buyer complaints.
+- Corrective Action Plan (CAP).
+- Preventive Action.
+- Responsible department.
+- Target completion date.
+- Verification.
+- Closure approval.
+
+Allow CAP tracking from issue identification through corrective action and closure.
+
+## 16. PACKING AND SHIPMENT MANAGEMENT
+
+Create complete packing and shipment management.
+
+Features:
+- Order-wise packing plan.
+- Colour-wise packing.
+- Size-wise packing.
+- Carton creation.
+- Carton numbering.
+- Carton QR codes.
+- Quantity per carton.
+- Net weight.
+- Gross weight.
+- Carton dimensions.
+- Packing list.
+- Final packing verification.
+- Finished goods stock.
+- Shipment readiness.
+- Dispatch details.
+- Transport details.
+- Shipping documents.
+- Shipment date.
+- Buyer invoice reference.
+- Shipment status.
+
+Generate:
+- Packing list.
+- Carton-wise packing details.
+- Delivery challan.
+- Dispatch report.
+- Shipment summary.
+- Other required documents in PDF or Excel.
+
+## 17. FINANCE AND ACCOUNTS
+
+Create a properly integrated finance module.
+
+Accounts payable:
+- Supplier invoices.
+- Job-worker invoices.
+- Expense bills.
+- Payment due dates.
+- Supplier payments.
+- Outstanding balances.
+
+Accounts receivable:
+- Buyer invoices.
+- Invoice currency.
+- Invoice date.
+- Due date.
+- Buyer receipts.
+- Outstanding receivables.
+- Overdue alerts.
+
+Other finance:
+- Cash and bank transactions.
+- Expenses.
+- Petty cash.
+- Advances.
+- Debit notes.
+- Credit notes.
+- Purchase returns.
+- Sales returns.
+- Bank reconciliation.
+- GST configuration.
+- Tax reports.
+- Exchange rate management.
+- Profit and loss reports.
+- Cash flow reports.
+
+Use proper approval and audit controls.
+
+Do not automatically post unverified invoices or payments.
+
+Keep financial records traceable to the relevant order, purchase, shipment or job-work transaction.
+
+## 18. ACTUAL COSTING AND ORDER PROFITABILITY
+
+This is a mandatory advanced feature.
+
+The ERP must compare estimated costing with actual order costs.
+
+For every order, calculate:
+
+Estimated cost versus actual cost for:
+- Fabric.
+- Trims.
+- Printing.
+- Embroidery.
+- Washing.
+- Cutting.
+- Sewing.
+- Finishing.
+- Job work.
+- Testing.
+- Inspection.
+- Packing.
+- Transportation.
+- Overheads.
+- Commission.
+- Other expenses.
+
+Calculate:
+- Estimated total cost.
+- Revised approved cost.
+- Actual material cost.
+- Actual production cost.
+- Actual job-work cost.
+- Actual other expenses.
+- Pending committed costs.
+- Total actual order cost.
+- Recognised net sales revenue.
+- Actual gross profit.
+- Actual gross margin percentage.
+
+Formula:
+
+Actual Gross Profit = Recognised Net Sales Revenue - Actual Order Cost.
+
+Actual Gross Margin % = (Actual Gross Profit / Recognised Net Sales Revenue) × 100.
+
+Use approved accounting rules for revenue and cost recognition.
+
+IMPORTANT COSTING RULES:
+- Do not overwrite approved original costing.
+- Maintain costing revision history.
+- Use verified inventory transactions for actual material consumption.
+- Do not treat material transfers as consumption.
+- Consider approved returns, wastage and reconciliation.
+- Include material held at outside job workers correctly.
+- Use accepted quantities and approved rates for job-work charges.
+- Track rework and rejection costs separately.
+- Prevent duplicate invoice and expense posting.
+- Show uninvoiced committed costs separately from posted actual costs.
+- Use an approved inventory valuation method.
+- Do not include unverified transactions in final actual costing.
+
+Provide:
+- Order-wise profitability.
+- Buyer-wise profitability.
+- Style-wise profitability.
+- Monthly profitability.
+- Estimated versus actual cost variance.
+- Cost overrun alerts.
+- High wastage alerts.
+- Low-margin alerts.
+
+## 19. MD CONTROL TOWER – MANAGEMENT DASHBOARD
+
+Create a premium, professional Managing Director dashboard.
+
+The MD must be able to understand the complete business position from one screen.
+
+Show real-time figures from actual ERP database records.
+
+Never use hardcoded sample figures in production. If no records exist, display zero or a clear no-data message.
+
+Dashboard sections:
+
+A. COMMERCIAL
+- Total buyers.
+- New enquiries.
+- Pending quotations.
+- Confirmed orders.
+- Active orders.
+- Total order book.
+- Orders approaching delivery.
+- Pending approvals.
+
+B. PURCHASE
+- Pending purchase requisitions.
+- Pending purchase orders.
+- Supplier delays.
+- Material shortages.
+- Pending invoices.
+
+C. FABRIC AND TRIMS
+- Total fabric stock.
+- Allocated stock.
+- Available stock.
+- Stock held at job workers.
+- Low-stock items.
+- Pending material inspection.
+- Pending approvals.
+
+D. PRODUCTION
+- Planned quantity.
+- Cutting quantity.
+- Sewing quantity.
+- Finishing quantity.
+- Accepted quantity.
+- Rejected quantity.
+- Rework quantity.
+- Production efficiency.
+- Delayed orders.
+
+E. JOB WORK
+- Active job workers.
+- Material issued.
+- Material received.
+- Material pending reconciliation.
+- Finished garments received.
+- Pending job-work bills.
+- Job-worker performance.
+
+F. QUALITY
+- Inline defects.
+- End-line defects.
+- Final inspection results.
+- Rework.
+- Rejection.
+- Pending CAP.
+- Buyer complaints.
+
+G. SHIPMENT
+- Finished goods.
+- Packing pending.
+- Shipment pending.
+- Orders ready for dispatch.
+- Upcoming shipment deadlines.
+- Delayed shipments.
+
+H. FINANCE AND PROFITABILITY
+- Estimated order profitability.
+- Actual order profitability.
+- Receivables.
+- Payables.
+- Overdue buyer payments.
+- Pending supplier payments.
+- Monthly revenue.
+- Monthly expenses.
+- Cash and bank position.
+- Order-wise gross profit.
+
+Every dashboard number must be clickable and open the underlying records.
+
+Provide filters:
+- Today.
+- This week.
+- This month.
+- Financial year.
+- Buyer.
+- Order.
+- Department.
+
+## 20. ORDER-WISE END-TO-END TRACKING
+
+Create a single order tracking screen.
+
+For every order show:
+
+- Buyer.
+- PO number.
+- Internal order number.
+- Style.
+- Total quantity.
+- Colour-wise quantity.
+- Size-wise quantity.
+- Delivery date.
+- Fabric status.
+- Trims status.
+- Sample status.
+- Cutting status.
+- Printing status.
+- Embroidery status.
+- Sewing status.
+- Finishing status.
+- Quality status.
+- Packing status.
+- Shipment status.
+
+For each stage show:
+- Planned quantity.
+- Completed quantity.
+- Rejected quantity.
+- Rework quantity.
+- Balance quantity.
+- Completion percentage.
+- Responsible person.
+- Target date.
+- Actual date.
+- Delay days.
+- Current status.
+
+Clearly distinguish own factory production from outside job-work production.
+
+## 21. ALERTS AND APPROVAL MANAGEMENT
+
+Create centralised alerts for:
+
+- Delayed buyer approvals.
+- Sample delays.
+- Fabric shortages.
+- Trims shortages.
+- Purchase delays.
+- Production delays.
+- Job-worker delays.
+- Material reconciliation pending.
+- High rejection.
+- Quality issues.
+- Shipment deadlines.
+- Payment overdue.
+- Cost overrun.
+- Low profitability.
+- Pending approvals.
+
+Each alert must contain:
+- Alert number.
+- Department.
+- Related order.
+- Responsible person.
+- Issue description.
+- Priority.
+- Due date.
+- Required action.
+- Acknowledgement.
+- Resolution.
+- Closure date.
+
+Create an MD approval centre for:
+- Costing approvals.
+- Purchase order approvals.
+- Stock adjustments.
+- Job-work issues and reconciliation.
+- Supplier invoices.
+- Payments.
+- Expenses.
+- Other important transactions.
+
+## 22. HR AND EMPLOYEE MANAGEMENT
+
+Create basic HR functions:
+- Employee master.
+- Employee code.
+- Department.
+- Designation.
+- Attendance.
+- Leave.
+- Shift.
+- Overtime.
+- Payroll records.
+- Employee status.
+
+Restrict payroll and personal employee information to authorised HR and management users.
+
+## 23. AI DOCUMENT PROCESSING USING GEMINI
+
+Integrate Gemini for document reading and data extraction.
+
+Documents:
+- Buyer purchase orders.
+- Supplier quotations.
+- Supplier invoices.
+- Job-work invoices.
+- Delivery challans.
+- GRNs.
+- Packing documents.
+- Other business documents.
+
+Features:
+- Upload PDF, JPG and PNG.
+- OCR and document understanding.
+- Extract relevant fields.
+- Identify buyer, supplier, order, PO, invoice number, dates, quantities and amounts.
+- Suggest matching ERP records.
+- Detect possible duplicate documents.
+- Display extracted data for human verification.
+- Allow correction before posting.
+- Save original uploaded document.
+- Maintain extraction and verification history.
+
+CRITICAL: AI must never automatically post financial or stock transactions without authorised human verification and approval.
+
+## 24. REPORTS AND EXPORTS
+
+Create professional reports with PDF and Excel export.
+
+Required reports:
+- Buyer enquiry report.
+- Quotation report.
+- Order book report.
+- Order status report.
+- Costing report.
+- Estimated versus actual costing.
+- Order profitability.
+- Purchase report.
+- Supplier performance.
+- Fabric stock report.
+- Fabric roll ledger.
+- Trims stock report.
+- Inventory ledger.
+- Stock ageing.
+- Material held at job workers.
+- Job-work reconciliation.
+- Production report.
+- Department-wise production.
+- Cutting report.
+- Sewing report.
+- Quality report.
+- CAP report.
+- Rejection and rework report.
+- Packing report.
+- Shipment report.
+- Accounts payable.
+- Accounts receivable.
+- Cash flow.
+- Expenses.
+- Buyer-wise profitability.
+- Monthly management report.
+
+Every report must support date, buyer, order, style and department filters where applicable.
+
+## 25. DATABASE DESIGN AND DATA INTEGRITY
+
+Design a proper relational database.
+
+Include tables or equivalent entities for:
+- Company and settings.
+- Users and roles.
+- Departments and permissions.
+- Buyers.
+- Suppliers.
+- Job workers.
+- Employees.
+- Enquiries.
+- Quotations.
+- Orders.
+- Order items.
+- Styles.
+- Costing and costing revisions.
+- Samples.
+- Purchase requisitions.
+- Supplier quotations.
+- Purchase orders.
+- GRNs.
+- Fabric rolls and lots.
+- Trims and batches.
+- Inventory locations.
+- Inventory transactions.
+- Material reservations and issues.
+- Production plans.
+- Cutting bundles.
+- Production operations.
+- Job-work orders.
+- Job-work challans.
+- Job-work receipts.
+- Job-work reconciliation.
+- Quality inspections.
+- CAP records.
+- Finished goods.
+- Cartons.
+- Shipments.
+- Sales invoices.
+- Purchase invoices.
+- Payments.
+- Expenses.
+- Cost records.
+- HR records.
+- Uploaded documents.
+- AI extraction records.
+- Approval records.
+- Audit logs.
+- Alerts and notifications.
+
+Use:
+- Proper primary and foreign keys.
+- Unique constraints.
+- Database indexes.
+- Decimal data types for money and quantities.
+- Validated relationships.
+- Database transactions for important operations.
+- Soft deletion or controlled cancellation for important business records.
+- Full audit trail.
+- Migration scripts.
+- Backup and recovery strategy.
+
+Use consistent timestamps, stored in UTC where appropriate and displayed in Indian Standard Time (IST). Support configurable units of measurement.
+
+## 26. UI AND USER EXPERIENCE
+
+Create a professional garment manufacturing ERP design.
+
+Design requirements:
+- Clean and modern interface.
+- Professional business appearance.
+- Easy navigation.
+- Left-side navigation menu.
+- Top dashboard with notifications and user profile.
+- Dashboard cards.
+- Search and filters.
+- Data tables.
+- Pagination.
+- Sorting.
+- Status indicators.
+- Forms with validation.
+- Confirmation before important actions.
+- Responsive mobile interface.
+- Print-friendly reports.
+
+Main menu:
+
+1. Dashboard
+2. Commercial
+3. Buyers
+4. Orders
+5. Costing
+6. Sampling
+7. Purchase
+8. Fabric
+9. Trims
+10. Inventory
+11. Production
+12. Job Work
+13. Barcode / QR
+14. Quality
+15. Packing
+16. Shipment
+17. Finance
+18. HR
+19. Reports
+20. Approvals
+21. Alerts
+22. Master Settings
+23. User Management
+24. Audit Logs
+
+Use a consistent design system across all modules.
+
+## 27. IMPORTANT BUSINESS RULES
+
+These rules must be followed throughout the ERP:
+
+1. Every order must have a unique internal order number.
+2. All material movements must be recorded in the central inventory engine.
+3. No stock should become negative without an authorised exception process.
+4. Outside job-work material must remain traceable at the job-worker location.
+5. Material transfer is not the same as material consumption.
+6. Production quantities must be traceable stage by stage.
+7. Accepted, rejected and rework quantities must be recorded separately.
+8. Costing revisions must never be overwritten.
+9. Actual costing must be based on verified transactions.
+10. Financial transactions must follow approval rules.
+11. Every important transaction must have an audit trail.
+12. Duplicate invoices and duplicate stock transactions must be prevented.
+13. Every QR code must refer to a unique ERP record.
+14. Dashboard figures must come from actual database records.
+15. No module should use independent duplicate inventory or costing records.
+16. Cancelled transactions must retain history and proper reversal records.
+17. All critical operations must validate user permissions on the server.
+
+## 28. DEVELOPMENT AND IMPLEMENTATION APPROACH
+
+Do not try to generate the entire application as a single incomplete frontend.
+
+Build the ERP in controlled phases, but maintain one common architecture and database.
+
+Phase 1 – Foundation:
+- Project setup.
+- Database.
+- Authentication.
+- Roles and permissions.
+- Company settings.
+- Master data.
+- Navigation.
+- Audit logs.
+
+Phase 2 – Commercial:
+- Buyer management.
+- Enquiry.
+- Quotation.
+- Order management.
+- Costing.
+- Sampling.
+
+Phase 3 – Purchase and Inventory:
+- Purchase.
+- GRN.
+- Fabric.
+- Trims.
+- Stores.
+- Inventory transactions.
+
+Phase 4 – Production:
+- Production planning.
+- Cutting.
+- Printing.
+- Embroidery.
+- Sewing.
+- Finishing.
+- Own factory tracking.
+
+Phase 5 – Outside Job Work:
+- Job-worker master.
+- Job-work orders.
+- Challans.
+- Material issue.
+- Receipts.
+- Reconciliation.
+- Job-work bills.
+
+Phase 6 – Advanced Features:
+- Barcode and QR tracking.
+- Gemini document processing.
+- Actual costing.
+- Order profitability.
+- MD Control Tower.
+
+Phase 7 – Quality, Shipment and Finance:
+- Quality.
+- CAP.
+- Packing.
+- Shipment.
+- Accounts payable.
+- Accounts receivable.
+- Payments.
+- Expenses.
+
+Phase 8 – Finalisation:
+- Reports.
+- User acceptance testing.
+- Security testing.
+- Performance testing.
+- Backup and recovery.
+- Deployment.
+
+After each phase:
+- Confirm database tables and relationships.
+- Complete backend APIs.
+- Complete frontend screens.
+- Implement validation and permissions.
+- Test all transactions.
+- Fix errors before moving to the next phase.
+- Maintain existing working modules when adding new modules.
+
+## 29. MANDATORY TESTING SCENARIOS
+
+Test the complete business flow using test data.
+
+Scenario 1:
+Create a buyer enquiry → Prepare quotation → Approve costing → Receive buyer PO → Confirm order.
+
+Scenario 2:
+Create purchase requisition → Issue purchase order → Receive fabric → Generate GRN → Inspect fabric → Update stock.
+
+Scenario 3:
+Reserve fabric → Issue to cutting → Create bundles → Track production through sewing and finishing → Complete quality inspection.
+
+Scenario 4:
+Issue material to outside job worker → Generate challan → Receive partial quantity → Record rejection and rework → Reconcile remaining material → Verify job-work invoice.
+
+Scenario 5:
+Generate QR for fabric roll → Scan at issue → Scan at cutting → Scan production bundle → Scan finished carton → Verify complete traceability.
+
+Scenario 6:
+Complete packing → Generate carton details → Prepare packing list → Dispatch shipment.
+
+Scenario 7:
+Record purchase invoices, job-work costs, expenses and buyer invoices → Calculate order-wise actual profitability.
+
+Scenario 8:
+Verify MD Control Tower → Check order delays → Check stock → Check production → Check job-work balance → Check profitability and pending approvals.
+
+Scenario 9:
+Test user permissions by attempting transactions using unauthorised accounts.
+
+Scenario 10:
+Test duplicate invoices, duplicate QR scans, partial receipts, concurrent stock movements and transaction reversals.
+
+For each scenario, provide test results and identify any unresolved issues.
+
+## 30. FINAL DELIVERY EXPECTATIONS
+
+The final application must include:
+
+- Fully working frontend.
+- Fully working backend.
+- Proper connected database.
+- Secure login.
+- Role-based access.
+- All specified ERP modules.
+- Working forms and transactions.
+- Integrated inventory.
+- Own factory production tracking.
+- Outside job-work tracking.
+- Barcode and QR tracking.
+- Actual costing and profitability.
+- MD Control Tower.
+- Gemini document processing.
+- Reports and exports.
+- Approval workflows.
+- Audit logs.
+- Backup and recovery instructions.
+- Deployment instructions.
+- User training documentation.
+
+Do not display buttons that do nothing. Do not create screens with fake data and call them completed. Every important button, form, dashboard link and transaction must work.
+
+If an external integration or service needs credentials, clearly identify the setup required. Do not use fake credentials or claim an integration is complete when it is not.
+
+At the end of every development phase, provide:
+1. Completed modules.
+2. Database tables created.
+3. Backend APIs completed.
+4. Frontend screens completed.
+5. Working functions.
+6. Tests passed.
+7. Known issues.
+8. Remaining work.
+
+## FINAL INSTRUCTION
+
+Build this as a complete, integrated, professional ERP for Ayngaran Apparels.
+
+The most important requirement is that all modules must communicate with one another through the same reliable database and transaction system.
+
+The entire business must be traceable from:
+
+**BUYER ENQUIRY → QUOTATION → COSTING → ORDER CONFIRMATION → SAMPLING → PURCHASE → MATERIAL INWARD → INVENTORY → OWN FACTORY / OUTSIDE JOB WORK → PRODUCTION → QUALITY → PACKING → SHIPMENT → FINANCE → ACTUAL COSTING → ORDER PROFITABILITY → MD CONTROL TOWER.**
+
+Start with the system architecture, database design, project structure and Phase 1 implementation.
+
+Before making major architectural changes, explain the reason and obtain approval.
+
+Do not sacrifice data accuracy, stock accuracy, financial accuracy or security for visual appearance.
+
+The goal is to deliver a real working ERP that Ayngaran Apparels can use for daily business operations.

@@ -8,16 +8,20 @@ import { and, asc, desc, eq, ilike, inArray, sql } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import {
   activityLogs,
+  alerts,
   attendanceLogs,
   buyers,
   costingAttachmentChunks,
   costingAttachments,
   costingSheets,
   employees,
+  enquiries,
   financeTransactions,
+  grnReceipts,
   inventoryItems,
   inventoryTransactions,
   jobWorkChallans,
+  masterRecords,
   ocrDocuments,
   orderClosures,
   orderItems,
@@ -25,7 +29,10 @@ import {
   processRates,
   productionLogs,
   purchaseOrders,
+  qrCodes,
+  qrScanLogs,
   qualityInspections,
+  quotations,
   rolePermissions,
   samples,
   shipments,
@@ -2855,6 +2862,73 @@ app.get('/api/costing/order-budget/:orderId', requireAuth, async (req: AuthReque
     res.json(budget);
   } catch (err) {
     sendError(res, err, 'Failed to load order costing budget.');
+  }
+});
+
+app.get('/api/budgets/overview', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const [allOrds, allBuyers, allCostings] = await Promise.all([
+      db.select().from(orders).orderBy(desc(orders.id)),
+      db.select({ id: buyers.id, companyName: buyers.companyName }).from(buyers),
+      db
+        .select({
+          id: costingSheets.id,
+          orderId: costingSheets.orderId,
+          versionNo: costingSheets.versionNo,
+          status: costingSheets.status,
+          isLocked: costingSheets.isLocked,
+        })
+        .from(costingSheets),
+    ]);
+    const buyerMap = new Map(allBuyers.map((b) => [b.id, b.companyName]));
+
+    const rows = await Promise.all(
+      allOrds.map(async (ord) => {
+        const b = await getOrderCostBudget(ord.id);
+        const ordCostings = allCostings
+          .filter((c) => c.orderId === ord.id)
+          .sort((a, c) => (c.versionNo || 0) - (a.versionNo || 0) || c.id - a.id);
+        const locked = ordCostings.find((c) => c.isLocked || c.status === 'Approved');
+        const activeCosting = locked ?? ordCostings[0] ?? null;
+        const fixedTotalInr = b.budgets.total;
+        const committedPoInr = b.committedPos.total;
+        const remainingInr = b.remainingForPo.total;
+        const varianceInr = Number((committedPoInr - fixedTotalInr).toFixed(2));
+        const overBudgetCount = (b.lineRollup ?? []).filter((r) => r.status === 'over').length;
+        return {
+          orderId: ord.id,
+          orderNo: ord.orderNo,
+          buyerId: ord.buyerId,
+          buyerName: buyerMap.get(ord.buyerId) ?? '',
+          buyerPoNumber: ord.buyerPoNumber,
+          styleNumber: ord.styleNumber,
+          orderQty: ord.orderQty,
+          currency: ord.currency,
+          orderStatus: ord.status,
+          costingId: activeCosting?.id ?? null,
+          hasFixedCost: b.hasFixedCost,
+          costingStatus: b.costingStatus ?? activeCosting?.status ?? 'No Costing',
+          costingVersionLabel: b.costingVersionLabel ?? (activeCosting ? `Rev v${activeCosting.versionNo}` : ''),
+          isLocked: Boolean(b.isLocked || activeCosting?.isLocked),
+          approvedBy: b.approvedBy ?? '',
+          approvedAt: b.approvedAt ?? '',
+          fixedTotalInr,
+          committedPoInr,
+          billedFinanceInr: b.billedFinanceInr,
+          remainingInr,
+          varianceInr,
+          overBudgetCount,
+          pendingApprovalPoCount: (b.pendingApprovalPos ?? []).length,
+          budgets: b.budgets,
+          committedPos: b.committedPos,
+        };
+      }),
+    );
+
+    res.json({ rows });
+  } catch (err) {
+    sendError(res, err, 'Failed to load budget fixing overview.');
   }
 });
 
@@ -6097,19 +6171,46 @@ app.post('/api/hr/attendance', requireAuth, async (req: AuthRequest, res) => {
   if (!(await checkPermission(req, res, 'hr', 'canCreate'))) return;
   try {
     const a = req.body ?? {};
+    const empId = Number(a.employeeId);
+    if (!Number.isInteger(empId) || empId <= 0) {
+      res.status(400).json({ error: 'Please select a valid employee.' });
+      return;
+    }
     const inserted = await db
       .insert(attendanceLogs)
       .values({
         logDate: String(a.logDate ?? new Date().toISOString().slice(0, 10)),
-        employeeId: Number(a.employeeId),
+        employeeId: empId,
         status: String(a.status ?? 'Present'),
-        overtimeHours: Number(a.overtimeHours ?? 0),
+        shift: String(a.shift ?? 'Day'),
+        overtimeHours: Math.max(0, Number(a.overtimeHours ?? 0) || 0),
         notes: String(a.notes ?? ''),
       })
       .returning();
+    await logActivity(req, 'hr', 'CREATE', 'attendance', inserted[0].id, `${inserted[0].logDate} · ${inserted[0].status} (${inserted[0].shift})`);
     res.status(201).json(inserted[0]);
   } catch (err) {
     sendError(res, err, 'Failed to record attendance.');
+  }
+});
+
+app.delete('/api/hr/attendance/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'hr', 'canDelete'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid attendance ID.' });
+      return;
+    }
+    const deleted = await db.delete(attendanceLogs).where(eq(attendanceLogs.id, id)).returning();
+    if (!deleted.length) {
+      res.status(404).json({ error: 'Attendance record not found.' });
+      return;
+    }
+    await logActivity(req, 'hr', 'DELETE', 'attendance', id, `${deleted[0].logDate} · Emp #${deleted[0].employeeId}`);
+    res.json({ deleted: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to delete attendance record.');
   }
 });
 
@@ -7103,32 +7204,212 @@ app.get('/api/reports/:type', requireAuth, async (req: AuthRequest, res) => {
   if (!(await checkPermission(req, res, 'reports', 'canView'))) return;
   try {
     const type = String(req.params.type);
-    const rows =
-      type === 'buyers'
-        ? await db.select().from(buyers).orderBy(buyers.companyName)
-        : type === 'suppliers'
-          ? await db.select().from(suppliers).orderBy(suppliers.companyName)
-          : type === 'orders'
-            ? await db.select().from(orders).orderBy(desc(orders.id))
-            : type === 'costing'
-              ? await db.select().from(costingSheets).orderBy(desc(costingSheets.id))
-              : type === 'inventory'
-                ? await db.select().from(inventoryItems).orderBy(inventoryItems.category, inventoryItems.itemCode)
-                : type === 'stock-ledger'
-                  ? await db.select().from(inventoryTransactions).orderBy(desc(inventoryTransactions.id))
-                  : type === 'purchasing'
-                    ? await db.select().from(purchaseOrders).orderBy(desc(purchaseOrders.id))
-                    : type === 'production'
-                      ? await db.select().from(productionLogs).orderBy(desc(productionLogs.logDate))
-                      : type === 'quality'
-                        ? await db.select().from(qualityInspections).orderBy(desc(qualityInspections.inspectionDate))
-                        : type === 'shipments'
-                          ? await db.select().from(shipments).orderBy(desc(shipments.id))
-                          : type === 'finance'
-                            ? await db.select().from(financeTransactions).orderBy(desc(financeTransactions.entryDate))
-                            : await db.select({ total: sql<number>`count(*)::int` }).from(orders);
+    const fromDate = String(req.query.from ?? '').trim();
+    const toDate = String(req.query.to ?? '').trim();
+    const buyerIdParam = Number(req.query.buyerId || 0);
 
-    await logActivity(req, 'reports', 'EXPORT', type, '', `Generated ${type} report`);
+    const filterByDate = (dateVal: string | null | undefined) => {
+      if (!fromDate && !toDate) return true;
+      const d = String(dateVal ?? '').slice(0, 10);
+      if (!d) return false;
+      if (fromDate && d < fromDate) return false;
+      if (toDate && d > toDate) return false;
+      return true;
+    };
+
+    let rows: Array<Record<string, unknown>> = [];
+
+    if (type === 'buyers') {
+      const data = await db.select().from(buyers).orderBy(buyers.companyName);
+      rows = buyerIdParam ? data.filter((b) => b.id === buyerIdParam) : data;
+    } else if (type === 'suppliers') {
+      rows = await db.select().from(suppliers).orderBy(suppliers.companyName);
+    } else if (type === 'orders') {
+      const data = await db.select().from(orders).orderBy(desc(orders.id));
+      rows = data.filter((o) => (!buyerIdParam || o.buyerId === buyerIdParam) && filterByDate(o.createdAt ? new Date(o.createdAt).toISOString() : o.shipmentDate));
+    } else if (type === 'costing') {
+      const data = await db.select().from(costingSheets).orderBy(desc(costingSheets.id));
+      rows = data
+        .filter((c) => !buyerIdParam || c.buyerId === buyerIdParam)
+        .map(({ cadImageDataUrl: _c1, cadImage2DataUrl: _c2, cadImage3DataUrl: _c3, cadImage4DataUrl: _c4, techpackDataUrl: _tp, ...rest }) => rest);
+    } else if (type === 'inventory') {
+      rows = await db.select().from(inventoryItems).orderBy(inventoryItems.category, inventoryItems.itemCode);
+    } else if (type === 'stock-ledger') {
+      const data = await db.select().from(inventoryTransactions).orderBy(desc(inventoryTransactions.id));
+      rows = data.filter((t) => filterByDate(t.createdAt ? new Date(t.createdAt).toISOString() : ''));
+    } else if (type === 'purchasing') {
+      const data = await db.select().from(purchaseOrders).orderBy(desc(purchaseOrders.id));
+      rows = data.filter((p) => filterByDate(p.createdAt ? new Date(p.createdAt).toISOString() : p.expectedDelivery));
+    } else if (type === 'grn') {
+      const data = await db.select().from(grnReceipts).orderBy(desc(grnReceipts.id));
+      rows = data.filter((g) => filterByDate(g.grnDate));
+    } else if (type === 'production') {
+      const data = await db.select().from(productionLogs).orderBy(desc(productionLogs.logDate));
+      rows = data.filter((p) => filterByDate(p.logDate));
+    } else if (type === 'quality') {
+      const data = await db.select().from(qualityInspections).orderBy(desc(qualityInspections.inspectionDate));
+      rows = data.filter((q) => filterByDate(q.inspectionDate));
+    } else if (type === 'shipments') {
+      const data = await db.select().from(shipments).orderBy(desc(shipments.id));
+      rows = data.filter((s) => (!buyerIdParam || s.buyerId === buyerIdParam) && filterByDate(s.shipmentDate));
+    } else if (type === 'finance') {
+      const data = await db.select().from(financeTransactions).orderBy(desc(financeTransactions.entryDate));
+      rows = data.filter((f) => filterByDate(f.entryDate));
+    } else if (type === 'enquiries') {
+      const data = await db.select().from(enquiries).orderBy(desc(enquiries.id));
+      rows = data.filter((e) => (!buyerIdParam || e.buyerId === buyerIdParam) && filterByDate(e.enquiryDate));
+    } else if (type === 'quotations') {
+      const data = await db.select().from(quotations).orderBy(desc(quotations.id));
+      rows = data.filter((q) => !buyerIdParam || q.buyerId === buyerIdParam);
+    } else if (type === 'tna') {
+      const [tasks, ords] = await Promise.all([
+        db.select().from(tnaTasks).orderBy(asc(tnaTasks.plannedEnd)),
+        db.select({ id: orders.id, orderNo: orders.orderNo, buyerId: orders.buyerId }).from(orders),
+      ]);
+      const om = new Map(ords.map((o) => [o.id, o]));
+      rows = tasks
+        .filter((t) => (!buyerIdParam || om.get(t.orderId)?.buyerId === buyerIdParam) && filterByDate(t.plannedEnd))
+        .map((t) => ({
+          orderNo: om.get(t.orderId)?.orderNo ?? '',
+          milestone: t.milestone,
+          department: t.department,
+          owner: t.responsibleName,
+          plannedStart: t.plannedStart,
+          plannedEnd: t.plannedEnd,
+          actualEnd: t.actualEnd,
+          status: t.status,
+          remarks: t.remarks,
+        }));
+    } else if (type === 'job-work') {
+      const [challs, ords, sups] = await Promise.all([
+        db.select().from(jobWorkChallans).orderBy(desc(jobWorkChallans.id)),
+        db.select({ id: orders.id, orderNo: orders.orderNo, buyerId: orders.buyerId }).from(orders),
+        db.select({ id: suppliers.id, companyName: suppliers.companyName }).from(suppliers),
+      ]);
+      const om = new Map(ords.map((o) => [o.id, o]));
+      const sm = new Map(sups.map((s) => [s.id, s.companyName]));
+      rows = challs
+        .filter((c) => (!buyerIdParam || (c.orderId ? om.get(c.orderId)?.buyerId === buyerIdParam : false)) && filterByDate(c.challanDate))
+        .map((c) => ({
+          challanNo: c.challanNo,
+          challanDate: c.challanDate,
+          orderNo: c.orderId ? om.get(c.orderId)?.orderNo ?? '' : '',
+          jobWorker: c.supplierId ? sm.get(c.supplierId) ?? '' : '',
+          process: c.processName,
+          outwardKg: c.outwardWeightKg,
+          returnedKg: c.returnWeightKg,
+          lossKg: Number((c.outwardWeightKg - c.returnWeightKg).toFixed(2)),
+          expectedLossPct: c.expectedLossPct,
+          amountInr: c.amount,
+          status: c.status,
+        }));
+    } else if (type === 'qr-codes') {
+      const [data, ords] = await Promise.all([
+        db.select().from(qrCodes).orderBy(desc(qrCodes.id)),
+        db.select({ id: orders.id, orderNo: orders.orderNo }).from(orders),
+      ]);
+      const om = new Map(ords.map((o) => [o.id, o.orderNo]));
+      rows = data.map((q) => ({
+        qrCode: q.qrCode,
+        entityType: q.entityType,
+        entityRef: q.entityRef,
+        orderNo: q.orderId ? om.get(q.orderId) ?? '' : '',
+        styleNumber: q.styleNumber,
+        buyerName: q.buyerName,
+        colour: q.colour,
+        sizeInfo: q.sizeInfo,
+        dyeLot: q.dyeLot,
+        qty: q.qty,
+        unit: q.unit,
+        currentLocation: q.currentLocation,
+        status: q.status,
+      }));
+    } else if (type === 'alerts') {
+      const data = await db.select().from(alerts).orderBy(desc(alerts.id));
+      rows = data.filter((a) => filterByDate(a.dueDate || (a.createdAt ? new Date(a.createdAt).toISOString() : '')));
+    } else if (type === 'attendance') {
+      const [att, emps] = await Promise.all([
+        db.select().from(attendanceLogs).orderBy(desc(attendanceLogs.logDate), desc(attendanceLogs.id)),
+        db.select({ id: employees.id, empCode: employees.empCode, fullName: employees.fullName, department: employees.department }).from(employees),
+      ]);
+      const em = new Map(emps.map((e) => [e.id, e]));
+      rows = att
+        .filter((a) => filterByDate(a.logDate))
+        .map((a) => ({
+          logDate: a.logDate,
+          empCode: em.get(a.employeeId)?.empCode ?? '',
+          employee: em.get(a.employeeId)?.fullName ?? '',
+          department: em.get(a.employeeId)?.department ?? '',
+          shift: a.shift,
+          status: a.status,
+          overtimeHours: a.overtimeHours,
+          notes: a.notes,
+        }));
+    } else if (type === 'profitability') {
+      const [allOrds, allBuyers, allCostings, allPos, allFin, allJw] = await Promise.all([
+        db.select().from(orders).orderBy(desc(orders.id)),
+        db.select({ id: buyers.id, companyName: buyers.companyName }).from(buyers),
+        db.select().from(costingSheets),
+        db.select().from(purchaseOrders),
+        db.select().from(financeTransactions),
+        db.select().from(jobWorkChallans),
+      ]);
+      const bm = new Map(allBuyers.map((b) => [b.id, b.companyName]));
+      rows = allOrds
+        .filter((o) => !buyerIdParam || o.buyerId === buyerIdParam)
+        .map((o) => {
+          const ordCost = allCostings.filter((c) => c.orderId === o.id).sort((a, b) => b.versionNo - a.versionNo)[0];
+          const revInr = o.orderQty * o.unitPrice * (o.currency === 'INR' ? 1 : 84);
+          const budgetInr = ordCost ? ordCost.costPerGarment * o.orderQty * (ordCost.currency === 'INR' ? 1 : 84) : 0;
+          const poCommitted = allPos
+            .filter((p) => p.orderId === o.id && !['Cancelled', 'Cost Rejected'].includes(p.status))
+            .reduce((s, p) => s + Number(p.totalAmount || 0) * (p.currency === 'INR' ? 1 : 84), 0);
+          const jwCost = allJw
+            .filter((j) => j.orderId === o.id)
+            .reduce((s, j) => s + Number(j.amount || 0), 0);
+          const actualExpenses = allFin
+            .filter((f) => f.orderId === o.id && ['Supplier Bill', 'Factory Expense', 'Job Work Expense', 'Salary Expense'].includes(f.entryType))
+            .reduce((s, f) => s + Number(f.totalAmount || 0) * (f.currency === 'INR' ? 1 : 84), 0);
+          const effectiveCost = Math.max(actualExpenses, poCommitted + jwCost);
+          const profit = revInr - effectiveCost;
+          const marginPct = revInr > 0 ? Number(((profit / revInr) * 100).toFixed(1)) : 0;
+          return {
+            orderNo: o.orderNo,
+            buyer: bm.get(o.buyerId) ?? '',
+            styleNumber: o.styleNumber,
+            qty: o.orderQty,
+            currency: o.currency,
+            revenueInr: Math.round(revInr),
+            budgetInr: Math.round(budgetInr),
+            poCommittedInr: Math.round(poCommitted),
+            jobWorkInr: Math.round(jwCost),
+            actualInvoicedInr: Math.round(actualExpenses),
+            profitInr: Math.round(profit),
+            marginPct,
+            status: o.status,
+          };
+        });
+    } else if (type === 'audit-logs') {
+      if (!(await checkPermission(req, res, 'audit', 'canView'))) return;
+      const data = await db.select().from(activityLogs).orderBy(desc(activityLogs.id)).limit(500);
+      rows = data
+        .filter((l) => filterByDate(l.createdAt ? new Date(l.createdAt).toISOString() : ''))
+        .map((l) => ({
+          id: l.id,
+          timestamp: l.createdAt,
+          userEmail: l.userEmail,
+          userRole: l.userRole,
+          module: l.moduleKey,
+          action: l.action,
+          entityType: l.entityType,
+          entityId: l.entityId,
+          details: l.details,
+        }));
+    } else {
+      rows = await db.select({ total: sql<number>`count(*)::int` }).from(orders);
+    }
+
+    await logActivity(req, 'reports', 'EXPORT', type, '', `Generated ${type} report (${rows.length} rows)`);
     res.json({ type, generatedAt: new Date().toISOString(), rows });
   } catch (err) {
     sendError(res, err, 'Failed to generate report data.');
@@ -7896,6 +8177,1152 @@ app.post('/api/orders/:id/reopen', requireAuth, async (req: AuthRequest, res) =>
     res.json({ ok: true });
   } catch (err) {
     sendError(res, err, 'Failed to reopen order.');
+  }
+});
+
+// ================= COMMERCIAL: ENQUIRIES & QUOTATIONS =================
+app.get('/api/enquiries', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const [rows, allBuyers, allOrders] = await Promise.all([
+      db.select().from(enquiries).orderBy(desc(enquiries.id)),
+      db.select({ id: buyers.id, companyName: buyers.companyName, buyerCode: buyers.buyerCode }).from(buyers),
+      db.select({ id: orders.id, orderNo: orders.orderNo }).from(orders),
+    ]);
+    const buyerMap = new Map(allBuyers.map((b) => [b.id, b]));
+    const orderMap = new Map(allOrders.map((o) => [o.id, o]));
+    res.json(
+      rows.map((r) => ({
+        ...r,
+        buyerName: buyerMap.get(r.buyerId)?.companyName ?? '',
+        convertedOrderNo: r.convertedOrderId ? orderMap.get(r.convertedOrderId)?.orderNo ?? '' : '',
+      })),
+    );
+  } catch (err) {
+    sendError(res, err, 'Failed to fetch buyer enquiries.');
+  }
+});
+
+app.post('/api/enquiries', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'commercial', 'canCreate'))) return;
+  try {
+    const b = req.body ?? {};
+    const buyerId = Number(b.buyerId);
+    const styleRef = String(b.styleRef ?? '').trim();
+    if (!Number.isInteger(buyerId) || buyerId <= 0 || !styleRef) {
+      res.status(400).json({ error: 'Buyer and style reference are required.' });
+      return;
+    }
+    const enquiryNo = String(b.enquiryNo ?? '').trim() || `ENQ-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
+    const [inserted] = await db
+      .insert(enquiries)
+      .values({
+        enquiryNo,
+        enquiryDate: String(b.enquiryDate ?? new Date().toISOString().slice(0, 10)),
+        buyerId,
+        styleRef,
+        category: String(b.category ?? 'Knitwear'),
+        description: String(b.description ?? ''),
+        fabricSpec: String(b.fabricSpec ?? ''),
+        gsm: Number(b.gsm ?? 0) || 0,
+        colourSize: String(b.colourSize ?? ''),
+        printEmbReq: String(b.printEmbReq ?? ''),
+        sampleReq: String(b.sampleReq ?? ''),
+        qty: Number(b.qty ?? 0) || 0,
+        targetPrice: Number(b.targetPrice ?? 0) || 0,
+        currency: String(b.currency ?? 'USD').toUpperCase(),
+        targetDeliveryDate: String(b.targetDeliveryDate ?? ''),
+        followUpNotes: String(b.followUpNotes ?? ''),
+        status: String(b.status ?? 'Open'),
+        createdBy: req.erpUser?.fullName || req.erpUser?.email || '',
+      })
+      .returning();
+    await logActivity(req, 'commercial', 'CREATE', 'enquiry', inserted.id, `${enquiryNo} (${styleRef})`);
+    res.status(201).json(inserted);
+  } catch (err) {
+    sendError(res, err, 'Failed to create enquiry.');
+  }
+});
+
+app.put('/api/enquiries/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'commercial', 'canEdit'))) return;
+  try {
+    const id = Number(req.params.id);
+    const b = req.body ?? {};
+    const [updated] = await db
+      .update(enquiries)
+      .set({
+        buyerId: b.buyerId !== undefined ? Number(b.buyerId) : undefined,
+        styleRef: b.styleRef !== undefined ? String(b.styleRef).trim() : undefined,
+        category: b.category !== undefined ? String(b.category) : undefined,
+        description: b.description !== undefined ? String(b.description) : undefined,
+        fabricSpec: b.fabricSpec !== undefined ? String(b.fabricSpec) : undefined,
+        gsm: b.gsm !== undefined ? Number(b.gsm) || 0 : undefined,
+        colourSize: b.colourSize !== undefined ? String(b.colourSize) : undefined,
+        printEmbReq: b.printEmbReq !== undefined ? String(b.printEmbReq) : undefined,
+        sampleReq: b.sampleReq !== undefined ? String(b.sampleReq) : undefined,
+        qty: b.qty !== undefined ? Number(b.qty) || 0 : undefined,
+        targetPrice: b.targetPrice !== undefined ? Number(b.targetPrice) || 0 : undefined,
+        currency: b.currency !== undefined ? String(b.currency).toUpperCase() : undefined,
+        targetDeliveryDate: b.targetDeliveryDate !== undefined ? String(b.targetDeliveryDate) : undefined,
+        followUpNotes: b.followUpNotes !== undefined ? String(b.followUpNotes) : undefined,
+        status: b.status !== undefined ? String(b.status) : undefined,
+      })
+      .where(eq(enquiries.id, id))
+      .returning();
+    if (!updated) {
+      res.status(404).json({ error: 'Enquiry not found.' });
+      return;
+    }
+    await logActivity(req, 'commercial', 'UPDATE', 'enquiry', id, `${updated.enquiryNo} — ${updated.status}`);
+    res.json(updated);
+  } catch (err) {
+    sendError(res, err, 'Failed to update enquiry.');
+  }
+});
+
+app.delete('/api/enquiries/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'commercial', 'canDelete'))) return;
+  try {
+    const id = Number(req.params.id);
+    await db.delete(enquiries).where(eq(enquiries.id, id));
+    await logActivity(req, 'commercial', 'DELETE', 'enquiry', id, 'Deleted enquiry');
+    res.json({ ok: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to delete enquiry.');
+  }
+});
+
+app.get('/api/quotations', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const [rows, allBuyers, allEnqs, allOrders] = await Promise.all([
+      db.select().from(quotations).orderBy(desc(quotations.id)),
+      db.select({ id: buyers.id, companyName: buyers.companyName }).from(buyers),
+      db.select({ id: enquiries.id, enquiryNo: enquiries.enquiryNo }).from(enquiries),
+      db.select({ id: orders.id, orderNo: orders.orderNo }).from(orders),
+    ]);
+    const bMap = new Map(allBuyers.map((b) => [b.id, b]));
+    const eMap = new Map(allEnqs.map((e) => [e.id, e]));
+    const oMap = new Map(allOrders.map((o) => [o.id, o]));
+    res.json(
+      rows.map((r) => ({
+        ...r,
+        buyerName: bMap.get(r.buyerId)?.companyName ?? '',
+        enquiryNo: r.enquiryId ? eMap.get(r.enquiryId)?.enquiryNo ?? '' : '',
+        convertedOrderNo: r.convertedOrderId ? oMap.get(r.convertedOrderId)?.orderNo ?? '' : '',
+      })),
+    );
+  } catch (err) {
+    sendError(res, err, 'Failed to fetch quotations.');
+  }
+});
+
+app.post('/api/quotations', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'commercial', 'canCreate'))) return;
+  try {
+    const b = req.body ?? {};
+    const buyerId = Number(b.buyerId);
+    const styleNumber = String(b.styleNumber ?? '').trim();
+    if (!Number.isInteger(buyerId) || buyerId <= 0 || !styleNumber) {
+      res.status(400).json({ error: 'Buyer and style number are required.' });
+      return;
+    }
+    const quotationNo = String(b.quotationNo ?? '').trim() || `QTN-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
+    const costPerPc = Number(b.costPerPc ?? 0) || 0;
+    const marginPct = Number(b.marginPct ?? 15) || 0;
+    const unitPrice = Number(b.unitPrice ?? 0) > 0 ? Number(b.unitPrice) : Number((costPerPc * (1 + marginPct / 100)).toFixed(2));
+    const [inserted] = await db
+      .insert(quotations)
+      .values({
+        quotationNo,
+        enquiryId: b.enquiryId ? Number(b.enquiryId) : null,
+        buyerId,
+        versionNo: 1,
+        styleNumber,
+        description: String(b.description ?? ''),
+        qty: Number(b.qty ?? 0) || 0,
+        costPerPc,
+        marginPct,
+        unitPrice,
+        currency: String(b.currency ?? 'USD').toUpperCase(),
+        paymentTerms: String(b.paymentTerms ?? 'LC 60 Days'),
+        deliveryTerms: String(b.deliveryTerms ?? 'FOB Tiruppur / Tuticorin'),
+        validUntil: String(b.validUntil ?? ''),
+        negotiationNotes: String(b.negotiationNotes ?? ''),
+        status: 'Draft',
+        createdBy: req.erpUser?.fullName || req.erpUser?.email || '',
+      })
+      .returning();
+    if (inserted.enquiryId) {
+      await db.update(enquiries).set({ status: 'Quoted' }).where(eq(enquiries.id, inserted.enquiryId));
+    }
+    await logActivity(req, 'commercial', 'CREATE', 'quotation', inserted.id, `${quotationNo} (${styleNumber})`);
+    res.status(201).json(inserted);
+  } catch (err) {
+    sendError(res, err, 'Failed to create quotation.');
+  }
+});
+
+app.put('/api/quotations/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'commercial', 'canEdit'))) return;
+  try {
+    const id = Number(req.params.id);
+    const b = req.body ?? {};
+    const [updated] = await db
+      .update(quotations)
+      .set({
+        styleNumber: b.styleNumber !== undefined ? String(b.styleNumber).trim() : undefined,
+        description: b.description !== undefined ? String(b.description) : undefined,
+        qty: b.qty !== undefined ? Number(b.qty) || 0 : undefined,
+        costPerPc: b.costPerPc !== undefined ? Number(b.costPerPc) || 0 : undefined,
+        marginPct: b.marginPct !== undefined ? Number(b.marginPct) || 0 : undefined,
+        unitPrice: b.unitPrice !== undefined ? Number(b.unitPrice) || 0 : undefined,
+        currency: b.currency !== undefined ? String(b.currency).toUpperCase() : undefined,
+        paymentTerms: b.paymentTerms !== undefined ? String(b.paymentTerms) : undefined,
+        deliveryTerms: b.deliveryTerms !== undefined ? String(b.deliveryTerms) : undefined,
+        validUntil: b.validUntil !== undefined ? String(b.validUntil) : undefined,
+        negotiationNotes: b.negotiationNotes !== undefined ? String(b.negotiationNotes) : undefined,
+        status: b.status !== undefined ? String(b.status) : undefined,
+      })
+      .where(eq(quotations.id, id))
+      .returning();
+    if (!updated) {
+      res.status(404).json({ error: 'Quotation not found.' });
+      return;
+    }
+    await logActivity(req, 'commercial', 'UPDATE', 'quotation', id, `${updated.quotationNo} — ${updated.status}`);
+    res.json(updated);
+  } catch (err) {
+    sendError(res, err, 'Failed to update quotation.');
+  }
+});
+
+app.post('/api/quotations/:id/revise', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'commercial', 'canCreate'))) return;
+  try {
+    const id = Number(req.params.id);
+    const [orig] = await db.select().from(quotations).where(eq(quotations.id, id)).limit(1);
+    if (!orig) {
+      res.status(404).json({ error: 'Quotation not found.' });
+      return;
+    }
+    const nextVer = (orig.versionNo || 1) + 1;
+    const baseNo = orig.quotationNo.replace(/-R\d+$/, '');
+    const [created] = await db
+      .insert(quotations)
+      .values({
+        quotationNo: `${baseNo}-R${nextVer}`,
+        enquiryId: orig.enquiryId,
+        buyerId: orig.buyerId,
+        versionNo: nextVer,
+        styleNumber: orig.styleNumber,
+        description: orig.description,
+        qty: orig.qty,
+        costPerPc: orig.costPerPc,
+        marginPct: orig.marginPct,
+        unitPrice: orig.unitPrice,
+        currency: orig.currency,
+        paymentTerms: orig.paymentTerms,
+        deliveryTerms: orig.deliveryTerms,
+        validUntil: orig.validUntil,
+        negotiationNotes: orig.negotiationNotes,
+        status: 'Draft',
+        createdBy: req.erpUser?.fullName || req.erpUser?.email || '',
+      })
+      .returning();
+    await logActivity(req, 'commercial', 'REVISE', 'quotation', created.id, `Created ${created.quotationNo} from ${orig.quotationNo}`);
+    res.status(201).json(created);
+  } catch (err) {
+    sendError(res, err, 'Failed to revise quotation.');
+  }
+});
+
+app.post('/api/quotations/:id/approve', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'commercial', 'canApprove'))) return;
+  try {
+    const id = Number(req.params.id);
+    const [updated] = await db
+      .update(quotations)
+      .set({
+        status: 'Approved',
+        approvedBy: req.erpUser?.fullName || req.erpUser?.email || 'Manager',
+        approvedAt: new Date().toISOString().slice(0, 10),
+      })
+      .where(eq(quotations.id, id))
+      .returning();
+    if (!updated) {
+      res.status(404).json({ error: 'Quotation not found.' });
+      return;
+    }
+    await logActivity(req, 'commercial', 'APPROVE', 'quotation', id, `Approved ${updated.quotationNo} @ ${updated.currency} ${updated.unitPrice}`);
+    res.json(updated);
+  } catch (err) {
+    sendError(res, err, 'Failed to approve quotation.');
+  }
+});
+
+app.post('/api/quotations/:id/convert-order', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'orders', 'canCreate'))) return;
+  try {
+    const id = Number(req.params.id);
+    const [qtn] = await db.select().from(quotations).where(eq(quotations.id, id)).limit(1);
+    if (!qtn) {
+      res.status(404).json({ error: 'Quotation not found.' });
+      return;
+    }
+    if (qtn.convertedOrderId) {
+      res.status(409).json({ error: 'This quotation has already been converted to an order.' });
+      return;
+    }
+    const orderNo = `AA-${new Date().getFullYear()}-${String(Math.floor(1000 + Math.random() * 9000))}`;
+    const buyerPoNumber = String(req.body?.buyerPoNumber ?? qtn.quotationNo).trim();
+    const deliveryDate = String(req.body?.deliveryDate ?? qtn.validUntil ?? '').trim();
+
+    const createdOrder = await db.transaction(async (tx) => {
+      const [ord] = await tx
+        .insert(orders)
+        .values({
+          orderNo,
+          buyerId: qtn.buyerId,
+          buyerPoNumber,
+          styleNumber: qtn.styleNumber,
+          description: qtn.description,
+          category: 'Knitwear',
+          orderQty: Math.max(1, qtn.qty || 1),
+          unitPrice: qtn.unitPrice,
+          currency: qtn.currency,
+          deliveryDate,
+          shipmentDate: deliveryDate,
+          status: 'Confirmed',
+          merchandiserName: req.erpUser?.fullName || '',
+          notes: `Converted from quotation ${qtn.quotationNo} (Rev ${qtn.versionNo}). ${qtn.paymentTerms} · ${qtn.deliveryTerms}`,
+        })
+        .returning();
+
+      await tx.update(quotations).set({ status: 'Accepted', convertedOrderId: ord.id }).where(eq(quotations.id, qtn.id));
+      if (qtn.enquiryId) {
+        await tx.update(enquiries).set({ status: 'Won', convertedOrderId: ord.id }).where(eq(enquiries.id, qtn.enquiryId));
+      }
+      return ord;
+    });
+
+    await logActivity(req, 'commercial', 'CONVERT_ORDER', 'order', createdOrder.id, `Converted ${qtn.quotationNo} -> ${createdOrder.orderNo}`);
+    res.status(201).json(createdOrder);
+  } catch (err) {
+    sendError(res, err, 'Failed to convert quotation to order.');
+  }
+});
+
+app.delete('/api/quotations/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'commercial', 'canDelete'))) return;
+  try {
+    const id = Number(req.params.id);
+    await db.delete(quotations).where(eq(quotations.id, id));
+    res.json({ ok: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to delete quotation.');
+  }
+});
+
+// ================= BARCODE / QR CODE TRACKING =================
+app.get('/api/qr-codes', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const [codes, allOrders, recentLogs] = await Promise.all([
+      db.select().from(qrCodes).orderBy(desc(qrCodes.id)),
+      db.select({ id: orders.id, orderNo: orders.orderNo }).from(orders),
+      db.select().from(qrScanLogs).orderBy(desc(qrScanLogs.id)).limit(100),
+    ]);
+    const oMap = new Map(allOrders.map((o) => [o.id, o]));
+    res.json({
+      codes: codes.map((c) => ({ ...c, orderNo: c.orderId ? oMap.get(c.orderId)?.orderNo ?? '' : '' })),
+      recentLogs,
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to load QR codes.');
+  }
+});
+
+app.post('/api/qr-codes', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'qr', 'canCreate'))) return;
+  try {
+    const b = req.body ?? {};
+    const entityType = String(b.entityType ?? 'Fabric Roll').trim();
+    const entityRef = String(b.entityRef ?? '').trim();
+    if (!entityRef) {
+      res.status(400).json({ error: 'Reference number (roll/batch/bundle/carton) is required.' });
+      return;
+    }
+    const prefix = entityType.startsWith('Fabric')
+      ? 'FR'
+      : entityType.startsWith('Trims')
+        ? 'TR'
+        : entityType.startsWith('Production')
+          ? 'BD'
+          : 'CT';
+    const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
+    const qrCodeStr = String(b.qrCode ?? '').trim() || `AA-${prefix}-${new Date().getFullYear().toString().slice(-2)}-${rand}`;
+
+    const [inserted] = await db
+      .insert(qrCodes)
+      .values({
+        qrCode: qrCodeStr,
+        entityType,
+        entityRef,
+        orderId: b.orderId ? Number(b.orderId) : null,
+        styleNumber: String(b.styleNumber ?? ''),
+        buyerName: String(b.buyerName ?? ''),
+        supplierName: String(b.supplierName ?? ''),
+        colour: String(b.colour ?? ''),
+        sizeInfo: String(b.sizeInfo ?? ''),
+        dyeLot: String(b.dyeLot ?? ''),
+        gsm: Number(b.gsm ?? 0) || 0,
+        qty: Number(b.qty ?? 0) || 0,
+        unit: String(b.unit ?? (entityType.startsWith('Fabric') ? 'kg' : 'pcs')),
+        currentLocation: String(b.currentLocation ?? 'Main Store'),
+        status: 'Active',
+        remarks: String(b.remarks ?? ''),
+        createdBy: req.erpUser?.fullName || req.erpUser?.email || '',
+      })
+      .returning();
+
+    await logActivity(req, 'qr', 'CREATE', 'qr_code', inserted.id, `Generated ${qrCodeStr} (${entityType}: ${entityRef})`);
+    res.status(201).json(inserted);
+  } catch (err) {
+    sendError(res, err, 'Failed to generate QR code.');
+  }
+});
+
+app.get('/api/qr-codes/lookup/:code', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const code = String(req.params.code || '').trim();
+    const [item] = await db.select().from(qrCodes).where(eq(qrCodes.qrCode, code)).limit(1);
+    if (!item) {
+      res.status(404).json({ error: `QR code "${code}" not found in ERP.` });
+      return;
+    }
+    const logs = await db.select().from(qrScanLogs).where(eq(qrScanLogs.qrId, item.id)).orderBy(desc(qrScanLogs.id));
+    res.json({ item, logs });
+  } catch (err) {
+    sendError(res, err, 'QR lookup failed.');
+  }
+});
+
+app.post('/api/qr-codes/scan', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const b = req.body ?? {};
+    const code = String(b.qrCode ?? '').trim();
+    const scanStage = String(b.scanStage ?? '').trim();
+    const location = String(b.location ?? '').trim();
+    if (!code || !scanStage) {
+      res.status(400).json({ error: 'QR code and scan stage are required.' });
+      return;
+    }
+    const [item] = await db.select().from(qrCodes).where(eq(qrCodes.qrCode, code)).limit(1);
+    if (!item) {
+      res.status(404).json({ error: `QR code "${code}" is not registered in the ERP.` });
+      return;
+    }
+
+    // Duplicate scan protection for identical stage unless explicitly overridden as Re-check
+    const prior = await db
+      .select()
+      .from(qrScanLogs)
+      .where(and(eq(qrScanLogs.qrId, item.id), eq(qrScanLogs.scanStage, scanStage), eq(qrScanLogs.result, 'Success')))
+      .limit(1);
+    const isDuplicate = prior.length > 0 && b.allowRecheck !== true;
+
+    const resultStatus = isDuplicate ? 'Duplicate Blocked' : 'Success';
+    const [logRow] = await db
+      .insert(qrScanLogs)
+      .values({
+        qrId: item.id,
+        qrCode: item.qrCode,
+        scanStage,
+        actionType: String(b.actionType ?? (isDuplicate ? 'Duplicate Attempt' : 'Stage Scan')),
+        location: location || item.currentLocation,
+        scannedBy: req.erpUser?.fullName || req.erpUser?.email || '',
+        userRole: req.erpUser?.role || '',
+        result: resultStatus,
+        remarks: String(b.remarks ?? ''),
+      })
+      .returning();
+
+    if (isDuplicate) {
+      res.status(409).json({
+        error: `Duplicate scan blocked: ${item.qrCode} was already scanned at "${scanStage}".`,
+        item,
+        log: logRow,
+        duplicate: true,
+      });
+      return;
+    }
+
+    const nextStatus =
+      scanStage === 'Shipment'
+        ? 'Shipped'
+        : scanStage === 'Packing'
+          ? 'Packed'
+          : scanStage === 'Fabric Issue'
+            ? 'Issued'
+            : ['Cutting', 'Printing', 'Embroidery', 'Sewing', 'Finishing', 'Quality'].includes(scanStage)
+              ? 'In Production'
+              : item.status;
+
+    const [updatedItem] = await db
+      .update(qrCodes)
+      .set({
+        currentLocation: location || scanStage,
+        status: nextStatus,
+      })
+      .where(eq(qrCodes.id, item.id))
+      .returning();
+
+    await logActivity(req, 'qr', 'SCAN', 'qr_code', item.id, `${item.qrCode} scanned at ${scanStage}`);
+    res.json({ item: updatedItem, log: logRow });
+  } catch (err) {
+    sendError(res, err, 'Failed to process QR scan.');
+  }
+});
+
+app.get('/api/qr-codes/:id/logs', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const id = Number(req.params.id);
+    const logs = await db.select().from(qrScanLogs).where(eq(qrScanLogs.qrId, id)).orderBy(desc(qrScanLogs.id));
+    res.json(logs);
+  } catch (err) {
+    sendError(res, err, 'Failed to load scan logs.');
+  }
+});
+
+app.delete('/api/qr-codes/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'qr', 'canDelete'))) return;
+  try {
+    const id = Number(req.params.id);
+    await db.delete(qrCodes).where(eq(qrCodes.id, id));
+    res.json({ ok: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to delete QR record.');
+  }
+});
+
+// ================= CENTRALISED MASTER DATA =================
+app.get('/api/masters', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const masterType = req.query.masterType ? String(req.query.masterType) : '';
+    const rows = masterType
+      ? await db.select().from(masterRecords).where(eq(masterRecords.masterType, masterType)).orderBy(asc(masterRecords.code))
+      : await db.select().from(masterRecords).orderBy(asc(masterRecords.masterType), asc(masterRecords.code));
+    res.json(rows);
+  } catch (err) {
+    sendError(res, err, 'Failed to fetch master records.');
+  }
+});
+
+app.post('/api/masters', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'masters', 'canCreate'))) return;
+  try {
+    const b = req.body ?? {};
+    const masterType = String(b.masterType ?? '').trim();
+    const code = String(b.code ?? '').trim().toUpperCase();
+    const name = String(b.name ?? '').trim();
+    if (!masterType || !code || !name) {
+      res.status(400).json({ error: 'Master type, unique code, and name are required.' });
+      return;
+    }
+    const existing = await db
+      .select({ id: masterRecords.id })
+      .from(masterRecords)
+      .where(and(eq(masterRecords.masterType, masterType), eq(masterRecords.code, code)))
+      .limit(1);
+    if (existing.length > 0) {
+      res.status(409).json({ error: `Duplicate code "${code}" already exists under ${masterType}.` });
+      return;
+    }
+    const [inserted] = await db
+      .insert(masterRecords)
+      .values({
+        masterType,
+        code,
+        name,
+        description: String(b.description ?? ''),
+        extraValue: String(b.extraValue ?? ''),
+        isActive: b.isActive !== false,
+        createdBy: req.erpUser?.fullName || req.erpUser?.email || '',
+      })
+      .returning();
+    await logActivity(req, 'masters', 'CREATE', 'master_record', inserted.id, `${masterType}: ${code} (${name})`);
+    res.status(201).json(inserted);
+  } catch (err) {
+    sendError(res, err, 'Failed to create master record.');
+  }
+});
+
+app.put('/api/masters/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'masters', 'canEdit'))) return;
+  try {
+    const id = Number(req.params.id);
+    const b = req.body ?? {};
+    const [updated] = await db
+      .update(masterRecords)
+      .set({
+        name: b.name !== undefined ? String(b.name).trim() : undefined,
+        description: b.description !== undefined ? String(b.description) : undefined,
+        extraValue: b.extraValue !== undefined ? String(b.extraValue) : undefined,
+        isActive: b.isActive !== undefined ? Boolean(b.isActive) : undefined,
+      })
+      .where(eq(masterRecords.id, id))
+      .returning();
+    if (!updated) {
+      res.status(404).json({ error: 'Master record not found.' });
+      return;
+    }
+    res.json(updated);
+  } catch (err) {
+    sendError(res, err, 'Failed to update master record.');
+  }
+});
+
+app.delete('/api/masters/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'masters', 'canDelete'))) return;
+  try {
+    const id = Number(req.params.id);
+    await db.delete(masterRecords).where(eq(masterRecords.id, id));
+    res.json({ ok: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to delete master record.');
+  }
+});
+
+// ================= CENTRALISED ALERTS & MD APPROVAL CENTRE =================
+app.get('/api/alerts/overview', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    const [savedAlerts, allTna, allSamples, allJw, allInv, allCostings, allPos, allOrders, allFin] = await Promise.all([
+      db.select().from(alerts).orderBy(desc(alerts.id)),
+      db.select().from(tnaTasks),
+      db.select().from(samples),
+      db.select().from(jobWorkChallans),
+      db.select().from(inventoryItems),
+      db.select().from(costingSheets),
+      db.select().from(purchaseOrders),
+      db.select({ id: orders.id, orderNo: orders.orderNo, styleNumber: orders.styleNumber, deliveryDate: orders.deliveryDate, status: orders.status }).from(orders),
+      db.select().from(financeTransactions),
+    ]);
+
+    const ordMap = new Map(allOrders.map((o) => [o.id, o]));
+    const savedMap = new Map(savedAlerts.map((a) => [a.alertKey, a]));
+
+    const liveAlerts: Array<{
+      alertKey: string;
+      department: string;
+      orderId: number | null;
+      orderNo: string;
+      priority: string;
+      title: string;
+      description: string;
+      requiredAction: string;
+      dueDate: string;
+      status: string;
+      source: 'live' | 'manual';
+      id?: number;
+    }> = [];
+
+    for (const t of allTna) {
+      if (t.status !== 'Completed' && t.plannedEnd && t.plannedEnd < today) {
+        const key = `tna-overdue-${t.id}`;
+        const saved = savedMap.get(key);
+        if (saved?.status === 'Resolved') continue;
+        liveAlerts.push({
+          alertKey: key,
+          department: t.department || 'Merchandising',
+          orderId: t.orderId,
+          orderNo: ordMap.get(t.orderId)?.orderNo ?? '',
+          priority: 'High',
+          title: `Overdue T&A: ${t.milestone}`,
+          description: `Planned end ${t.plannedEnd} is past due (${t.status}).`,
+          requiredAction: 'Update milestone actual date or status in T&A Calendar.',
+          dueDate: t.plannedEnd,
+          status: saved?.status ?? 'Open',
+          source: 'live',
+        });
+      }
+    }
+
+    for (const s of allSamples) {
+      if (!['Approved', 'Completed'].includes(s.approvalStatus) && s.dueDate && s.dueDate < today) {
+        const key = `sample-delay-${s.id}`;
+        const saved = savedMap.get(key);
+        if (saved?.status === 'Resolved') continue;
+        liveAlerts.push({
+          alertKey: key,
+          department: 'Sampling',
+          orderId: s.orderId,
+          orderNo: s.orderId ? ordMap.get(s.orderId)?.orderNo ?? '' : '',
+          priority: 'High',
+          title: `Sample Delay: ${s.sampleType} (${s.styleNumber})`,
+          description: `Due date ${s.dueDate} missed. Current status: ${s.approvalStatus}.`,
+          requiredAction: 'Expedite sample submission & buyer approval.',
+          dueDate: s.dueDate,
+          status: saved?.status ?? 'Open',
+          source: 'live',
+        });
+      }
+    }
+
+    for (const j of allJw) {
+      const m = computeJobWorkMetrics(j);
+      if (m.excessLossFlag) {
+        const key = `jw-loss-${j.id}`;
+        const saved = savedMap.get(key);
+        if (saved?.status === 'Resolved') continue;
+        liveAlerts.push({
+          alertKey: key,
+          department: 'Job Work',
+          orderId: j.orderId,
+          orderNo: j.orderId ? ordMap.get(j.orderId)?.orderNo ?? '' : '',
+          priority: 'Critical',
+          title: `Excess Loss: ${j.challanNo} (${j.processName})`,
+          description: `Actual loss ${m.actualLossPct}% exceeds allowed ${j.expectedLossPct}% (${m.weightDiffKg} kg lost).`,
+          requiredAction: 'Reconcile with job worker before approving bill.',
+          dueDate: j.challanDate,
+          status: saved?.status ?? 'Open',
+          source: 'live',
+        });
+      }
+    }
+
+    for (const inv of allInv) {
+      if (inv.reorderLevel > 0 && inv.balanceQty <= inv.reorderLevel) {
+        const key = `low-stock-${inv.id}`;
+        const saved = savedMap.get(key);
+        if (saved?.status === 'Resolved') continue;
+        liveAlerts.push({
+          alertKey: key,
+          department: inv.category.includes('Trim') ? 'Trims' : 'Fabric',
+          orderId: null,
+          orderNo: '',
+          priority: 'Medium',
+          title: `Low Stock: ${inv.itemName}`,
+          description: `Available ${inv.balanceQty} ${inv.unit} is at or below reorder level (${inv.reorderLevel}).`,
+          requiredAction: 'Raise purchase requisition.',
+          dueDate: today,
+          status: saved?.status ?? 'Open',
+          source: 'live',
+        });
+      }
+    }
+
+    for (const f of allFin) {
+      if (f.paymentStatus !== 'Paid' && f.dueDate && f.dueDate < today) {
+        const key = `fin-overdue-${f.id}`;
+        const saved = savedMap.get(key);
+        if (saved?.status === 'Resolved') continue;
+        liveAlerts.push({
+          alertKey: key,
+          department: 'Accounts',
+          orderId: f.orderId,
+          orderNo: f.orderId ? ordMap.get(f.orderId)?.orderNo ?? '' : '',
+          priority: 'High',
+          title: `Overdue ${f.entryType}: ${f.referenceNo || f.partyName}`,
+          description: `Due ${f.dueDate} · ${f.currency} ${f.totalAmount.toLocaleString()} (${f.paymentStatus}).`,
+          requiredAction: 'Follow up payment / settlement in Accounts.',
+          dueDate: f.dueDate,
+          status: saved?.status ?? 'Open',
+          source: 'live',
+        });
+      }
+    }
+
+    for (const a of savedAlerts) {
+      if (a.alertKey.startsWith('manual-')) {
+        liveAlerts.push({
+          alertKey: a.alertKey,
+          department: a.department,
+          orderId: a.orderId,
+          orderNo: a.orderId ? ordMap.get(a.orderId)?.orderNo ?? '' : '',
+          priority: a.priority,
+          title: a.title,
+          description: a.description,
+          requiredAction: a.requiredAction,
+          dueDate: a.dueDate,
+          status: a.status,
+          source: 'manual',
+          id: a.id,
+        });
+      }
+    }
+
+    const pendingApprovals = {
+      costings: allCostings
+        .filter((c) => !c.isLocked && c.status !== 'Approved')
+        .map((c) => ({
+          id: c.id,
+          styleNumber: c.styleNumber,
+          versionNo: c.versionNo,
+          orderId: c.orderId,
+          orderNo: c.orderId ? ordMap.get(c.orderId)?.orderNo ?? '' : '',
+          currency: c.currency,
+          sellingPrice: c.sellingPrice,
+          status: c.status,
+        })),
+      purchaseOrders: allPos
+        .filter((p) => ['Pending Cost Approval', 'Requisition', 'Quotation'].includes(p.status))
+        .map((p) => ({
+          id: p.id,
+          poNumber: p.poNumber,
+          department: p.department,
+          category: p.category,
+          orderId: p.orderId,
+          orderNo: p.orderId ? ordMap.get(p.orderId)?.orderNo ?? '' : '',
+          currency: p.currency,
+          totalAmount: p.totalAmount,
+          status: p.status,
+          costVarianceNote: p.costApprovalReason,
+        })),
+    };
+
+    res.json({ alerts: liveAlerts, pendingApprovals });
+  } catch (err) {
+    sendError(res, err, 'Failed to load alerts & approvals.');
+  }
+});
+
+app.post('/api/alerts/status', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const b = req.body ?? {};
+    const alertKey = String(b.alertKey ?? '').trim();
+    const status = String(b.status ?? 'Acknowledged');
+    if (!alertKey) {
+      res.status(400).json({ error: 'Alert key is required.' });
+      return;
+    }
+    const [existing] = await db.select().from(alerts).where(eq(alerts.alertKey, alertKey)).limit(1);
+    const actor = req.erpUser?.fullName || req.erpUser?.email || '';
+    if (existing) {
+      const [updated] = await db
+        .update(alerts)
+        .set({
+          status,
+          resolvedBy: status === 'Resolved' ? actor : existing.resolvedBy,
+          resolvedAt: status === 'Resolved' ? new Date().toISOString().slice(0, 10) : existing.resolvedAt,
+        })
+        .where(eq(alerts.id, existing.id))
+        .returning();
+      res.json(updated);
+      return;
+    }
+    const [inserted] = await db
+      .insert(alerts)
+      .values({
+        alertKey,
+        department: String(b.department ?? 'Management'),
+        orderId: b.orderId ? Number(b.orderId) : null,
+        priority: String(b.priority ?? 'High'),
+        title: String(b.title ?? alertKey),
+        description: String(b.description ?? ''),
+        status,
+        resolvedBy: actor,
+        resolvedAt: status === 'Resolved' ? new Date().toISOString().slice(0, 10) : '',
+      })
+      .returning();
+    res.json(inserted);
+  } catch (err) {
+    sendError(res, err, 'Failed to update alert status.');
+  }
+});
+
+app.post('/api/alerts', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'alerts', 'canCreate'))) return;
+  try {
+    const b = req.body ?? {};
+    const title = String(b.title ?? '').trim();
+    if (!title) {
+      res.status(400).json({ error: 'Alert title is required.' });
+      return;
+    }
+    const [inserted] = await db
+      .insert(alerts)
+      .values({
+        alertKey: `manual-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        department: String(b.department ?? 'Management'),
+        orderId: b.orderId ? Number(b.orderId) : null,
+        priority: String(b.priority ?? 'Medium'),
+        title,
+        description: String(b.description ?? ''),
+        requiredAction: String(b.requiredAction ?? ''),
+        dueDate: String(b.dueDate ?? ''),
+        responsibleName: String(b.responsibleName ?? ''),
+        status: 'Open',
+      })
+      .returning();
+    res.status(201).json(inserted);
+  } catch (err) {
+    sendError(res, err, 'Failed to create alert.');
+  }
+});
+
+// ================= GOODS RECEIPT NOTES (GRN) & MATERIAL INWARD =================
+app.get('/api/grn', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const [rows, pos, ords, sups, invItems] = await Promise.all([
+      db.select().from(grnReceipts).orderBy(desc(grnReceipts.id)),
+      db.select({ id: purchaseOrders.id, poNumber: purchaseOrders.poNumber }).from(purchaseOrders),
+      db.select({ id: orders.id, orderNo: orders.orderNo }).from(orders),
+      db.select({ id: suppliers.id, companyName: suppliers.companyName }).from(suppliers),
+      db.select({ id: inventoryItems.id, itemCode: inventoryItems.itemCode, itemName: inventoryItems.itemName }).from(inventoryItems),
+    ]);
+    const poMap = new Map(pos.map((p) => [p.id, p.poNumber]));
+    const ordMap = new Map(ords.map((o) => [o.id, o.orderNo]));
+    const supMap = new Map(sups.map((s) => [s.id, s.companyName]));
+    const invMap = new Map(invItems.map((i) => [i.id, `${i.itemCode} · ${i.itemName}`]));
+    res.json(
+      rows.map((r) => ({
+        ...r,
+        poNumber: r.poId ? poMap.get(r.poId) ?? '' : '',
+        orderNo: r.orderId ? ordMap.get(r.orderId) ?? '' : '',
+        supplierName: r.supplierId ? supMap.get(r.supplierId) ?? '' : '',
+        inventoryLabel: r.inventoryItemId ? invMap.get(r.inventoryItemId) ?? '' : '',
+      })),
+    );
+  } catch (err) {
+    sendError(res, err, 'Failed to load GRN receipts.');
+  }
+});
+
+app.post('/api/grn', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'purchasing', 'canCreate'))) return;
+  try {
+    const b = req.body ?? {};
+    const itemDescription = String(b.itemDescription ?? '').trim();
+    if (!itemDescription) {
+      res.status(400).json({ error: 'Item description is required.' });
+      return;
+    }
+    const grnDate = String(b.grnDate ?? new Date().toISOString().slice(0, 10));
+    const yr = grnDate.slice(0, 4) || String(new Date().getFullYear());
+    const providedNo = String(b.grnNumber ?? '').trim().toUpperCase();
+    const grnNumber = providedNo || `GRN-${yr}-${String(Date.now()).slice(-4)}${Math.floor(Math.random() * 9)}`;
+
+    const dup = await db
+      .select({ id: grnReceipts.id })
+      .from(grnReceipts)
+      .where(eq(grnReceipts.grnNumber, grnNumber))
+      .limit(1);
+    if (dup.length) {
+      res.status(409).json({ error: `Duplicate GRN prevented: ${grnNumber} already exists.` });
+      return;
+    }
+
+    const receivedQty = Math.max(0, Number(b.receivedQty ?? 0) || 0);
+    const rejectedQty = Math.max(0, Number(b.rejectedQty ?? 0) || 0);
+    const acceptedQty =
+      b.acceptedQty !== undefined && b.acceptedQty !== ''
+        ? Math.max(0, Number(b.acceptedQty) || 0)
+        : Math.max(0, receivedQty - rejectedQty);
+
+    if (acceptedQty + rejectedQty > receivedQty + 0.001) {
+      res.status(400).json({ error: 'Accepted + rejected quantity cannot exceed received quantity.' });
+      return;
+    }
+
+    const [created] = await db
+      .insert(grnReceipts)
+      .values({
+        grnNumber,
+        grnDate,
+        poId: b.poId ? Number(b.poId) : null,
+        orderId: b.orderId ? Number(b.orderId) : null,
+        supplierId: b.supplierId ? Number(b.supplierId) : null,
+        inventoryItemId: b.inventoryItemId ? Number(b.inventoryItemId) : null,
+        itemDescription,
+        challanRef: String(b.challanRef ?? ''),
+        invoiceRef: String(b.invoiceRef ?? ''),
+        dyeLot: String(b.dyeLot ?? ''),
+        gsmChecked: Number(b.gsmChecked ?? 0) || 0,
+        widthChecked: String(b.widthChecked ?? ''),
+        shadeStatus: String(b.shadeStatus ?? 'Matched'),
+        unit: String(b.unit ?? 'kg'),
+        receivedQty,
+        acceptedQty,
+        rejectedQty,
+        warehouseLocation: String(b.warehouseLocation ?? 'Main Store'),
+        inspectionStatus: String(b.inspectionStatus ?? 'Pending'),
+        inspectorName: String(b.inspectorName ?? ''),
+        postedToStock: false,
+        remarks: String(b.remarks ?? ''),
+        createdBy: req.erpUser?.email ?? '',
+      })
+      .returning();
+
+    if (created.poId) {
+      await db
+        .update(purchaseOrders)
+        .set({ grnNumber: created.grnNumber })
+        .where(eq(purchaseOrders.id, created.poId));
+    }
+
+    await logActivity(req, 'purchasing', 'CREATE', 'grn', created.id, `${created.grnNumber} · ${created.receivedQty} ${created.unit}`);
+    res.status(201).json(created);
+  } catch (err) {
+    sendError(res, err, 'Failed to create GRN receipt.');
+  }
+});
+
+app.post('/api/grn/:id/post-stock', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'inventory', 'canCreate'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid GRN ID.' });
+      return;
+    }
+
+    const result = await db.transaction(async (tx) => {
+      const [grn] = await tx.select().from(grnReceipts).where(eq(grnReceipts.id, id)).limit(1);
+      if (!grn) throw new Error('NOT_FOUND');
+      if (grn.postedToStock) throw new Error('ALREADY_POSTED');
+      if (!grn.inventoryItemId) throw new Error('NO_ITEM');
+      if (grn.acceptedQty <= 0) throw new Error('ZERO_ACCEPTED');
+      if (grn.inspectionStatus === 'Rejected') throw new Error('INSPECTION_REJECTED');
+
+      const [item] = await tx.select().from(inventoryItems).where(eq(inventoryItems.id, grn.inventoryItemId)).limit(1);
+      if (!item) throw new Error('ITEM_NOT_FOUND');
+
+      const newReceived = Number((item.receivedTotal + grn.acceptedQty).toFixed(3));
+      const newBalance = Number((item.balanceQty + grn.acceptedQty).toFixed(3));
+      const newRejected = Number((item.rejectedQty + grn.rejectedQty).toFixed(3));
+
+      await tx
+        .update(inventoryItems)
+        .set({
+          receivedTotal: newReceived,
+          balanceQty: newBalance,
+          rejectedQty: newRejected,
+          updatedAt: new Date(),
+        })
+        .where(eq(inventoryItems.id, item.id));
+
+      const txnCode = `GRN-IN-${grn.grnNumber}`;
+      await tx.insert(inventoryTransactions).values({
+        txnCode,
+        txnDate: grn.grnDate,
+        itemId: item.id,
+        itemCode: item.itemCode,
+        orderId: grn.orderId,
+        supplierOrDept: 'Stores / GRN',
+        txnType: 'Inward',
+        inwardQty: grn.acceptedQty,
+        outwardQty: 0,
+        balanceAfter: newBalance,
+        referenceDoc: grn.grnNumber,
+        userName: req.erpUser?.email ?? 'ERP',
+        approvalStatus: 'Approved',
+        allowNegativeOverride: false,
+        notes: `Accepted from ${grn.grnNumber}${grn.dyeLot ? ` · Lot ${grn.dyeLot}` : ''}${grn.rejectedQty > 0 ? ` · Rejected ${grn.rejectedQty} ${grn.unit}` : ''}`,
+      });
+
+      const [updatedGrn] = await tx
+        .update(grnReceipts)
+        .set({ postedToStock: true, inspectionStatus: grn.inspectionStatus === 'Pending' ? 'Approved' : grn.inspectionStatus })
+        .where(eq(grnReceipts.id, id))
+        .returning();
+
+      if (grn.poId) {
+        await tx
+          .update(purchaseOrders)
+          .set({ status: 'GRN Received', grnNumber: grn.grnNumber })
+          .where(eq(purchaseOrders.id, grn.poId));
+      }
+
+      return { grn: updatedGrn, itemCode: item.itemCode, newBalance };
+    });
+
+    await logActivity(req, 'inventory', 'GRN_INWARD', 'grn', id, `Posted ${result.grn.acceptedQty} ${result.grn.unit} to ${result.itemCode} (bal ${result.newBalance})`);
+    res.json(result);
+  } catch (err) {
+    const code = err instanceof Error ? err.message : '';
+    if (code === 'NOT_FOUND') return void res.status(404).json({ error: 'GRN not found.' });
+    if (code === 'ALREADY_POSTED') return void res.status(409).json({ error: 'This GRN has already been posted to stock.' });
+    if (code === 'NO_ITEM') return void res.status(400).json({ error: 'Link an Inventory Item to this GRN before posting to stock.' });
+    if (code === 'ZERO_ACCEPTED') return void res.status(400).json({ error: 'Accepted quantity must be greater than zero to post stock.' });
+    if (code === 'INSPECTION_REJECTED') return void res.status(400).json({ error: 'Cannot post a rejected GRN to good stock.' });
+    if (code === 'ITEM_NOT_FOUND') return void res.status(404).json({ error: 'Linked inventory item no longer exists.' });
+    sendError(res, err, 'Failed to post GRN to inventory.');
+  }
+});
+
+app.delete('/api/grn/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'purchasing', 'canDelete'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid GRN ID.' });
+      return;
+    }
+    const [existing] = await db.select().from(grnReceipts).where(eq(grnReceipts.id, id)).limit(1);
+    if (!existing) {
+      res.status(404).json({ error: 'GRN not found.' });
+      return;
+    }
+    if (existing.postedToStock) {
+      res.status(409).json({ error: 'Cannot delete a GRN already posted to stock. Record a stock adjustment or return instead.' });
+      return;
+    }
+    await db.delete(grnReceipts).where(eq(grnReceipts.id, id));
+    await logActivity(req, 'purchasing', 'DELETE', 'grn', id, existing.grnNumber);
+    res.json({ deleted: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to delete GRN.');
+  }
+});
+
+// ================= STANDALONE AUDIT LOGS =================
+app.get('/api/audit-logs', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'audit', 'canView'))) return;
+  try {
+    const moduleFilter = String(req.query.module ?? '').trim().toLowerCase();
+    const actionFilter = String(req.query.action ?? '').trim().toLowerCase();
+    const search = String(req.query.search ?? '').trim().toLowerCase();
+    const fromDate = String(req.query.from ?? '').trim();
+    const toDate = String(req.query.to ?? '').trim();
+
+    const rows = await db.select().from(activityLogs).orderBy(desc(activityLogs.id)).limit(500);
+    const filtered = rows
+      .filter((l) => {
+        if (moduleFilter && moduleFilter !== 'all' && l.moduleKey.toLowerCase() !== moduleFilter) return false;
+        if (actionFilter && actionFilter !== 'all' && !l.action.toLowerCase().includes(actionFilter)) return false;
+        if (search) {
+          const hay = `${l.userEmail} ${l.userRole} ${l.moduleKey} ${l.action} ${l.entityType} ${l.entityId} ${l.details}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        const d = l.createdAt ? new Date(l.createdAt).toISOString().slice(0, 10) : '';
+        if (fromDate && d < fromDate) return false;
+        if (toDate && d > toDate) return false;
+        return true;
+      })
+      .map((l) => ({
+        id: l.id,
+        userEmail: l.userEmail,
+        userRole: l.userRole,
+        module: l.moduleKey,
+        action: l.action,
+        entityType: l.entityType,
+        entityId: l.entityId,
+        details: l.details,
+        createdAt: l.createdAt,
+      }));
+    res.json(filtered);
+  } catch (err) {
+    sendError(res, err, 'Failed to load audit logs.');
   }
 });
 

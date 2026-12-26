@@ -25,6 +25,12 @@ import {
   CalendarClock,
   ArrowLeftRight,
   TrendingUp,
+  Briefcase,
+  QrCode,
+  Bell,
+  SlidersHorizontal,
+  History,
+  Target,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo.tsx';
 import type { NavModuleKey } from '../lib/erp-constants.ts';
@@ -49,9 +55,11 @@ const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Merchandising',
     items: [
+      { key: 'commercial', label: 'Commercial', icon: Briefcase },
       { key: 'buyers', label: 'Buyers', icon: Users },
       { key: 'orders', label: 'Orders', icon: ClipboardList },
       { key: 'costing', label: 'Costing', icon: Calculator },
+      { key: 'budget', label: 'Budget Fixing', icon: Target },
       { key: 'sampling', label: 'Sampling', icon: Scissors },
       { key: 'tna', label: 'T&A Calendar', icon: CalendarClock },
     ],
@@ -71,6 +79,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { key: 'jobwork', label: 'Job Work & Challans', icon: ArrowLeftRight },
       { key: 'production', label: 'Production Floor', icon: Factory },
+      { key: 'qr', label: 'Barcode / QR', icon: QrCode },
       { key: 'quality', label: 'Quality & Finishing', icon: ShieldCheck },
       { key: 'shipments', label: 'Packing & Shipment', icon: Truck },
     ],
@@ -78,12 +87,15 @@ const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Finance, AI & Admin',
     items: [
+      { key: 'alerts', label: 'Alerts & Approvals', icon: Bell },
       { key: 'ocr', label: 'AI OCR Documents', icon: ScanText },
       { key: 'accounts', label: 'Accounts & Finance', icon: Wallet },
       { key: 'pnl', label: 'Order P&L & Closure', icon: TrendingUp },
       { key: 'hr', label: 'HR & Payroll', icon: UserCheck },
       { key: 'reports', label: 'Reports', icon: FileBarChart2 },
+      { key: 'masters', label: 'Master Settings', icon: SlidersHorizontal },
       { key: 'admin', label: 'Users & Permissions', icon: Settings },
+      { key: 'audit', label: 'Audit Logs', icon: History },
     ],
   },
 ];

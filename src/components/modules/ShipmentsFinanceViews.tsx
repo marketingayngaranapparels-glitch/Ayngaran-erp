@@ -7,7 +7,7 @@ import {
   formatCurrency,
   formatNumber,
 } from '../../lib/erp-constants.ts';
-import { exportTableToPdf } from '../../lib/export-utils.ts';
+import { exportPackingListPdf, exportTableToPdf } from '../../lib/export-utils.ts';
 import {
   btnPrimary,
   btnSecondary,
@@ -274,6 +274,16 @@ export function ShipmentsView({
                       onView={() => setViewingRow(r)}
                       onEdit={canEdit ? () => openEdit(r) : undefined}
                       onDelete={canDelete ? () => setDeleteTarget(r) : undefined}
+                      extra={
+                        <button
+                          type="button"
+                          onClick={() => void exportPackingListPdf(r)}
+                          className="p-1.5 rounded text-slate-500 hover:text-[#0F766E] hover:bg-slate-100 cursor-pointer"
+                          title="Download Packing List PDF"
+                        >
+                          <FileDown className="w-3.5 h-3.5" />
+                        </button>
+                      }
                     />
                   </td>
                 </tr>
@@ -322,7 +332,16 @@ export function ShipmentsView({
           <FormField label="Shipment Date">
             <input type="date" className={inputClass} value={form.shipmentDate} onChange={(e) => setForm({ ...form, shipmentDate: e.target.value })} />
           </FormField>
-          <FormField label="Carrier Details" className="sm:col-span-2">
+          <FormField label="Colour(s)">
+            <input className={inputClass} placeholder="e.g. Navy / White" value={form.colour} onChange={(e) => setForm({ ...form, colour: e.target.value })} />
+          </FormField>
+          <FormField label="Size Breakdown">
+            <input className={inputClass} placeholder="e.g. S:200 M:400 L:300 XL:100" value={form.sizeBreakdown} onChange={(e) => setForm({ ...form, sizeBreakdown: e.target.value })} />
+          </FormField>
+          <FormField label="Carton Dimensions">
+            <input className={inputClass} placeholder="60 x 40 x 40 cm" value={form.cartonDimensions} onChange={(e) => setForm({ ...form, cartonDimensions: e.target.value })} />
+          </FormField>
+          <FormField label="Carrier Details">
             <input className={inputClass} value={form.carrierDetails} onChange={(e) => setForm({ ...form, carrierDetails: e.target.value })} />
           </FormField>
           <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
