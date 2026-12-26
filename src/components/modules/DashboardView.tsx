@@ -79,13 +79,15 @@ interface DashboardData {
     marginPct: number;
   }>;
   buyers: Array<{ id: number; companyName: string }>;
-  orders: Array<{ id: number; orderNo: string; styleNumber: string }>;
+  orders: Array<{ id: number; buyerId?: number; orderNo: string; styleNumber: string }>;
 }
 
 export function DashboardView({
   onNavigate,
+  isBuyer = false,
 }: {
   onNavigate: (moduleKey: string) => void;
+  isBuyer?: boolean;
 }) {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -146,16 +148,19 @@ export function DashboardView({
   }
 
   const k = data?.kpis;
+  const visibleOrders = (data?.orders ?? []).filter(
+    (o) => !buyerId || !o.buyerId || String(o.buyerId) === buyerId,
+  );
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Executive Operations Dashboard"
+        title={isBuyer ? 'My Order Dashboard' : 'Executive Operations Dashboard'}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" onClick={() => onNavigate('onhand')} className={btnTeal}>
               <Activity className="w-3.5 h-3.5" />
-              All Buyer Status
+              {isBuyer ? 'My Order Status' : 'All Buyer Status'}
             </button>
             <button type="button" onClick={() => setProfileOpen(true)} className={btnSecondary}>
               <FileText className="w-3.5 h-3.5" />
@@ -174,11 +179,15 @@ export function DashboardView({
         <div>
           <label className="block text-[11px] font-medium text-slate-500 mb-1">Buyer</label>
           <select
-            value={buyerId}
-            onChange={(e) => setBuyerId(e.target.value)}
-            className={selectClass}
+            value={isBuyer ? String(data?.buyers[0]?.id ?? '') : buyerId}
+            disabled={isBuyer}
+            onChange={(e) => {
+              setBuyerId(e.target.value);
+              setOrderId('');
+            }}
+            className={`${selectClass} ${isBuyer ? 'bg-slate-50 text-slate-700 cursor-not-allowed' : ''}`}
           >
-            <option value="">All buyers</option>
+            {!isBuyer && <option value="">All buyers</option>}
             {data?.buyers.map((b) => (
               <option key={b.id} value={b.id}>
                 {b.companyName}
@@ -190,15 +199,29 @@ export function DashboardView({
           <label className="block text-[11px] font-medium text-slate-500 mb-1">Order</label>
           <select
             value={orderId}
+            disabled={!isBuyer && !buyerId}
             onChange={(e) => setOrderId(e.target.value)}
-            className={selectClass}
+            className={`${selectClass} ${!isBuyer && !buyerId ? 'bg-slate-50 text-slate-400 cursor-not-allowed' : ''}`}
           >
-            <option value="">All orders</option>
-            {data?.orders.map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.orderNo} · {o.styleNumber}
-              </option>
-            ))}
+            {!isBuyer && !buyerId ? (
+              <option value="">Select a buyer first</option>
+            ) : visibleOrders.length === 0 ? (
+              <option value="">No orders entered</option>
+            ) : (
+              <>
+                <option value="">
+                  {visibleOrders.length === 1
+                    ? `${visibleOrders[0].orderNo} · ${visibleOrders[0].styleNumber}`
+                    : `All buyer orders (${visibleOrders.length})`}
+                </option>
+                {visibleOrders.length > 1 &&
+                  visibleOrders.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.orderNo} · {o.styleNumber}
+                    </option>
+                  ))}
+              </>
+            )}
           </select>
         </div>
         <div>
@@ -243,98 +266,142 @@ export function DashboardView({
       )}
 
       {/* Primary KPIs Row 1 */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
-        <KpiCard label="Active buyers" value={k ? k.activeBuyers : '—'} tone="navy" />
-        <KpiCard label="Suppliers" value={k ? k.totalSuppliers : '—'} />
-        <KpiCard label="Running orders" value={k ? k.runningOrders : '—'} tone="teal" />
-        <KpiCard
-          label="Total order value"
-          value={k ? formatCurrency(k.totalOrderValueInr, 'INR') : '—'}
-          subtext="Converted to INR"
-        />
-        <KpiCard
-          label="Fabric stock"
-          value={k ? `${formatNumber(k.fabricStockKg, 1)} kg` : '—'}
-        />
-        <KpiCard
-          label="Trims & accessories"
-          value={k ? `${formatNumber(k.trimsStockPcs)} pcs` : '—'}
-        />
-      </div>
+      {isBuyer ? (
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+          <KpiCard label="Running orders" value={k ? k.runningOrders : '—'} tone="teal" />
+          <KpiCard
+            label="Total order value"
+            value={k ? formatCurrency(k.totalOrderValueInr, 'INR') : '—'}
+            subtext="Converted to INR"
+            tone="navy"
+          />
+          <KpiCard
+            label="Pending samples"
+            value={k ? k.pendingSampleApprovals : '—'}
+            tone={k && k.pendingSampleApprovals > 0 ? 'amber' : 'default'}
+          />
+          <KpiCard label="Cutting progress" value={k ? `${k.cuttingProgressPct}%` : '—'} />
+          <KpiCard label="Sewing progress" value={k ? `${k.sewingProgressPct}%` : '—'} />
+          <KpiCard label="Finishing progress" value={k ? `${k.finishingProgressPct}%` : '—'} />
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+            <KpiCard label="Active buyers" value={k ? k.activeBuyers : '—'} tone="navy" />
+            <KpiCard label="Suppliers" value={k ? k.totalSuppliers : '—'} />
+            <KpiCard label="Running orders" value={k ? k.runningOrders : '—'} tone="teal" />
+            <KpiCard
+              label="Total order value"
+              value={k ? formatCurrency(k.totalOrderValueInr, 'INR') : '—'}
+              subtext="Converted to INR"
+            />
+            <KpiCard
+              label="Fabric stock"
+              value={k ? `${formatNumber(k.fabricStockKg, 1)} kg` : '—'}
+            />
+            <KpiCard
+              label="Trims & accessories"
+              value={k ? `${formatNumber(k.trimsStockPcs)} pcs` : '—'}
+            />
+          </div>
 
-      {/* Operations KPIs Row 2 */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
-        <KpiCard
-          label="Pending POs"
-          value={k ? k.pendingPurchaseOrders : '—'}
-          tone={k && k.pendingPurchaseOrders > 0 ? 'amber' : 'default'}
-        />
-        <KpiCard
-          label="Pending samples"
-          value={k ? k.pendingSampleApprovals : '—'}
-          tone={k && k.pendingSampleApprovals > 0 ? 'amber' : 'default'}
-        />
-        <KpiCard
-          label="Cutting progress"
-          value={k ? `${k.cuttingProgressPct}%` : '—'}
-        />
-        <KpiCard
-          label="Sewing progress"
-          value={k ? `${k.sewingProgressPct}%` : '—'}
-        />
-        <KpiCard
-          label="Finishing progress"
-          value={k ? `${k.finishingProgressPct}%` : '—'}
-        />
-        <KpiCard
-          label="Production efficiency"
-          value={k ? `${k.productionEfficiencyPct}%` : '—'}
-          tone="teal"
-        />
-      </div>
+          {/* Operations KPIs Row 2 */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+            <KpiCard
+              label="Pending POs"
+              value={k ? k.pendingPurchaseOrders : '—'}
+              tone={k && k.pendingPurchaseOrders > 0 ? 'amber' : 'default'}
+            />
+            <KpiCard
+              label="Pending samples"
+              value={k ? k.pendingSampleApprovals : '—'}
+              tone={k && k.pendingSampleApprovals > 0 ? 'amber' : 'default'}
+            />
+            <KpiCard
+              label="Cutting progress"
+              value={k ? `${k.cuttingProgressPct}%` : '—'}
+            />
+            <KpiCard
+              label="Sewing progress"
+              value={k ? `${k.sewingProgressPct}%` : '—'}
+            />
+            <KpiCard
+              label="Finishing progress"
+              value={k ? `${k.finishingProgressPct}%` : '—'}
+            />
+            <KpiCard
+              label="Production efficiency"
+              value={k ? `${k.productionEfficiencyPct}%` : '—'}
+              tone="teal"
+            />
+          </div>
+        </>
+      )}
 
       {/* Financial & Dispatch KPIs Row 3 */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
-        <KpiCard label="Packed qty" value={k ? `${formatNumber(k.packedQty)} pcs` : '—'} />
-        <KpiCard
-          label="Shipment pending"
-          value={k ? `${formatNumber(k.shipmentPendingQty)} pcs` : '—'}
-        />
-        <KpiCard
-          label="Buyer receivables"
-          value={k ? formatCurrency(k.buyerReceivablesInr, 'INR') : '—'}
-          tone="navy"
-        />
-        <KpiCard
-          label="Supplier payables"
-          value={k ? formatCurrency(k.outstandingSupplierPaymentsInr, 'INR') : '—'}
-          tone={k && k.outstandingSupplierPaymentsInr > 0 ? 'rose' : 'default'}
-        />
-        <KpiCard
-          label="Monthly sales"
-          value={k ? formatCurrency(k.monthlySalesInr, 'INR') : '—'}
-          tone="teal"
-        />
-        <KpiCard
-          label="Monthly purchase"
-          value={k ? formatCurrency(k.monthlyPurchaseInr, 'INR') : '—'}
-        />
-      </div>
+      {isBuyer ? (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <KpiCard label="Packed qty" value={k ? `${formatNumber(k.packedQty)} pcs` : '—'} />
+          <KpiCard
+            label="Shipment pending"
+            value={k ? `${formatNumber(k.shipmentPendingQty)} pcs` : '—'}
+          />
+          <KpiCard
+            label="Balance due"
+            value={k ? formatCurrency(k.buyerReceivablesInr, 'INR') : '—'}
+            tone="navy"
+          />
+          <KpiCard
+            label="Production efficiency"
+            value={k ? `${k.productionEfficiencyPct}%` : '—'}
+            tone="teal"
+          />
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+          <KpiCard label="Packed qty" value={k ? `${formatNumber(k.packedQty)} pcs` : '—'} />
+          <KpiCard
+            label="Shipment pending"
+            value={k ? `${formatNumber(k.shipmentPendingQty)} pcs` : '—'}
+          />
+          <KpiCard
+            label="Buyer receivables"
+            value={k ? formatCurrency(k.buyerReceivablesInr, 'INR') : '—'}
+            tone="navy"
+          />
+          <KpiCard
+            label="Supplier payables"
+            value={k ? formatCurrency(k.outstandingSupplierPaymentsInr, 'INR') : '—'}
+            tone={k && k.outstandingSupplierPaymentsInr > 0 ? 'rose' : 'default'}
+          />
+          <KpiCard
+            label="Monthly sales"
+            value={k ? formatCurrency(k.monthlySalesInr, 'INR') : '—'}
+            tone="teal"
+          />
+          <KpiCard
+            label="Monthly purchase"
+            value={k ? formatCurrency(k.monthlyPurchaseInr, 'INR') : '—'}
+          />
+        </div>
+      )}
 
       {/* Charts Section */}
-      <div className="grid lg:grid-cols-2 gap-5">
+      <div className={isBuyer ? 'grid gap-5' : 'grid lg:grid-cols-2 gap-5'}>
         <div className="bg-white border border-slate-200 rounded-lg p-5">
           <div className="flex items-center justify-between mb-4">
             <h2 className="font-display text-sm font-semibold text-[#0F223D]">
               Production Stage Output (Good Qty)
             </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('production')}
-              className="text-xs font-medium text-[#0F766E] hover:underline cursor-pointer"
-            >
-              Open floor tracker
-            </button>
+            {!isBuyer && (
+              <button
+                type="button"
+                onClick={() => onNavigate('production')}
+                className="text-xs font-medium text-[#0F766E] hover:underline cursor-pointer"
+              >
+                Open floor tracker
+              </button>
+            )}
           </div>
           <div className="h-[250px] w-full">
             <ResponsiveContainer width="100%" height="100%">
@@ -351,39 +418,41 @@ export function DashboardView({
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-5">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="font-display text-sm font-semibold text-[#0F223D]">
-              Order-wise Revenue vs Cost (INR)
-            </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('costing')}
-              className="text-xs font-medium text-[#0F766E] hover:underline cursor-pointer"
-            >
-              Open costing
-            </button>
+        {!isBuyer && (
+          <div className="bg-white border border-slate-200 rounded-lg p-5">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="font-display text-sm font-semibold text-[#0F223D]">
+                Order-wise Revenue vs Cost (INR)
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('costing')}
+                className="text-xs font-medium text-[#0F766E] hover:underline cursor-pointer"
+              >
+                Open costing
+              </button>
+            </div>
+            <div className="h-[250px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={data?.orderProfitability ?? []}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                  <XAxis dataKey="orderNo" tick={{ fontSize: 11, fill: '#475569' }} />
+                  <YAxis tick={{ fontSize: 11, fill: '#64748B' }} tickFormatter={(v) => `₹${Math.round(v / 100000)}L`} />
+                  <Tooltip formatter={(value: unknown) => formatCurrency(Number(value), 'INR')} />
+                  <Bar dataKey="revenueInr" name="Revenue" fill="#0F766E" radius={[4, 4, 0, 0]} maxBarSize={32} />
+                  <Bar dataKey="costInr" name="Est. Cost" fill="#94A3B8" radius={[4, 4, 0, 0]} maxBarSize={32} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
           </div>
-          <div className="h-[250px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={data?.orderProfitability ?? []}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                <XAxis dataKey="orderNo" tick={{ fontSize: 11, fill: '#475569' }} />
-                <YAxis tick={{ fontSize: 11, fill: '#64748B' }} tickFormatter={(v) => `₹${Math.round(v / 100000)}L`} />
-                <Tooltip formatter={(value: unknown) => formatCurrency(Number(value), 'INR')} />
-                <Bar dataKey="revenueInr" name="Revenue" fill="#0F766E" radius={[4, 4, 0, 0]} maxBarSize={32} />
-                <Bar dataKey="costInr" name="Est. Cost" fill="#94A3B8" radius={[4, 4, 0, 0]} maxBarSize={32} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
+        )}
       </div>
 
-      {/* Order Profitability Table */}
+      {/* Order Summary / Profitability Table */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
           <h2 className="font-display text-sm font-semibold text-[#0F223D]">
-            Order-wise Profitability
+            {isBuyer ? 'My Entered Orders' : 'Order-wise Profitability'}
           </h2>
           <span className="text-xs text-slate-500">
             {data?.orderProfitability.length ?? 0} orders
@@ -397,13 +466,24 @@ export function DashboardView({
                 <th className="px-4 py-2.5 text-left">Buyer</th>
                 <th className="px-4 py-2.5 text-left">Status</th>
                 <th className="px-4 py-2.5 text-right">Qty</th>
-                <th className="px-4 py-2.5 text-right">Revenue (INR)</th>
-                <th className="px-4 py-2.5 text-right">Cost (INR)</th>
-                <th className="px-4 py-2.5 text-right">Profit (INR)</th>
-                <th className="px-4 py-2.5 text-right">Margin</th>
+                <th className="px-4 py-2.5 text-right">{isBuyer ? 'Order Value (INR)' : 'Revenue (INR)'}</th>
+                {!isBuyer && (
+                  <>
+                    <th className="px-4 py-2.5 text-right">Cost (INR)</th>
+                    <th className="px-4 py-2.5 text-right">Profit (INR)</th>
+                    <th className="px-4 py-2.5 text-right">Margin</th>
+                  </>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
+              {(data?.orderProfitability ?? []).length === 0 && (
+                <tr>
+                  <td colSpan={isBuyer ? 5 : 8} className="px-4 py-6 text-center text-xs text-slate-500">
+                    No entered orders found for the selected filter.
+                  </td>
+                </tr>
+              )}
               {(data?.orderProfitability ?? []).map((row) => (
                 <tr key={row.orderId} className="hover:bg-slate-50/70">
                   <td className="px-4 py-2.5">
@@ -418,15 +498,19 @@ export function DashboardView({
                   <td className="px-4 py-2.5 text-right font-mono tabular-nums text-xs">
                     {formatCurrency(row.revenueInr)}
                   </td>
-                  <td className="px-4 py-2.5 text-right font-mono tabular-nums text-xs text-slate-600">
-                    {formatCurrency(row.costInr)}
-                  </td>
-                  <td className={`px-4 py-2.5 text-right font-mono tabular-nums text-xs font-semibold ${row.profitInr >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                    {formatCurrency(row.profitInr)}
-                  </td>
-                  <td className="px-4 py-2.5 text-right font-mono tabular-nums text-xs">
-                    {row.marginPct}%
-                  </td>
+                  {!isBuyer && (
+                    <>
+                      <td className="px-4 py-2.5 text-right font-mono tabular-nums text-xs text-slate-600">
+                        {formatCurrency(row.costInr)}
+                      </td>
+                      <td className={`px-4 py-2.5 text-right font-mono tabular-nums text-xs font-semibold ${row.profitInr >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                        {formatCurrency(row.profitInr)}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-mono tabular-nums text-xs">
+                        {row.marginPct}%
+                      </td>
+                    </>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -434,78 +518,80 @@ export function DashboardView({
         </div>
       </div>
 
-      {/* Bottom Split: Alerts + AI Executive Brief */}
-      <div className="grid lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-sm font-semibold text-[#0F223D] flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-600" />
-              Minimum Stock & Quality Alerts
-            </h2>
-          </div>
-
-          <div className="divide-y divide-slate-100">
-            {(data?.lowStockAlerts ?? []).length === 0 && (data?.openQualityCaps ?? []).length === 0 && (
-              <p className="text-xs text-slate-500 py-3">No active stock or quality alerts.</p>
-            )}
-            {(data?.lowStockAlerts ?? []).map((item) => (
-              <div key={item.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                <div className="min-w-0">
-                  <div className="font-medium text-slate-900 truncate">{item.itemName}</div>
-                  <div className="text-slate-500 font-mono">
-                    {item.itemCode} · Min {item.minStockLevel} {item.unit}
-                  </div>
-                </div>
-                <span className="font-mono font-semibold text-rose-700 whitespace-nowrap">
-                  {item.balanceQty} {item.unit}
-                </span>
-              </div>
-            ))}
-            {(data?.openQualityCaps ?? []).map((cap) => (
-              <div key={cap.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                <div className="min-w-0">
-                  <div className="font-medium text-slate-900">
-                    {cap.inspectionType}: {cap.defectCategory}
-                  </div>
-                  <div className="text-slate-500">{cap.responsibleDept} Department</div>
-                </div>
-                <StatusText status={cap.status} />
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-5">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="font-display text-sm font-semibold text-[#0F223D] flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-[#0F766E]" />
-              Management Operations Brief
-            </h2>
-          </div>
-          <p className="text-xs text-slate-500 mb-3">
-            Generate an intelligent summary grounded in your live PostgreSQL orders, stock alerts,
-            pending samples, receivables, and quality checks.
-          </p>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              value={aiQuestion}
-              onChange={(e) => setAiQuestion(e.target.value)}
-              placeholder="Optional question (e.g. Which order needs urgent fabric replenishment?)"
-              className={inputClass}
-            />
-            <button type="button" onClick={runAiBrief} disabled={aiLoading} className={btnTeal}>
-              {aiLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-              Generate brief
-            </button>
-          </div>
-          {aiInsight && (
-            <div className="mt-4 p-4 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-700 leading-relaxed whitespace-pre-wrap">
-              {aiInsight}
+      {/* Bottom Split: Alerts + AI Executive Brief (hidden for Buyer logins) */}
+      {!isBuyer && (
+        <div className="grid lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-sm font-semibold text-[#0F223D] flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600" />
+                Minimum Stock & Quality Alerts
+              </h2>
             </div>
-          )}
+
+            <div className="divide-y divide-slate-100">
+              {(data?.lowStockAlerts ?? []).length === 0 && (data?.openQualityCaps ?? []).length === 0 && (
+                <p className="text-xs text-slate-500 py-3">No active stock or quality alerts.</p>
+              )}
+              {(data?.lowStockAlerts ?? []).map((item) => (
+                <div key={item.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-900 truncate">{item.itemName}</div>
+                    <div className="text-slate-500 font-mono">
+                      {item.itemCode} · Min {item.minStockLevel} {item.unit}
+                    </div>
+                  </div>
+                  <span className="font-mono font-semibold text-rose-700 whitespace-nowrap">
+                    {item.balanceQty} {item.unit}
+                  </span>
+                </div>
+              ))}
+              {(data?.openQualityCaps ?? []).map((cap) => (
+                <div key={cap.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-900">
+                      {cap.inspectionType}: {cap.defectCategory}
+                    </div>
+                    <div className="text-slate-500">{cap.responsibleDept} Department</div>
+                  </div>
+                  <StatusText status={cap.status} />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-5">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-display text-sm font-semibold text-[#0F223D] flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-[#0F766E]" />
+                Management Operations Brief
+              </h2>
+            </div>
+            <p className="text-xs text-slate-500 mb-3">
+              Generate an intelligent summary grounded in your live PostgreSQL orders, stock alerts,
+              pending samples, receivables, and quality checks.
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={aiQuestion}
+                onChange={(e) => setAiQuestion(e.target.value)}
+                placeholder="Optional question (e.g. Which order needs urgent fabric replenishment?)"
+                className={inputClass}
+              />
+              <button type="button" onClick={runAiBrief} disabled={aiLoading} className={btnTeal}>
+                {aiLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                Generate brief
+              </button>
+            </div>
+            {aiInsight && (
+              <div className="mt-4 p-4 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-700 leading-relaxed whitespace-pre-wrap">
+                {aiInsight}
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Inline Company Profile PDF Modal */}
       <Modal

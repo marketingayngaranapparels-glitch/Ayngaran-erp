@@ -590,15 +590,19 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
   if (denySupplier(req, res)) return;
   try {
     const scopedBuyer = getScopedBuyerId(req);
+    const isBuyerScoped = scopedBuyer !== null;
+    const rawQueryBuyerId = req.query.buyerId ? Number(req.query.buyerId) : null;
     const buyerIdFilter =
       scopedBuyer === 'none'
         ? -1
         : scopedBuyer !== null
           ? scopedBuyer
-          : req.query.buyerId
-            ? Number(req.query.buyerId)
+          : rawQueryBuyerId && Number.isInteger(rawQueryBuyerId) && rawQueryBuyerId > 0
+            ? rawQueryBuyerId
             : null;
-    const orderIdFilter = req.query.orderId ? Number(req.query.orderId) : null;
+    const rawOrderId = req.query.orderId ? Number(req.query.orderId) : null;
+    const orderIdFilter =
+      rawOrderId && Number.isInteger(rawOrderId) && rawOrderId > 0 ? rawOrderId : null;
     const stageFilter = typeof req.query.department === 'string' ? req.query.department : '';
     const fromDate = typeof req.query.fromDate === 'string' ? req.query.fromDate : '';
     const toDate = typeof req.query.toDate === 'string' ? req.query.toDate : '';
@@ -629,17 +633,19 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
       db.select().from(qualityInspections),
     ]);
 
-    const filteredOrders = allOrders.filter((o) => {
-      if (buyerIdFilter && o.buyerId !== buyerIdFilter) return false;
+    const buyerScopedOrders = buyerIdFilter
+      ? allOrders.filter((o) => o.buyerId === buyerIdFilter)
+      : allOrders;
+
+    const filteredOrders = buyerScopedOrders.filter((o) => {
       if (orderIdFilter && o.id !== orderIdFilter) return false;
       return true;
     });
     const orderIdSet = new Set(filteredOrders.map((o) => o.id));
+    const hasOrderScope = Boolean(orderIdFilter || buyerIdFilter);
 
     const filteredProd = allProdLogs.filter((p) => {
-      if (orderIdFilter || buyerIdFilter) {
-        if (!orderIdSet.has(p.orderId)) return false;
-      }
+      if (hasOrderScope && !orderIdSet.has(p.orderId)) return false;
       if (stageFilter && stageFilter !== 'All' && p.stage !== stageFilter) return false;
       if (fromDate && p.logDate < fromDate) return false;
       if (toDate && p.logDate > toDate) return false;
@@ -654,20 +660,33 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
       0,
     );
 
-    const fabricStockKg = allItems
-      .filter((i) => i.category === 'Raw Fabric' && i.unit === 'kg')
-      .reduce((sum, i) => sum + i.balanceQty, 0);
-    const trimsStockPcs = allItems
-      .filter((i) => i.category === 'Trims' || i.category === 'Accessories')
-      .reduce((sum, i) => sum + i.balanceQty, 0);
-    const lowStockAlerts = allItems.filter((i) => i.balanceQty <= i.minStockLevel);
+    const fabricStockKg = isBuyerScoped
+      ? 0
+      : allItems
+          .filter((i) => i.category === 'Raw Fabric' && i.unit === 'kg')
+          .reduce((sum, i) => sum + i.balanceQty, 0);
+    const trimsStockPcs = isBuyerScoped
+      ? 0
+      : allItems
+          .filter((i) => i.category === 'Trims' || i.category === 'Accessories')
+          .reduce((sum, i) => sum + i.balanceQty, 0);
+    const lowStockAlerts = isBuyerScoped
+      ? []
+      : allItems.filter((i) => i.balanceQty <= i.minStockLevel);
 
-    const pendingPos = allPos.filter(
-      (p) => !['GRN Received', 'Invoiced', 'Paid', 'Cancelled'].includes(p.status),
-    ).length;
-    const pendingSamples = allSamples.filter(
-      (s) => !['Approved', 'Rejected'].includes(s.approvalStatus),
-    ).length;
+    const pendingPos = allPos
+      .filter((p) => !hasOrderScope || (p.orderId !== null && orderIdSet.has(p.orderId)))
+      .filter((p) => !['GRN Received', 'Invoiced', 'Paid', 'Cancelled'].includes(p.status)).length;
+    const pendingSamples = allSamples
+      .filter((s) => {
+        if (!hasOrderScope) return true;
+        if (orderIdFilter) return s.orderId !== null && orderIdSet.has(s.orderId);
+        return (
+          (s.orderId !== null && orderIdSet.has(s.orderId)) ||
+          (buyerIdFilter !== null && s.buyerId === buyerIdFilter)
+        );
+      })
+      .filter((s) => !['Approved', 'Rejected'].includes(s.approvalStatus)).length;
 
     const totalOrderedQty = filteredOrders.reduce((s, o) => s + o.orderQty, 0) || 1;
     const sumStage = (stage: string) =>
@@ -678,43 +697,60 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
     const packedQty =
       sumStage('Packing') ||
       allShipments
-        .filter((sh) => (!orderIdFilter && !buyerIdFilter) || orderIdSet.has(sh.orderId))
+        .filter((sh) => !hasOrderScope || orderIdSet.has(sh.orderId))
         .reduce((s, sh) => s + sh.packedQty, 0);
 
-    const shipmentPendingQty = Math.max(0, totalOrderedQty - allShipments
-      .filter((sh) => sh.dispatchStatus === 'Dispatched' || sh.dispatchStatus === 'Delivered')
-      .filter((sh) => (!orderIdFilter && !buyerIdFilter) || orderIdSet.has(sh.orderId))
-      .reduce((s, sh) => s + sh.packedQty, 0));
+    const shipmentPendingQty = Math.max(
+      0,
+      filteredOrders.reduce((s, o) => s + o.orderQty, 0) -
+        allShipments
+          .filter((sh) => sh.dispatchStatus === 'Dispatched' || sh.dispatchStatus === 'Delivered')
+          .filter((sh) => !hasOrderScope || orderIdSet.has(sh.orderId))
+          .reduce((s, sh) => s + sh.packedQty, 0),
+    );
 
-    const supplierPayables = allFinance
-      .filter((f) => f.entryType === 'Supplier Bill' && f.paymentStatus !== 'Paid')
-      .reduce((s, f) => s + toInr(f.totalAmount, f.currency, f.exchangeRate), 0);
-    const supplierPaymentsMade = allFinance
-      .filter((f) => f.entryType === 'Supplier Payment')
-      .reduce((s, f) => s + toInr(f.totalAmount, f.currency, f.exchangeRate), 0);
+    const supplierPayables = isBuyerScoped
+      ? 0
+      : allFinance
+          .filter((f) => !hasOrderScope || (f.orderId !== null && orderIdSet.has(f.orderId)))
+          .filter((f) => f.entryType === 'Supplier Bill' && f.paymentStatus !== 'Paid')
+          .reduce((s, f) => s + toInr(f.totalAmount, f.currency, f.exchangeRate), 0);
+    const supplierPaymentsMade = isBuyerScoped
+      ? 0
+      : allFinance
+          .filter((f) => !hasOrderScope || (f.orderId !== null && orderIdSet.has(f.orderId)))
+          .filter((f) => f.entryType === 'Supplier Payment')
+          .reduce((s, f) => s + toInr(f.totalAmount, f.currency, f.exchangeRate), 0);
 
-    const buyerInvoiced = allFinance
+    const scopedFinance = hasOrderScope
+      ? allFinance.filter((f) => f.orderId !== null && orderIdSet.has(f.orderId))
+      : allFinance;
+
+    const buyerInvoiced = scopedFinance
       .filter((f) => f.entryType === 'Buyer Invoice')
       .reduce((s, f) => s + toInr(f.totalAmount, f.currency, f.exchangeRate), 0);
-    const buyerReceipts = allFinance
+    const buyerReceipts = scopedFinance
       .filter((f) => f.entryType === 'Buyer Receipt')
       .reduce((s, f) => s + toInr(f.totalAmount, f.currency, f.exchangeRate), 0);
 
-    const monthlySales = allFinance
+    const monthlySales = scopedFinance
       .filter((f) => f.entryType === 'Buyer Invoice')
       .filter((f) => (!fromDate || f.entryDate >= fromDate) && (!toDate || f.entryDate <= toDate))
       .reduce((s, f) => s + toInr(f.totalAmount, f.currency, f.exchangeRate), 0);
 
-    const monthlyPurchase = allPos
-      .filter((p) => p.status !== 'Cancelled')
-      .reduce((s, p) => s + toInr(p.totalAmount, p.currency), 0);
+    const monthlyPurchase = isBuyerScoped
+      ? 0
+      : allPos
+          .filter((p) => !hasOrderScope || (p.orderId !== null && orderIdSet.has(p.orderId)))
+          .filter((p) => p.status !== 'Cancelled')
+          .reduce((s, p) => s + toInr(p.totalAmount, p.currency), 0);
 
     const avgEfficiency =
       filteredProd.length > 0
         ? filteredProd.reduce((s, p) => s + p.efficiencyPct, 0) / filteredProd.length
         : 0;
 
-    // Order-wise profitability
+    // Order-wise profitability (cost/margin redacted for Buyer logins)
     const buyerMap = new Map(allBuyers.map((b) => [b.id, b.companyName]));
     const orderProfitability = filteredOrders.map((o) => {
       const revenueInr = toInr(o.orderQty * o.unitPrice, o.currency);
@@ -732,9 +768,9 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
         status: o.status,
         orderQty: o.orderQty,
         revenueInr: Math.round(revenueInr),
-        costInr: Math.round(estimatedCostInr),
-        profitInr: Math.round(profitInr),
-        marginPct: Number(marginPct.toFixed(1)),
+        costInr: isBuyerScoped ? 0 : Math.round(estimatedCostInr),
+        profitInr: isBuyerScoped ? 0 : Math.round(profitInr),
+        marginPct: isBuyerScoped ? 0 : Number(marginPct.toFixed(1)),
       };
     });
 
@@ -754,10 +790,17 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
       };
     });
 
+    const visibleBuyersList = isBuyerScoped
+      ? allBuyers.filter((b) => b.id === buyerIdFilter)
+      : allBuyers;
+    const openQualityCaps = allQuality
+      .filter((q) => !hasOrderScope || (q.orderId !== null && orderIdSet.has(q.orderId)))
+      .filter((q) => q.status === 'Open CAP' || q.status === 'Fail');
+
     res.json({
       kpis: {
-        activeBuyers: allBuyers.filter((b) => b.isActive).length,
-        totalSuppliers: allSuppliers.filter((s) => s.isActive).length,
+        activeBuyers: visibleBuyersList.filter((b) => b.isActive).length,
+        totalSuppliers: isBuyerScoped ? 0 : allSuppliers.filter((s) => s.isActive).length,
         runningOrders: runningOrders.length,
         totalOrderValueInr: Math.round(totalOrderValueInr),
         fabricStockKg: Number(fabricStockKg.toFixed(1)),
@@ -776,11 +819,16 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
         productionEfficiencyPct: Number(avgEfficiency.toFixed(1)),
       },
       lowStockAlerts: lowStockAlerts.slice(0, 6),
-      openQualityCaps: allQuality.filter((q) => q.status === 'Open CAP' || q.status === 'Fail'),
+      openQualityCaps,
       stageProgress,
       orderProfitability,
-      buyers: allBuyers.map((b) => ({ id: b.id, companyName: b.companyName })),
-      orders: allOrders.map((o) => ({ id: o.id, orderNo: o.orderNo, styleNumber: o.styleNumber })),
+      buyers: visibleBuyersList.map((b) => ({ id: b.id, companyName: b.companyName })),
+      orders: buyerScopedOrders.map((o) => ({
+        id: o.id,
+        buyerId: o.buyerId,
+        orderNo: o.orderNo,
+        styleNumber: o.styleNumber,
+      })),
     });
   } catch (err) {
     sendError(res, err, 'Failed to load dashboard metrics.');
@@ -5643,8 +5691,8 @@ app.post('/api/admin/users', requireAuth, async (req: AuthRequest, res) => {
             ? 'Merchandising'
             : 'Operations');
     const buyerId = role === 'Buyer' && body.buyerId ? Number(body.buyerId) : null;
-    if (role === 'Buyer' && buyerId !== null && (!Number.isInteger(buyerId) || buyerId <= 0)) {
-      res.status(400).json({ error: 'Invalid buyer selection.' });
+    if (role === 'Buyer' && (!buyerId || !Number.isInteger(buyerId) || buyerId <= 0)) {
+      res.status(400).json({ error: 'Please select a Buyer to link this Buyer Portal login.' });
       return;
     }
     const supplierId = role === 'Supplier' && body.supplierId ? Number(body.supplierId) : null;
@@ -5664,8 +5712,17 @@ app.post('/api/admin/users', requireAuth, async (req: AuthRequest, res) => {
       return;
     }
 
-    // Enforce 1 dedicated login per Buyer
+    // Enforce 1 dedicated login per Buyer and verify buyer exists
     if (role === 'Buyer' && buyerId) {
+      const [buyerExists] = await db
+        .select({ id: buyers.id })
+        .from(buyers)
+        .where(eq(buyers.id, buyerId))
+        .limit(1);
+      if (!buyerExists) {
+        res.status(400).json({ error: 'Selected buyer does not exist.' });
+        return;
+      }
       const existingForBuyer = await db
         .select({ id: users.id, username: users.username })
         .from(users)
@@ -5994,7 +6051,20 @@ app.put('/api/admin/users/:id', requireAuth, async (req: AuthRequest, res) => {
           : existing.buyerId
         : null;
 
-    if (nextRole === 'Buyer' && nextBuyerId) {
+    if (nextRole === 'Buyer') {
+      if (!nextBuyerId || !Number.isInteger(nextBuyerId) || nextBuyerId <= 0) {
+        res.status(400).json({ error: 'Please select a Buyer to link this Buyer Portal login.' });
+        return;
+      }
+      const [buyerExists] = await db
+        .select({ id: buyers.id })
+        .from(buyers)
+        .where(eq(buyers.id, nextBuyerId))
+        .limit(1);
+      if (!buyerExists) {
+        res.status(400).json({ error: 'Selected buyer does not exist.' });
+        return;
+      }
       const dupBuyer = await db
         .select({ id: users.id, username: users.username })
         .from(users)

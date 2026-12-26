@@ -147,17 +147,20 @@ export function OrdersView({
   canCreate,
   canEdit,
   canDelete,
+  isBuyer = false,
   onOpenCosting,
 }: {
   canCreate: boolean;
   canEdit: boolean;
   canDelete: boolean;
+  isBuyer?: boolean;
   onOpenCosting?: (buyerId: number, orderId: number) => void;
 }) {
   const [orders, setOrders] = useState<OrderRow[]>([]);
   const [buyers, setBuyers] = useState<BuyerSummary[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierSummary[]>([]);
   const [search, setSearch] = useState('');
+  const [buyerFilter, setBuyerFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('All');
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -696,6 +699,7 @@ export function OrdersView({
   }
 
   const filtered = orders.filter((o) => {
+    if (buyerFilter !== 'ALL' && String(o.buyerId) !== buyerFilter) return false;
     if (statusFilter !== 'All' && o.status !== statusFilter) return false;
     const q = search.toLowerCase();
     return (
@@ -796,27 +800,76 @@ export function OrdersView({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[220px] max-w-md">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search order no, buyer PO, style, buyer..."
-            className={`${inputClass} pl-9`}
-          />
+      <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2.5">
+        {!isBuyer && buyers.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setBuyerFilter('ALL')}
+              className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+                buyerFilter === 'ALL'
+                  ? 'bg-[#0F223D] text-white border-[#0F223D]'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              All Buyers ({orders.length})
+            </button>
+            {buyers.map((b) => {
+              const count = orders.filter((o) => o.buyerId === b.id).length;
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => setBuyerFilter(String(b.id))}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+                    buyerFilter === String(b.id)
+                      ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-teal-50'
+                  }`}
+                >
+                  {b.companyName} ({count})
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative flex-1 min-w-[220px] max-w-md">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search order no, buyer PO, style, buyer..."
+              className={`${inputClass} pl-9`}
+            />
+          </div>
+          {!isBuyer && (
+            <select
+              value={buyerFilter}
+              onChange={(e) => setBuyerFilter(e.target.value)}
+              className={`${selectClass} w-52`}
+              aria-label="Filter orders by buyer"
+            >
+              <option value="ALL">All buyers</option>
+              {buyers.map((b) => (
+                <option key={b.id} value={String(b.id)}>
+                  {b.companyName}
+                </option>
+              ))}
+            </select>
+          )}
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className={`${selectClass} w-44`}
+          >
+            <option value="All">All statuses</option>
+            {ORDER_STATUSES.map((st) => (
+              <option key={st}>{st}</option>
+            ))}
+          </select>
         </div>
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className={`${selectClass} w-44`}
-        >
-          <option value="All">All statuses</option>
-          {ORDER_STATUSES.map((st) => (
-            <option key={st}>{st}</option>
-          ))}
-        </select>
       </div>
 
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">

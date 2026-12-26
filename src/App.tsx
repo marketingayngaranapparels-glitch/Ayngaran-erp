@@ -110,10 +110,16 @@ export default function App() {
       }}
     >
       {activeModule === 'dashboard' && (
-        <DashboardView onNavigate={(k) => setActiveModule(k as NavModuleKey)} />
+        <DashboardView
+          onNavigate={(k) => setActiveModule(k as NavModuleKey)}
+          isBuyer={erpUser.role === 'Buyer'}
+        />
       )}
       {activeModule === 'onhand' && (
-        <OnHandBuyerStatusView onNavigate={(k) => setActiveModule(k as NavModuleKey)} />
+        <OnHandBuyerStatusView
+          onNavigate={(k) => setActiveModule(k as NavModuleKey)}
+          isBuyer={erpUser.role === 'Buyer'}
+        />
       )}
       {activeModule === 'buyers' && (
         <BuyersView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
@@ -126,6 +132,7 @@ export default function App() {
           canCreate={p.canCreate}
           canEdit={p.canEdit}
           canDelete={p.canDelete}
+          isBuyer={erpUser.role === 'Buyer'}
           onOpenCosting={(bId, oId) => {
             setCostingTarget({ buyerId: bId, orderId: oId });
             setActiveModule('costing');

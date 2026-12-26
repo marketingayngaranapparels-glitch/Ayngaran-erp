@@ -150,8 +150,10 @@ function daysUntil(dateStr: string): number | null {
 
 export function OnHandBuyerStatusView({
   onNavigate,
+  isBuyer = false,
 }: {
   onNavigate: (moduleKey: ModuleKey) => void;
+  isBuyer?: boolean;
 }) {
   const [data, setData] = useState<OnHandResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -358,8 +360,13 @@ export function OnHandBuyerStatusView({
               className={`${inputClass} pl-8`}
             />
           </div>
-          <select value={buyerFilter} onChange={(e) => setBuyerFilter(e.target.value)} className={selectClass}>
-            <option value="">All buyers</option>
+          <select
+            value={isBuyer ? String(data?.buyers[0]?.buyerId ?? '') : buyerFilter}
+            disabled={isBuyer}
+            onChange={(e) => setBuyerFilter(e.target.value)}
+            className={`${selectClass} ${isBuyer ? 'bg-slate-50 text-slate-700 cursor-not-allowed' : ''}`}
+          >
+            {!isBuyer && <option value="">All buyers</option>}
             {(data?.buyers ?? []).map((b) => (
               <option key={b.buyerId} value={b.buyerId}>
                 {b.companyName} ({b.onHandOrders} on-hand)
@@ -389,15 +396,17 @@ export function OnHandBuyerStatusView({
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
           <div className="flex items-center gap-4 text-xs text-slate-600">
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={showEmptyBuyers}
-                onChange={(e) => setShowEmptyBuyers(e.target.checked)}
-                className="accent-[#0F766E] w-3.5 h-3.5"
-              />
-              Show buyers with 0 matching orders
-            </label>
+            {!isBuyer && (
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showEmptyBuyers}
+                  onChange={(e) => setShowEmptyBuyers(e.target.checked)}
+                  className="accent-[#0F766E] w-3.5 h-3.5"
+                />
+                Show buyers with 0 matching orders
+              </label>
+            )}
             <span className="hidden sm:inline text-slate-400">
               Pending: <strong className="text-slate-700">{t?.pendingSamples ?? 0}</strong> samples ·{' '}
               <strong className="text-slate-700">{t?.pendingTrims ?? 0}</strong> trims ·{' '}

@@ -1226,18 +1226,37 @@ export function CostingView({
           <div className="flex items-center gap-2">
             <select
               value={orderFilter}
+              disabled={buyerFilter === 'ALL'}
               onChange={(e) => setOrderFilter(e.target.value)}
-              className="h-8 px-2.5 rounded-md border border-slate-200 text-xs bg-slate-50 text-slate-800"
+              className={`h-8 px-2.5 rounded-md border border-slate-200 text-xs ${
+                buyerFilter === 'ALL'
+                  ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                  : 'bg-slate-50 text-slate-800'
+              }`}
               aria-label="Filter by buyer order"
             >
-              <option value="ALL">All Orders</option>
-              {orders
-                .filter((o) => buyerFilter === 'ALL' || String(o.buyerId) === buyerFilter)
-                .map((o) => (
-                  <option key={o.id} value={String(o.id)}>
-                    {o.orderNo} · {o.styleNumber}
-                  </option>
-                ))}
+              {buyerFilter === 'ALL' ? (
+                <option value="ALL">Select a buyer first</option>
+              ) : (() => {
+                const buyerOrders = orders.filter((o) => String(o.buyerId) === buyerFilter);
+                if (buyerOrders.length === 0) {
+                  return <option value="ALL">No orders entered</option>;
+                }
+                return (
+                  <>
+                    <option value="ALL">
+                      {buyerOrders.length === 1
+                        ? `All Orders (${buyerOrders[0].orderNo})`
+                        : `All Buyer Orders (${buyerOrders.length})`}
+                    </option>
+                    {buyerOrders.map((o) => (
+                      <option key={o.id} value={String(o.id)}>
+                        {o.orderNo} · {o.styleNumber}
+                      </option>
+                    ))}
+                  </>
+                );
+              })()}
             </select>
             {canCreate && buyerFilter !== 'ALL' && (
               <button
@@ -1619,8 +1638,9 @@ export function CostingView({
                 <FormField label="2. Buyer Order (Auto-Fetch)">
                   <div className="flex gap-1.5">
                     <select
-                      className={selectClass}
+                      className={`${selectClass} ${!buyerId ? 'bg-slate-50 text-slate-400 cursor-not-allowed' : ''}`}
                       value={orderId}
+                      disabled={!buyerId}
                       onChange={(e) => {
                         const id = e.target.value;
                         setOrderId(id);
@@ -1631,14 +1651,24 @@ export function CostingView({
                         }
                       }}
                     >
-                      <option value="">Select buyer order…</option>
-                      {orders
-                        .filter((o) => !buyerId || String(o.buyerId) === buyerId)
-                        .map((o) => (
-                          <option key={o.id} value={String(o.id)}>
-                            {o.orderNo} · {o.styleNumber} ({o.orderQty} pcs)
-                          </option>
-                        ))}
+                      {!buyerId ? (
+                        <option value="">Select a buyer first…</option>
+                      ) : (() => {
+                        const buyerOrders = orders.filter((o) => String(o.buyerId) === buyerId);
+                        if (buyerOrders.length === 0) {
+                          return <option value="">No orders entered for this buyer</option>;
+                        }
+                        return (
+                          <>
+                            <option value="">Select buyer order…</option>
+                            {buyerOrders.map((o) => (
+                              <option key={o.id} value={String(o.id)}>
+                                {o.orderNo} · {o.styleNumber} ({o.orderQty} pcs)
+                              </option>
+                            ))}
+                          </>
+                        );
+                      })()}
                     </select>
                     {orderId && (
                       <button
