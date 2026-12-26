@@ -23,6 +23,7 @@ import {
   jobWorkChallans,
   masterRecords,
   ocrDocuments,
+  orderBudgetSheets,
   orderClosures,
   orderItems,
   orders,
@@ -2651,12 +2652,93 @@ function isSupplierBillType(entryType = ''): boolean {
   return t.includes('supplier bill') || t.includes('purchase invoice') || t.includes('supplier invoice');
 }
 
+interface BudgetSheetLine {
+  key: string;
+  bucket: CostBucketKey;
+  group: 'Fabric' | 'Fabric Process' | 'Trims' | 'Print & Emb' | 'CMT / Process' | 'Other';
+  label: string;
+  unit: 'kg' | 'pc';
+  costingRate: number;
+  costingQty: number;
+  costingAmountInr: number;
+  fixedRate: number;
+  fixedQty: number;
+  fixedBudgetInr: number;
+  remarks: string;
+}
+
+const VALID_BUDGET_BUCKETS = new Set<CostBucketKey>(['fabric', 'trims', 'printing', 'mfg', 'other']);
+const VALID_BUDGET_GROUPS = new Set<BudgetSheetLine['group']>([
+  'Fabric',
+  'Fabric Process',
+  'Trims',
+  'Print & Emb',
+  'CMT / Process',
+  'Other',
+]);
+
+function sanitizeBudgetSheetLines(raw: unknown): BudgetSheetLine[] {
+  let list: unknown[] = [];
+  if (typeof raw === 'string') {
+    list = safeJsonParse<unknown[]>(raw, []);
+  } else if (Array.isArray(raw)) {
+    list = raw;
+  }
+  const out: BudgetSheetLine[] = [];
+  const usedKeys = new Set<string>();
+  for (let i = 0; i < list.length; i++) {
+    const r = (list[i] ?? {}) as Record<string, unknown>;
+    const label = String(r.label ?? '').trim();
+    if (!label) continue;
+    const rawBucket = String(r.bucket ?? 'other') as CostBucketKey;
+    const bucket: CostBucketKey = VALID_BUDGET_BUCKETS.has(rawBucket) ? rawBucket : 'other';
+    const rawGroup = String(r.group ?? 'Other') as BudgetSheetLine['group'];
+    const group: BudgetSheetLine['group'] = VALID_BUDGET_GROUPS.has(rawGroup)
+      ? rawGroup
+      : bucket === 'fabric'
+        ? 'Fabric'
+        : bucket === 'trims'
+          ? 'Trims'
+          : bucket === 'printing'
+            ? 'Print & Emb'
+            : bucket === 'mfg'
+              ? 'CMT / Process'
+              : 'Other';
+    const unit: 'kg' | 'pc' = String(r.unit ?? 'pc').toLowerCase() === 'kg' ? 'kg' : 'pc';
+    const fixedQty = Math.max(0, Number(r.fixedQty ?? 0) || 0);
+    const fixedRate = Math.max(0, Number(r.fixedRate ?? 0) || 0);
+    const computedAmt = Number((fixedQty * fixedRate).toFixed(2));
+    const fixedBudgetInr =
+      fixedQty > 0 && fixedRate > 0
+        ? computedAmt
+        : Math.max(0, Number(r.fixedBudgetInr ?? 0) || 0);
+    let key = String(r.key ?? '').trim() || `bline_${i}_${label.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 24)}`;
+    if (usedKeys.has(key)) key = `${key}_${i}`;
+    usedKeys.add(key);
+    out.push({
+      key,
+      bucket,
+      group,
+      label,
+      unit,
+      costingRate: Number(r.costingRate ?? 0) || 0,
+      costingQty: Number(r.costingQty ?? 0) || 0,
+      costingAmountInr: Number(r.costingAmountInr ?? 0) || 0,
+      fixedRate: Number(fixedRate.toFixed(4)),
+      fixedQty: Number(fixedQty.toFixed(3)),
+      fixedBudgetInr: Number(fixedBudgetInr.toFixed(2)),
+      remarks: String(r.remarks ?? ''),
+    });
+  }
+  return out;
+}
+
 async function getOrderCostBudget(
   orderId: number,
   excludePoId?: number,
   excludeFinanceId?: number,
 ) {
-  const [allOrderCostings, orderPos, orderFin, orderRows, orderTrims] = await Promise.all([
+  const [allOrderCostings, orderPos, orderFin, orderRows, orderTrims, budgetSheetRows] = await Promise.all([
     db
       .select()
       .from(costingSheets)
@@ -2666,12 +2748,16 @@ async function getOrderCostBudget(
     db.select().from(financeTransactions).where(eq(financeTransactions.orderId, orderId)),
     db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
     db.select().from(trimsApprovals).where(eq(trimsApprovals.orderId, orderId)),
+    db.select().from(orderBudgetSheets).where(eq(orderBudgetSheets.orderId, orderId)).limit(1),
   ]);
 
   const orderRow = orderRows[0] ?? null;
   // Prioritize Approved / Locked costing sheet; fall back to latest SAVED costing sheet for this exact order.
   const lockedSheet = allOrderCostings.find((c) => c.status === 'Approved' || c.isLocked) ?? null;
   const fixed = lockedSheet ?? allOrderCostings[0] ?? null;
+  const budgetSheet = budgetSheetRows[0] ?? null;
+  const customLines = budgetSheet ? sanitizeBudgetSheetLines(budgetSheet.linesJson) : [];
+  const useCustomBudgetSheet = Boolean(budgetSheet && customLines.length > 0);
 
   const zeroBuckets = () => ({ fabric: 0, trims: 0, printing: 0, mfg: 0, other: 0, total: 0 });
   const committedPos = zeroBuckets();
@@ -2679,7 +2765,21 @@ async function getOrderCostBudget(
 
   const fxCosting = fixed ? toInr(1, fixed.currency) : 1;
   const qty = fixed ? Math.max(fixed.orderQty || orderRow?.orderQty || 0, 1) : Math.max(orderRow?.orderQty || 0, 0);
-  const lineCaps = fixed ? buildCostingLineCaps(fixed, qty, fxCosting) : [];
+  const lineCaps = useCustomBudgetSheet
+    ? customLines.map((l) => ({
+        key: l.key,
+        bucket: l.bucket,
+        group: l.group,
+        label: l.label,
+        unit: l.unit,
+        fixedRate: l.fixedRate,
+        rateNote: l.remarks || 'Fixed Budget Sheet',
+        fixedQty: l.fixedQty,
+        fixedBudgetInr: l.fixedBudgetInr,
+      }))
+    : fixed
+      ? buildCostingLineCaps(fixed, qty, fxCosting)
+      : [];
   const capMap = new Map(lineCaps.map((c) => [c.key, c]));
 
   const pendingApprovalPos: Array<{
@@ -2742,11 +2842,12 @@ async function getOrderCostBudget(
     billedFinanceInr += toInr(tx.baseAmount > 0 ? tx.baseAmount : tx.totalAmount, tx.currency, tx.exchangeRate);
   }
 
-  if (!fixed) {
+  if (!fixed && !useCustomBudgetSheet) {
     return {
       hasFixedCost: false,
       costingStatus: '',
       costingVersionLabel: '',
+      budgetSource: 'none' as const,
       order: orderRow,
       trimsApprovals: orderTrims,
       costingId: null,
@@ -2769,16 +2870,33 @@ async function getOrderCostBudget(
     };
   }
 
-  const isLocked = Boolean(fixed.isLocked || fixed.status === 'Approved');
-  const costingVersionLabel = `Rev ${fixed.versionNo}${isLocked ? ' · Locked' : ' · Saved'}`;
-  const budgets = {
-    fabric: Number(toInr(fixed.fabricTotal * qty, fixed.currency).toFixed(2)),
-    trims: Number(toInr(fixed.trimsTotal * qty, fixed.currency).toFixed(2)),
-    printing: Number(toInr(fixed.printingTotal * qty, fixed.currency).toFixed(2)),
-    mfg: Number(toInr(fixed.manufacturingTotal * qty, fixed.currency).toFixed(2)),
-    other: Number(toInr(fixed.otherTotal * qty, fixed.currency).toFixed(2)),
-    total: Number(toInr(fixed.totalProductionCost * qty, fixed.currency).toFixed(2)),
-  };
+  const isLocked = useCustomBudgetSheet
+    ? Boolean(budgetSheet!.isLocked || budgetSheet!.status === 'Fixed')
+    : Boolean(fixed!.isLocked || fixed!.status === 'Approved');
+  const costingVersionLabel = useCustomBudgetSheet
+    ? `Fixed Budget Sheet${isLocked ? ' · Locked' : ' · Draft'}`
+    : `Rev ${fixed!.versionNo}${isLocked ? ' · Locked' : ' · Saved'}`;
+
+  const budgets = zeroBuckets();
+  if (useCustomBudgetSheet) {
+    for (const l of customLines) {
+      budgets[l.bucket] += l.fixedBudgetInr;
+      budgets.total += l.fixedBudgetInr;
+    }
+    budgets.fabric = Number(budgets.fabric.toFixed(2));
+    budgets.trims = Number(budgets.trims.toFixed(2));
+    budgets.printing = Number(budgets.printing.toFixed(2));
+    budgets.mfg = Number(budgets.mfg.toFixed(2));
+    budgets.other = Number(budgets.other.toFixed(2));
+    budgets.total = Number(budgets.total.toFixed(2));
+  } else {
+    budgets.fabric = Number(toInr(fixed!.fabricTotal * qty, fixed!.currency).toFixed(2));
+    budgets.trims = Number(toInr(fixed!.trimsTotal * qty, fixed!.currency).toFixed(2));
+    budgets.printing = Number(toInr(fixed!.printingTotal * qty, fixed!.currency).toFixed(2));
+    budgets.mfg = Number(toInr(fixed!.manufacturingTotal * qty, fixed!.currency).toFixed(2));
+    budgets.other = Number(toInr(fixed!.otherTotal * qty, fixed!.currency).toFixed(2));
+    budgets.total = Number(toInr(fixed!.totalProductionCost * qty, fixed!.currency).toFixed(2));
+  }
 
   // Ensure line-level direct cost budgets don't silently exceed summary total when template differs slightly
   const roundedCommitted = {
@@ -2825,18 +2943,19 @@ async function getOrderCostBudget(
 
   return {
     hasFixedCost: true,
-    costingStatus: fixed.status,
+    costingStatus: useCustomBudgetSheet ? budgetSheet!.status : fixed!.status,
     costingVersionLabel,
+    budgetSource: useCustomBudgetSheet ? ('budget_sheet' as const) : ('costing' as const),
     order: orderRow,
     trimsApprovals: orderTrims,
-    costingId: fixed.id,
-    styleNumber: fixed.styleNumber,
-    versionNo: fixed.versionNo,
-    currency: fixed.currency,
+    costingId: fixed?.id ?? null,
+    styleNumber: fixed?.styleNumber ?? orderRow?.styleNumber ?? '',
+    versionNo: fixed?.versionNo ?? null,
+    currency: useCustomBudgetSheet ? 'INR' : fixed!.currency,
     orderQty: qty,
     isLocked,
-    approvedBy: fixed.approvedBy,
-    approvedAt: fixed.approvedAt,
+    approvedBy: useCustomBudgetSheet ? budgetSheet!.fixedBy : fixed!.approvedBy,
+    approvedAt: useCustomBudgetSheet ? budgetSheet!.fixedAt : fixed!.approvedAt,
     budgets,
     committedPos: roundedCommitted,
     committedByLine,
@@ -2868,7 +2987,7 @@ app.get('/api/costing/order-budget/:orderId', requireAuth, async (req: AuthReque
 app.get('/api/budgets/overview', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
-    const [allOrds, allBuyers, allCostings] = await Promise.all([
+    const [allOrds, allBuyers, allCostings, allBudgetSheets] = await Promise.all([
       db.select().from(orders).orderBy(desc(orders.id)),
       db.select({ id: buyers.id, companyName: buyers.companyName }).from(buyers),
       db
@@ -2880,8 +2999,10 @@ app.get('/api/budgets/overview', requireAuth, async (req: AuthRequest, res) => {
           isLocked: costingSheets.isLocked,
         })
         .from(costingSheets),
+      db.select().from(orderBudgetSheets),
     ]);
     const buyerMap = new Map(allBuyers.map((b) => [b.id, b.companyName]));
+    const bsMap = new Map(allBudgetSheets.map((bs) => [bs.orderId, bs]));
 
     const rows = await Promise.all(
       allOrds.map(async (ord) => {
@@ -2891,6 +3012,7 @@ app.get('/api/budgets/overview', requireAuth, async (req: AuthRequest, res) => {
           .sort((a, c) => (c.versionNo || 0) - (a.versionNo || 0) || c.id - a.id);
         const locked = ordCostings.find((c) => c.isLocked || c.status === 'Approved');
         const activeCosting = locked ?? ordCostings[0] ?? null;
+        const bs = bsMap.get(ord.id) ?? null;
         const fixedTotalInr = b.budgets.total;
         const committedPoInr = b.committedPos.total;
         const remainingInr = b.remainingForPo.total;
@@ -2908,9 +3030,14 @@ app.get('/api/budgets/overview', requireAuth, async (req: AuthRequest, res) => {
           orderStatus: ord.status,
           costingId: activeCosting?.id ?? null,
           hasFixedCost: b.hasFixedCost,
+          hasBudgetSheet: Boolean(bs),
+          budgetSheetStatus: bs?.status ?? '',
+          budgetSheetLocked: Boolean(bs?.isLocked || bs?.status === 'Fixed'),
+          budgetSource: b.budgetSource ?? 'none',
+          budgetLineCount: (b.lineCaps ?? []).length,
           costingStatus: b.costingStatus ?? activeCosting?.status ?? 'No Costing',
           costingVersionLabel: b.costingVersionLabel ?? (activeCosting ? `Rev v${activeCosting.versionNo}` : ''),
-          isLocked: Boolean(b.isLocked || activeCosting?.isLocked),
+          isLocked: Boolean(b.isLocked),
           approvedBy: b.approvedBy ?? '',
           approvedAt: b.approvedAt ?? '',
           fixedTotalInr,
@@ -2929,6 +3056,228 @@ app.get('/api/budgets/overview', requireAuth, async (req: AuthRequest, res) => {
     res.json({ rows });
   } catch (err) {
     sendError(res, err, 'Failed to load budget fixing overview.');
+  }
+});
+
+// ================= SEPARATE ORDER-WISE FIXED BUDGET SHEET APIs =================
+app.get('/api/budget-sheets/:orderId', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const orderId = Number(req.params.orderId);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      res.status(400).json({ error: 'Invalid order ID.' });
+      return;
+    }
+    const [ordRows, existingSheets, allCostings] = await Promise.all([
+      db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
+      db.select().from(orderBudgetSheets).where(eq(orderBudgetSheets.orderId, orderId)).limit(1),
+      db
+        .select()
+        .from(costingSheets)
+        .where(eq(costingSheets.orderId, orderId))
+        .orderBy(desc(costingSheets.versionNo), desc(costingSheets.id)),
+    ]);
+    const ord = ordRows[0];
+    if (!ord) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const lockedCost = allCostings.find((c) => c.isLocked || c.status === 'Approved') ?? allCostings[0] ?? null;
+    const fx = lockedCost ? toInr(1, lockedCost.currency) : 1;
+    const qty = lockedCost ? Math.max(lockedCost.orderQty || ord.orderQty || 0, 1) : Math.max(ord.orderQty || 0, 1);
+    const costingRefCaps = lockedCost ? buildCostingLineCaps(lockedCost, qty, fx) : [];
+    const costingRefLines: BudgetSheetLine[] = costingRefCaps.map((c) => ({
+      key: c.key,
+      bucket: c.bucket,
+      group: c.group,
+      label: c.label,
+      unit: c.unit,
+      costingRate: c.fixedRate,
+      costingQty: c.fixedQty,
+      costingAmountInr: c.fixedBudgetInr,
+      fixedRate: c.fixedRate,
+      fixedQty: c.fixedQty,
+      fixedBudgetInr: c.fixedBudgetInr,
+      remarks: '',
+    }));
+
+    const sheet = existingSheets[0] ?? null;
+    res.json({
+      order: ord,
+      sourceCosting: lockedCost
+        ? {
+            id: lockedCost.id,
+            versionNo: lockedCost.versionNo,
+            status: lockedCost.status,
+            isLocked: lockedCost.isLocked,
+            styleNumber: lockedCost.styleNumber,
+          }
+        : null,
+      budgetSheet: sheet
+        ? {
+            ...sheet,
+            lines: sanitizeBudgetSheetLines(sheet.linesJson),
+          }
+        : null,
+      costingRefLines,
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to load fixed budget sheet.');
+  }
+});
+
+app.put('/api/budget-sheets/:orderId', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'budget', 'canEdit'))) return;
+  try {
+    const orderId = Number(req.params.orderId);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      res.status(400).json({ error: 'Invalid order ID.' });
+      return;
+    }
+    const existing = await db.select().from(orderBudgetSheets).where(eq(orderBudgetSheets.orderId, orderId)).limit(1);
+    if (existing[0]?.isLocked && req.erpUser?.role !== 'Managing Director') {
+      res.status(403).json({ error: 'This Fixed Budget Sheet is locked. Only Managing Director / Admin can unlock or modify it.' });
+      return;
+    }
+
+    const lines = sanitizeBudgetSheetLines(req.body?.lines ?? []);
+    if (!lines.length) {
+      res.status(400).json({ error: 'Please include at least one fabric, trim, or process line item.' });
+      return;
+    }
+    const totalBudgetInr = Number(lines.reduce((s, l) => s + l.fixedBudgetInr, 0).toFixed(2));
+    const sourceCostingId = req.body?.sourceCostingId ? Number(req.body.sourceCostingId) : existing[0]?.sourceCostingId ?? null;
+    const sourceCostingRev = String(req.body?.sourceCostingRev ?? existing[0]?.sourceCostingRev ?? '');
+    const remarks = String(req.body?.remarks ?? existing[0]?.remarks ?? '');
+
+    if (existing[0]) {
+      const [updated] = await db
+        .update(orderBudgetSheets)
+        .set({
+          sourceCostingId,
+          sourceCostingRev,
+          linesJson: JSON.stringify(lines),
+          totalBudgetInr,
+          remarks,
+          updatedBy: req.erpUser?.email ?? '',
+          updatedAt: new Date(),
+        })
+        .where(eq(orderBudgetSheets.id, existing[0].id))
+        .returning();
+      await logActivity(req, 'budget', 'UPDATE', 'order_budget_sheet', updated.id, `Order #${orderId} · ${lines.length} lines · ₹${totalBudgetInr}`);
+      res.json({ ...updated, lines });
+    } else {
+      const [created] = await db
+        .insert(orderBudgetSheets)
+        .values({
+          orderId,
+          sourceCostingId,
+          sourceCostingRev,
+          linesJson: JSON.stringify(lines),
+          totalBudgetInr,
+          status: 'Draft',
+          isLocked: false,
+          remarks,
+          updatedBy: req.erpUser?.email ?? '',
+        })
+        .returning();
+      await logActivity(req, 'budget', 'CREATE', 'order_budget_sheet', created.id, `Order #${orderId} · ${lines.length} lines · ₹${totalBudgetInr}`);
+      res.status(201).json({ ...created, lines });
+    }
+  } catch (err) {
+    sendError(res, err, 'Failed to save fixed budget sheet.');
+  }
+});
+
+app.post('/api/budget-sheets/:orderId/fix', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'budget', 'canApprove'))) return;
+  try {
+    const orderId = Number(req.params.orderId);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      res.status(400).json({ error: 'Invalid order ID.' });
+      return;
+    }
+    const [existing] = await db.select().from(orderBudgetSheets).where(eq(orderBudgetSheets.orderId, orderId)).limit(1);
+    const incomingLines = req.body?.lines ? sanitizeBudgetSheetLines(req.body.lines) : null;
+    const finalLines = incomingLines && incomingLines.length > 0
+      ? incomingLines
+      : existing
+        ? sanitizeBudgetSheetLines(existing.linesJson)
+        : [];
+    if (!finalLines.length) {
+      res.status(400).json({ error: 'Add or load at least one line item before fixing this budget.' });
+      return;
+    }
+    const totalBudgetInr = Number(finalLines.reduce((s, l) => s + l.fixedBudgetInr, 0).toFixed(2));
+    const fixedBy = req.erpUser?.fullName || req.erpUser?.email || 'Admin';
+    const fixedAt = new Date().toISOString();
+
+    if (existing) {
+      const [updated] = await db
+        .update(orderBudgetSheets)
+        .set({
+          sourceCostingId: req.body?.sourceCostingId ? Number(req.body.sourceCostingId) : existing.sourceCostingId,
+          sourceCostingRev: String(req.body?.sourceCostingRev ?? existing.sourceCostingRev),
+          linesJson: JSON.stringify(finalLines),
+          totalBudgetInr,
+          status: 'Fixed',
+          isLocked: true,
+          fixedBy,
+          fixedAt,
+          remarks: String(req.body?.remarks ?? existing.remarks),
+          updatedBy: req.erpUser?.email ?? '',
+          updatedAt: new Date(),
+        })
+        .where(eq(orderBudgetSheets.id, existing.id))
+        .returning();
+      await logActivity(req, 'budget', 'APPROVE', 'order_budget_sheet', updated.id, `Fixed & Locked Order #${orderId} · ${finalLines.length} lines · ₹${totalBudgetInr}`);
+      res.json({ ...updated, lines: finalLines });
+    } else {
+      const [created] = await db
+        .insert(orderBudgetSheets)
+        .values({
+          orderId,
+          sourceCostingId: req.body?.sourceCostingId ? Number(req.body.sourceCostingId) : null,
+          sourceCostingRev: String(req.body?.sourceCostingRev ?? ''),
+          linesJson: JSON.stringify(finalLines),
+          totalBudgetInr,
+          status: 'Fixed',
+          isLocked: true,
+          fixedBy,
+          fixedAt,
+          remarks: String(req.body?.remarks ?? ''),
+          updatedBy: req.erpUser?.email ?? '',
+        })
+        .returning();
+      await logActivity(req, 'budget', 'APPROVE', 'order_budget_sheet', created.id, `Fixed & Locked Order #${orderId} · ${finalLines.length} lines · ₹${totalBudgetInr}`);
+      res.status(201).json({ ...created, lines: finalLines });
+    }
+  } catch (err) {
+    sendError(res, err, 'Failed to fix and lock budget sheet.');
+  }
+});
+
+app.post('/api/budget-sheets/:orderId/unlock', requireAuth, async (req: AuthRequest, res) => {
+  if (req.erpUser?.role !== 'Managing Director') {
+    res.status(403).json({ error: 'Only Managing Director / Admin can unlock a Fixed Budget Sheet.' });
+    return;
+  }
+  try {
+    const orderId = Number(req.params.orderId);
+    const [existing] = await db.select().from(orderBudgetSheets).where(eq(orderBudgetSheets.orderId, orderId)).limit(1);
+    if (!existing) {
+      res.status(404).json({ error: 'Fixed budget sheet not found.' });
+      return;
+    }
+    const [updated] = await db
+      .update(orderBudgetSheets)
+      .set({ status: 'Draft', isLocked: false, updatedBy: req.erpUser?.email ?? '', updatedAt: new Date() })
+      .where(eq(orderBudgetSheets.id, existing.id))
+      .returning();
+    await logActivity(req, 'budget', 'UNLOCK', 'order_budget_sheet', updated.id, `Unlocked Fixed Budget Sheet for Order #${orderId}`);
+    res.json({ ...updated, lines: sanitizeBudgetSheetLines(updated.linesJson) });
+  } catch (err) {
+    sendError(res, err, 'Failed to unlock fixed budget sheet.');
   }
 });
 

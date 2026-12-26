@@ -711,3 +711,25 @@ export const grnReceipts = pgTable('grn_receipts', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+// ================= SEPARATE ORDER-WISE FIXED BUDGET SHEETS =================
+export const orderBudgetSheets = pgTable('order_budget_sheets', {
+  id: serial('id').primaryKey(),
+  orderId: integer('order_id')
+    .references(() => orders.id, { onDelete: 'cascade' })
+    .notNull()
+    .unique(),
+  sourceCostingId: integer('source_costing_id').references(() => costingSheets.id, { onDelete: 'set null' }),
+  sourceCostingRev: text('source_costing_rev').notNull().default(''),
+  linesJson: text('lines_json').notNull().default('[]'),
+  totalBudgetInr: doublePrecision('total_budget_inr').notNull().default(0),
+  status: text('status').notNull().default('Draft'),
+  isLocked: boolean('is_locked').notNull().default(false),
+  fixedBy: text('fixed_by').notNull().default(''),
+  fixedAt: text('fixed_at').notNull().default(''),
+  remarks: text('remarks').notNull().default(''),
+  updatedBy: text('updated_by').notNull().default(''),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+

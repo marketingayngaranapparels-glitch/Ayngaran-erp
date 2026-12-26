@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ClipboardCopy,
   FileDown,
   FileText,
   GitBranch,
   Loader2,
   Lock,
+  Plus,
   RefreshCw,
   Save,
   ShieldAlert,
+  Trash2,
   Unlock,
   Upload,
 } from 'lucide-react';
@@ -30,12 +33,83 @@ import {
   KpiCard,
   PageHeader,
   StatusText,
-  btnPrimary,
   btnSecondary,
   btnTeal,
   inputClass,
   selectClass,
 } from '../ui/Primitives.tsx';
+
+type BudgetBucketKey = 'fabric' | 'trims' | 'printing' | 'mfg' | 'other';
+type BudgetGroup =
+  | 'Fabric'
+  | 'Fabric Process'
+  | 'Trims'
+  | 'Print & Emb'
+  | 'CMT / Process'
+  | 'Other';
+
+const BUDGET_GROUPS: BudgetGroup[] = [
+  'Fabric',
+  'Fabric Process',
+  'Trims',
+  'Print & Emb',
+  'CMT / Process',
+  'Other',
+];
+
+function groupToBucket(group: BudgetGroup): BudgetBucketKey {
+  switch (group) {
+    case 'Fabric':
+    case 'Fabric Process':
+      return 'fabric';
+    case 'Trims':
+      return 'trims';
+    case 'Print & Emb':
+      return 'printing';
+    case 'CMT / Process':
+      return 'mfg';
+    default:
+      return 'other';
+  }
+}
+
+interface BudgetSheetLine {
+  key: string;
+  bucket: BudgetBucketKey;
+  group: BudgetGroup;
+  label: string;
+  unit: 'kg' | 'pc';
+  costingRate: number;
+  costingQty: number;
+  costingAmountInr: number;
+  fixedRate: number;
+  fixedQty: number;
+  fixedBudgetInr: number;
+  remarks: string;
+}
+
+interface BudgetSheetMeta {
+  id: number;
+  orderId: number;
+  sourceCostingId: number | null;
+  sourceCostingRev: string;
+  totalBudgetInr: number;
+  status: string;
+  isLocked: boolean;
+  fixedBy: string;
+  fixedAt: string;
+  remarks: string;
+  updatedBy: string;
+  lines: BudgetSheetLine[];
+}
+
+interface SourceCostingMeta {
+  id: number;
+  versionNo: number;
+  status: string;
+  isLocked: boolean;
+  styleNumber: string;
+}
 
 interface BudgetOverviewRow {
   orderId: number;
@@ -49,6 +123,11 @@ interface BudgetOverviewRow {
   orderStatus: string;
   costingId: number | null;
   hasFixedCost: boolean;
+  hasBudgetSheet?: boolean;
+  budgetSheetStatus?: string;
+  budgetSheetLocked?: boolean;
+  budgetSource?: 'budget_sheet' | 'costing' | 'none';
+  budgetLineCount?: number;
   costingStatus: string;
   costingVersionLabel: string;
   isLocked: boolean;
@@ -160,16 +239,28 @@ export function BudgetFixingView({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [search, setSearch] = useState('');
-  const [filterMode, setFilterMode] = useState<'ALL' | 'LOCKED' | 'UNLOCKED' | 'OVER' | 'MISSING'>('ALL');
+  const [filterMode, setFilterMode] = useState<'ALL' | 'BS_LOCKED' | 'BS_DRAFT' | 'COSTING' | 'OVER' | 'MISSING'>('ALL');
   const [selectedOrderId, setSelectedOrderId] = useState<number | null>(null);
-  const [workspaceTab, setWorkspaceTab] = useState<'sheet' | 'mapping'>('sheet');
+  const [workspaceTab, setWorkspaceTab] = useState<'budget' | 'mapping' | 'costing'>('budget');
 
-  // Embedded editable costing/budget sheet state
+  // SEPARATE Fixed Budget Sheet state
+  const [bsLoading, setBsLoading] = useState(false);
+  const [budgetSheetMeta, setBudgetSheetMeta] = useState<BudgetSheetMeta | null>(null);
+  const [sourceCostingMeta, setSourceCostingMeta] = useState<SourceCostingMeta | null>(null);
+  const [costingRefLines, setCostingRefLines] = useState<BudgetSheetLine[]>([]);
+  const [budgetLines, setBudgetLines] = useState<BudgetSheetLine[]>([]);
+  const [sheetRemarks, setSheetRemarks] = useState('');
+  const [groupFilter, setGroupFilter] = useState<'ALL' | BudgetGroup>('ALL');
+  const [bsDirty, setBsDirty] = useState(false);
+  const [bsSaving, setBsSaving] = useState(false);
+  const [bsBusy, setBsBusy] = useState('');
+
+  // Embedded source Costing Sheet state (Reference / PDF Upload tab)
   const [templateData, setTemplateData] = useState<CostingTemplateData>(() => createBlankCostingTemplate(500));
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [costingDirty, setCostingDirty] = useState(false);
+  const [costingSaving, setCostingSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [busyAction, setBusyAction] = useState('');
+  const [costingBusy, setCostingBusy] = useState('');
   const [sourceFileLabel, setSourceFileLabel] = useState('');
   const [extractionWarnings, setExtractionWarnings] = useState<string[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -206,13 +297,43 @@ export function BudgetFixingView({
     }
   }
 
-  async function loadOrderDetail(orderId: number) {
+  async function loadOrderBudgetAndSheet(orderId: number) {
     setDetailLoading(true);
+    setBsLoading(true);
     try {
-      const res = await authFetch(`/api/costing/order-budget/${orderId}`);
-      setDetail(res.ok ? await res.json() : null);
+      const [dRes, bsRes] = await Promise.all([
+        authFetch(`/api/costing/order-budget/${orderId}`),
+        authFetch(`/api/budget-sheets/${orderId}`),
+      ]);
+      setDetail(dRes.ok ? await dRes.json() : null);
+
+      if (bsRes.ok) {
+        const bsJson = await bsRes.json();
+        const existingSheet = (bsJson.budgetSheet ?? null) as BudgetSheetMeta | null;
+        const refLines = (Array.isArray(bsJson.costingRefLines) ? bsJson.costingRefLines : []) as BudgetSheetLine[];
+        setBudgetSheetMeta(existingSheet);
+        setSourceCostingMeta((bsJson.sourceCosting ?? null) as SourceCostingMeta | null);
+        setCostingRefLines(refLines);
+        setSheetRemarks(existingSheet?.remarks ?? '');
+        if (existingSheet && Array.isArray(existingSheet.lines) && existingSheet.lines.length > 0) {
+          setBudgetLines(existingSheet.lines);
+          setBsDirty(false);
+        } else {
+          // Pre-populate draft rows from the Costing Sheet so user can edit & fix immediately
+          setBudgetLines(refLines.map((l) => ({ ...l })));
+          setBsDirty(false);
+        }
+      } else {
+        setBudgetSheetMeta(null);
+        setSourceCostingMeta(null);
+        setCostingRefLines([]);
+        setBudgetLines([]);
+        setSheetRemarks('');
+        setBsDirty(false);
+      }
     } finally {
       setDetailLoading(false);
+      setBsLoading(false);
     }
   }
 
@@ -240,20 +361,31 @@ export function BudgetFixingView({
   useEffect(() => {
     if (selectedRow) {
       setTemplateData(buildTemplateFromSheet(selectedSheet, selectedRow));
-      setDirty(false);
+      setCostingDirty(false);
       setSourceFileLabel(selectedSheet?.techpackName || '');
       setExtractionWarnings([]);
-      void loadOrderDetail(selectedRow.orderId);
+      setGroupFilter('ALL');
+      void loadOrderBudgetAndSheet(selectedRow.orderId);
     } else {
       setDetail(null);
+      setBudgetSheetMeta(null);
+      setBudgetLines([]);
     }
-  }, [selectedRow?.orderId, selectedSheet?.id]);
+  }, [selectedRow?.orderId]);
+
+  useEffect(() => {
+    if (selectedRow && selectedSheet) {
+      setTemplateData(buildTemplateFromSheet(selectedSheet, selectedRow));
+      setCostingDirty(false);
+    }
+  }, [selectedSheet?.id]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return rows.filter((r) => {
-      if (filterMode === 'LOCKED' && !r.isLocked) return false;
-      if (filterMode === 'UNLOCKED' && (!r.costingId || r.isLocked)) return false;
+      if (filterMode === 'BS_LOCKED' && !r.budgetSheetLocked) return false;
+      if (filterMode === 'BS_DRAFT' && !(r.hasBudgetSheet && !r.budgetSheetLocked)) return false;
+      if (filterMode === 'COSTING' && !(r.budgetSource === 'costing')) return false;
       if (filterMode === 'OVER' && r.overBudgetCount === 0 && r.pendingApprovalPoCount === 0 && r.varianceInr <= 0) return false;
       if (filterMode === 'MISSING' && r.hasFixedCost) return false;
       if (q) {
@@ -268,20 +400,260 @@ export function BudgetFixingView({
     fixedTotal: rows.reduce((s, r) => s + r.fixedTotalInr, 0),
     committedTotal: rows.reduce((s, r) => s + r.committedPoInr, 0),
     remainingTotal: rows.reduce((s, r) => s + r.remainingInr, 0),
-    lockedCount: rows.filter((r) => r.isLocked).length,
+    lockedSheetCount: rows.filter((r) => r.budgetSheetLocked).length,
     pendingPoCount: rows.reduce((s, r) => s + r.pendingApprovalPoCount, 0),
     overOrders: rows.filter((r) => r.overBudgetCount > 0 || r.varianceInr > 0).length,
   }), [rows]);
 
-  const isSheetLocked = Boolean(selectedSheet?.isLocked || selectedSheet?.status === 'Approved');
-  const canModifySheet = Boolean(
-    selectedRow &&
-      (selectedSheet ? (canEdit && (!isSheetLocked || isAdmin)) : canCreate),
+  // Budget Sheet derived permissions & totals
+  const isBudgetSheetLocked = Boolean(budgetSheetMeta?.isLocked || budgetSheetMeta?.status === 'Fixed');
+  const canEditBudgetSheet = Boolean(selectedRow && (canEdit || canCreate) && (!isBudgetSheetLocked || isAdmin));
+
+  const groupCounts = useMemo(() => {
+    const counts: Record<string, number> = { ALL: budgetLines.length };
+    for (const g of BUDGET_GROUPS) counts[g] = 0;
+    for (const l of budgetLines) {
+      counts[l.group] = (counts[l.group] ?? 0) + 1;
+    }
+    return counts;
+  }, [budgetLines]);
+
+  const groupTotals = useMemo(() => {
+    const totals: Record<BudgetGroup, number> = {
+      Fabric: 0,
+      'Fabric Process': 0,
+      Trims: 0,
+      'Print & Emb': 0,
+      'CMT / Process': 0,
+      Other: 0,
+    };
+    let grandFixed = 0;
+    let grandCostingRef = 0;
+    for (const l of budgetLines) {
+      totals[l.group] = Number(((totals[l.group] ?? 0) + l.fixedBudgetInr).toFixed(2));
+      grandFixed += l.fixedBudgetInr;
+      grandCostingRef += l.costingAmountInr;
+    }
+    return {
+      byGroup: totals,
+      grandFixed: Number(grandFixed.toFixed(2)),
+      grandCostingRef: Number(grandCostingRef.toFixed(2)),
+      diff: Number((grandFixed - grandCostingRef).toFixed(2)),
+    };
+  }, [budgetLines]);
+
+  const visibleBudgetLines = useMemo(() => {
+    if (groupFilter === 'ALL') return budgetLines.map((line, index) => ({ line, index }));
+    return budgetLines
+      .map((line, index) => ({ line, index }))
+      .filter(({ line }) => line.group === groupFilter);
+  }, [budgetLines, groupFilter]);
+
+  const liveOrderQty = Math.max(1, Number(selectedRow?.orderQty || templateData.qtyTop || 1));
+
+  // Source Costing Sheet derived permissions & live calc
+  const isCostingLocked = Boolean(selectedSheet?.isLocked || selectedSheet?.status === 'Approved');
+  const canModifyCosting = Boolean(
+    selectedRow && (selectedSheet ? canEdit && (!isCostingLocked || isAdmin) : canCreate),
   );
-
   const liveCalc = useMemo(() => computeCostingTemplate(templateData), [templateData]);
-  const liveOrderQty = Math.max(1, Number(templateData.qtyTop || selectedRow?.orderQty || 1));
 
+  // --- Separate Fixed Budget Sheet handlers ---
+  function updateBudgetLine(index: number, patch: Partial<BudgetSheetLine>) {
+    setBudgetLines((prev) =>
+      prev.map((row, idx) => {
+        if (idx !== index) return row;
+        const next: BudgetSheetLine = { ...row, ...patch };
+        if (patch.group !== undefined) {
+          next.bucket = groupToBucket(patch.group);
+        }
+        if (patch.fixedQty !== undefined || patch.fixedRate !== undefined) {
+          const q = Math.max(0, Number(next.fixedQty) || 0);
+          const r = Math.max(0, Number(next.fixedRate) || 0);
+          next.fixedQty = q;
+          next.fixedRate = r;
+          next.fixedBudgetInr = q > 0 && r > 0 ? Number((q * r).toFixed(2)) : next.fixedBudgetInr;
+        } else if (patch.fixedBudgetInr !== undefined) {
+          const amt = Math.max(0, Number(patch.fixedBudgetInr) || 0);
+          next.fixedBudgetInr = Number(amt.toFixed(2));
+          if (next.fixedQty > 0) {
+            next.fixedRate = Number((amt / next.fixedQty).toFixed(4));
+          } else {
+            next.fixedRate = 0;
+          }
+        }
+        return next;
+      }),
+    );
+    setBsDirty(true);
+  }
+
+  function addBudgetLine() {
+    const group: BudgetGroup = groupFilter === 'ALL' ? 'Trims' : groupFilter;
+    const key = `custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const newLine: BudgetSheetLine = {
+      key,
+      bucket: groupToBucket(group),
+      group,
+      label: '',
+      unit: group === 'Fabric' || group === 'Fabric Process' ? 'kg' : 'pc',
+      costingRate: 0,
+      costingQty: 0,
+      costingAmountInr: 0,
+      fixedRate: 0,
+      fixedQty: group === 'Fabric' || group === 'Fabric Process' ? 0 : liveOrderQty,
+      fixedBudgetInr: 0,
+      remarks: '',
+    };
+    setBudgetLines((prev) => [...prev, newLine]);
+    setBsDirty(true);
+  }
+
+  function removeBudgetLine(index: number) {
+    setBudgetLines((prev) => prev.filter((_, idx) => idx !== index));
+    setBsDirty(true);
+  }
+
+  function loadAllFromCosting() {
+    if (!costingRefLines.length) {
+      setError('No saved Costing Sheet lines found for this order yet. Create or upload a costing sheet in the "Source Costing Sheet" tab, or click "+ Add Line" to enter budgets directly.');
+      return;
+    }
+    setError('');
+    setBudgetLines(costingRefLines.map((l) => ({ ...l })));
+    setBsDirty(true);
+    setNotice(
+      `Loaded ${costingRefLines.length} line item(s) from the Costing Sheet (Rev ${sourceCostingMeta?.versionNo ?? '—'}) into your separate Fixed Budget Sheet. Edit any price/qty and click "Save & Fix Budget" to lock for POs.`,
+    );
+  }
+
+  function cleanLinesForSubmit(): BudgetSheetLine[] {
+    return budgetLines
+      .map((l) => ({
+        ...l,
+        label: l.label.trim(),
+        remarks: l.remarks.trim(),
+      }))
+      .filter((l) => l.label.length > 0);
+  }
+
+  async function saveDraftBudgetSheet() {
+    if (!selectedRow) return;
+    const cleaned = cleanLinesForSubmit();
+    if (!cleaned.length) {
+      setError('Please enter at least one fabric, trim, or process line item before saving.');
+      return;
+    }
+    setBsSaving(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await authFetch(`/api/budget-sheets/${selectedRow.orderId}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          sourceCostingId: sourceCostingMeta?.id ?? selectedSheet?.id ?? null,
+          sourceCostingRev: sourceCostingMeta ? `Rev v${sourceCostingMeta.versionNo}` : '',
+          remarks: sheetRemarks,
+          lines: cleaned,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(json.error || 'Failed to save Fixed Budget Sheet draft.');
+        return;
+      }
+      setNotice(
+        `Saved separate Budget Sheet draft (${cleaned.length} lines · ${formatCurrency(json.totalBudgetInr ?? 0, 'INR')}) for ${selectedRow.orderNo}. Click "Save & Fix Budget" to lock these caps for POs.`,
+      );
+      setBsDirty(false);
+      await loadAll(selectedRow.orderId);
+      await loadOrderBudgetAndSheet(selectedRow.orderId);
+    } finally {
+      setBsSaving(false);
+    }
+  }
+
+  async function fixAndLockBudgetSheet() {
+    if (!selectedRow) return;
+    const cleaned = cleanLinesForSubmit();
+    if (!cleaned.length) {
+      setError('Add or load at least one line item before fixing this budget.');
+      return;
+    }
+    setBsBusy('fix');
+    setError('');
+    setNotice('');
+    try {
+      const res = await authFetch(`/api/budget-sheets/${selectedRow.orderId}/fix`, {
+        method: 'POST',
+        body: JSON.stringify({
+          sourceCostingId: sourceCostingMeta?.id ?? selectedSheet?.id ?? null,
+          sourceCostingRev: sourceCostingMeta ? `Rev v${sourceCostingMeta.versionNo}` : '',
+          remarks: sheetRemarks,
+          lines: cleaned,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(json.error || 'Failed to fix and lock budget sheet.');
+        return;
+      }
+      setNotice(
+        `Fixed Budget Sheet LOCKED for ${selectedRow.orderNo} (${cleaned.length} lines · ${formatCurrency(json.totalBudgetInr ?? 0, 'INR')}). All Purchase Orders now map to and enforce these exact fixed prices.`,
+      );
+      setBsDirty(false);
+      await loadAll(selectedRow.orderId);
+      await loadOrderBudgetAndSheet(selectedRow.orderId);
+    } finally {
+      setBsBusy('');
+    }
+  }
+
+  async function unlockBudgetSheet() {
+    if (!selectedRow) return;
+    setBsBusy('unlock');
+    setError('');
+    setNotice('');
+    try {
+      const res = await authFetch(`/api/budget-sheets/${selectedRow.orderId}/unlock`, {
+        method: 'POST',
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(json.error || 'Failed to unlock Fixed Budget Sheet.');
+        return;
+      }
+      setNotice(`Unlocked Fixed Budget Sheet for ${selectedRow.orderNo}. You can revise prices/quantities and lock again.`);
+      await loadAll(selectedRow.orderId);
+      await loadOrderBudgetAndSheet(selectedRow.orderId);
+    } finally {
+      setBsBusy('');
+    }
+  }
+
+  function exportBudgetSheetCsv() {
+    if (!selectedRow || !budgetLines.length) return;
+    exportToCsv(
+      `fixed-budget-${selectedRow.orderNo}.csv`,
+      budgetLines.map((l) => ({
+        orderNo: selectedRow.orderNo,
+        style: selectedRow.styleNumber,
+        group: l.group,
+        item: l.label,
+        unit: l.unit,
+        costingQty: l.costingQty,
+        costingRateInr: l.costingRate,
+        costingAmountInr: l.costingAmountInr,
+        fixedQty: l.fixedQty,
+        fixedRateInr: l.fixedRate,
+        fixedBudgetInr: l.fixedBudgetInr,
+        diffVsCostingInr: Number((l.fixedBudgetInr - l.costingAmountInr).toFixed(2)),
+        remarks: l.remarks,
+      })),
+    );
+  }
+
+  // --- Source Costing Sheet (reference tab) handlers ---
   async function handleUploadAttachedSheet(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file || !selectedRow) return;
@@ -326,12 +698,12 @@ export function BudgetFixingView({
         otherCosts: Array.isArray(ext.otherCosts) ? ext.otherCosts : [],
       });
       setTemplateData({ ...nextTpl, enabled: true });
-      setDirty(true);
+      setCostingDirty(true);
       setSourceFileLabel(file.name);
       setExtractionWarnings(Array.isArray(ext.warnings) ? ext.warnings : []);
-      setWorkspaceTab('sheet');
+      setWorkspaceTab('costing');
       setNotice(
-        `Loaded all fabric, trims, accessories, and process budgets from "${file.name}". Review the cells below and click "Save & Fix Budget" to lock these limits for ${selectedRow.orderNo}.`,
+        `Extracted costing lines from "${file.name}". Save the Source Costing Sheet, then switch to "Fixed Budget Sheet" and click "Load All from Costing".`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to process attached sheet.');
@@ -341,19 +713,20 @@ export function BudgetFixingView({
     }
   }
 
-  async function saveSheetAndOptionallyFix(lockAfterSave: boolean) {
+  async function saveCostingSheet() {
     if (!selectedRow) return;
-    setSaving(true);
+    setCostingSaving(true);
     setError('');
     setNotice('');
     try {
       const legacy = templateToLegacyItems(templateData);
+      const qty = Math.max(1, Number(templateData.qtyTop || selectedRow.orderQty || 1));
       const payload = {
         buyerId: selectedRow.buyerId,
         orderId: selectedRow.orderId,
         styleNumber: templateData.styleLabel?.trim() || selectedRow.styleNumber,
         currency: 'INR',
-        orderQty: liveOrderQty,
+        orderQty: qty,
         profitMarginPct: Number(templateData.marginPct || 10),
         fabricItems: legacy.fabricItems,
         trimsItems: legacy.trimsItems,
@@ -363,94 +736,70 @@ export function BudgetFixingView({
         notes: [
           selectedSheet?.notes || '',
           sourceFileLabel && !(selectedSheet?.notes || '').includes(sourceFileLabel)
-            ? `Budget Sheet Source: ${sourceFileLabel}`
+            ? `Costing Sheet Source: ${sourceFileLabel}`
             : '',
         ].filter(Boolean).join(' | '),
         templateJson: JSON.stringify({ ...templateData, enabled: true }),
       };
-
-      const isUpdate = Boolean(selectedSheet && (!isSheetLocked || isAdmin));
+      const isUpdate = Boolean(selectedSheet && (!isCostingLocked || isAdmin));
       const res = await authFetch(
         isUpdate ? `/api/costing/${selectedSheet!.id}` : '/api/costing',
-        {
-          method: isUpdate ? 'PUT' : 'POST',
-          body: JSON.stringify(payload),
-        },
+        { method: isUpdate ? 'PUT' : 'POST', body: JSON.stringify(payload) },
       );
       const saved = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(saved.error || 'Failed to save budget sheet.');
+        setError(saved.error || 'Failed to save source costing sheet.');
         return;
       }
-
-      const sheetId = saved.id ?? selectedSheet?.id;
-      if (lockAfterSave && sheetId && canApprove) {
-        const lockRes = await authFetch(`/api/costing/${sheetId}/approve`, { method: 'POST' });
-        const lockJson = await lockRes.json().catch(() => ({}));
-        if (!lockRes.ok) {
-          setError(lockJson.error || 'Sheet saved, but failed to lock budget.');
-          setDirty(false);
-          await loadAll(selectedRow.orderId);
-          await loadOrderDetail(selectedRow.orderId);
-          return;
-        }
-        setNotice(
-          `Budget fixed & locked for ${selectedRow.orderNo} — all fabric, trims, accessories & process POs are now capped against this sheet.`,
-        );
-      } else {
-        setNotice(
-          `Saved budget costing sheet for ${selectedRow.orderNo}. Click "Save & Fix Budget" to lock PO caps.`,
-        );
-      }
-
-      setDirty(false);
+      setCostingDirty(false);
+      setNotice(`Saved source costing sheet for ${selectedRow.orderNo}. You can load its lines into the Fixed Budget Sheet anytime.`);
       await loadAll(selectedRow.orderId);
-      await loadOrderDetail(selectedRow.orderId);
+      await loadOrderBudgetAndSheet(selectedRow.orderId);
     } finally {
-      setSaving(false);
+      setCostingSaving(false);
     }
   }
 
-  async function handleUnlock() {
+  async function handleNewCostingRevision() {
     if (!selectedRow || !selectedSheet) return;
-    setBusyAction('unlock');
+    setCostingBusy('revise');
+    setError('');
+    setNotice('');
+    try {
+      const res = await authFetch(`/api/costing/${selectedSheet.id}/revise`, {
+        method: 'POST',
+        body: JSON.stringify({ revisionReason: 'Updated costing reference revision' }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(json.error || 'Failed to create costing revision.');
+        return;
+      }
+      setNotice(`Created Revision v${json.versionNo} for ${selectedRow.orderNo}.`);
+      await loadAll(selectedRow.orderId);
+      await loadOrderBudgetAndSheet(selectedRow.orderId);
+    } finally {
+      setCostingBusy('');
+    }
+  }
+
+  async function handleUnlockCosting() {
+    if (!selectedRow || !selectedSheet) return;
+    setCostingBusy('unlock');
     setError('');
     setNotice('');
     try {
       const res = await authFetch(`/api/costing/${selectedSheet.id}/unlock`, { method: 'POST' });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(json.error || 'Failed to unlock budget.');
+        setError(json.error || 'Failed to unlock costing sheet.');
         return;
       }
-      setNotice(`Unlocked budget sheet for ${selectedRow.orderNo}. You can edit any line item and re-fix.`);
+      setNotice(`Unlocked source costing sheet for ${selectedRow.orderNo}.`);
       await loadAll(selectedRow.orderId);
-      await loadOrderDetail(selectedRow.orderId);
+      await loadOrderBudgetAndSheet(selectedRow.orderId);
     } finally {
-      setBusyAction('');
-    }
-  }
-
-  async function handleNewRevision() {
-    if (!selectedRow || !selectedSheet) return;
-    setBusyAction('revise');
-    setError('');
-    setNotice('');
-    try {
-      const res = await authFetch(`/api/costing/${selectedSheet.id}/revise`, {
-        method: 'POST',
-        body: JSON.stringify({ revisionReason: 'Updated budget fixing revision' }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setError(json.error || 'Failed to create revision.');
-        return;
-      }
-      setNotice(`Created unlocked Revision v${json.versionNo} for ${selectedRow.orderNo} (previous locked budget preserved).`);
-      await loadAll(selectedRow.orderId);
-      await loadOrderDetail(selectedRow.orderId);
-    } finally {
-      setBusyAction('');
+      setCostingBusy('');
     }
   }
 
@@ -458,7 +807,7 @@ export function BudgetFixingView({
     <div className="space-y-5">
       <PageHeader
         title="Budget Fixing"
-        subtitle="Fix all fabric, fabric process, trims, accessories, printing, embroidery, and CMT budgets directly along with the costing sheet for each buyer order. POs exceeding these fixed caps require Admin approval."
+        subtitle="Maintain a separate Fixed Budget Sheet for each buyer order covering all Fabric, Fabric Process, Trims, Accessories, Print & Emb, and CMT process rates. Locking it enforces exact line-by-line caps inside Purchase Orders."
         actions={
           <>
             <button
@@ -466,15 +815,15 @@ export function BudgetFixingView({
               disabled={!filtered.length}
               onClick={() =>
                 exportToCsv(
-                  'ayngaran-budget-fixing.csv',
+                  'ayngaran-budget-fixing-overview.csv',
                   filtered.map((r) => ({
                     orderNo: r.orderNo,
                     buyer: r.buyerName,
                     buyerPo: r.buyerPoNumber,
                     style: r.styleNumber,
                     qty: r.orderQty,
-                    costingRev: r.costingVersionLabel || 'None',
-                    budgetLocked: r.isLocked ? 'Fixed / Locked' : r.hasFixedCost ? 'Draft' : 'Missing',
+                    source: r.budgetSource === 'budget_sheet' ? (r.budgetSheetLocked ? 'Fixed Budget Sheet (Locked)' : 'Fixed Budget Sheet (Draft)') : r.budgetSource === 'costing' ? `Costing (${r.costingVersionLabel})` : 'None',
+                    lines: r.budgetLineCount ?? 0,
                     fixedBudgetInr: r.fixedTotalInr,
                     committedPoInr: r.committedPoInr,
                     remainingInr: r.remainingInr,
@@ -485,7 +834,7 @@ export function BudgetFixingView({
               }
               className={btnSecondary}
             >
-              <FileDown className="w-3.5 h-3.5" /> Export CSV
+              <FileDown className="w-3.5 h-3.5" /> Export Overview CSV
             </button>
             <button type="button" onClick={() => void loadAll(selectedOrderId)} className={btnSecondary}>
               <RefreshCw className="w-3.5 h-3.5" /> Refresh
@@ -501,7 +850,7 @@ export function BudgetFixingView({
         <KpiCard
           label="Total Fixed Budgets"
           value={formatCurrency(kpis.fixedTotal, 'INR')}
-          subtext={`${kpis.lockedCount} of ${rows.length} orders locked`}
+          subtext={`${kpis.lockedSheetCount} of ${rows.length} fixed sheets locked`}
           tone="navy"
         />
         <KpiCard
@@ -533,22 +882,23 @@ export function BudgetFixingView({
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
-        <div className="w-52">
+        <div className="w-60">
           <select
             className={selectClass}
             value={filterMode}
             onChange={(e) => setFilterMode(e.target.value as typeof filterMode)}
           >
             <option value="ALL">All Orders ({rows.length})</option>
-            <option value="LOCKED">Fixed &amp; Locked ({rows.filter((r) => r.isLocked).length})</option>
-            <option value="UNLOCKED">Draft Costing ({rows.filter((r) => r.costingId && !r.isLocked).length})</option>
+            <option value="BS_LOCKED">Budget Sheet · Locked ({rows.filter((r) => r.budgetSheetLocked).length})</option>
+            <option value="BS_DRAFT">Budget Sheet · Draft ({rows.filter((r) => r.hasBudgetSheet && !r.budgetSheetLocked).length})</option>
+            <option value="COSTING">From Costing Only ({rows.filter((r) => r.budgetSource === 'costing').length})</option>
             <option value="OVER">Over Budget / Pending PO</option>
-            <option value="MISSING">Missing Costing ({rows.filter((r) => !r.hasFixedCost).length})</option>
+            <option value="MISSING">No Sheet Yet ({rows.filter((r) => !r.hasFixedCost).length})</option>
           </select>
         </div>
       </div>
 
-      {/* Compact Order List */}
+      {/* Order Overview Table */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         {loading ? (
           <div className="p-8 text-center text-xs text-slate-500">
@@ -560,13 +910,14 @@ export function BudgetFixingView({
             description="Create a buyer order first, or clear the search filter."
           />
         ) : (
-          <div className="overflow-x-auto max-h-[260px] overflow-y-auto">
+          <div className="overflow-x-auto max-h-[250px] overflow-y-auto">
             <table className="w-full text-sm">
               <thead className="bg-slate-50 text-xs font-medium text-slate-500 border-b border-slate-200 sticky top-0 z-10">
                 <tr>
                   <th className="px-4 py-2 text-left">Buyer / Order</th>
                   <th className="px-4 py-2 text-left">Style / Qty</th>
-                  <th className="px-4 py-2 text-left">Budget Status</th>
+                  <th className="px-4 py-2 text-left">Active Budget Source</th>
+                  <th className="px-4 py-2 text-right">Lines</th>
                   <th className="px-4 py-2 text-right">Fixed Budget</th>
                   <th className="px-4 py-2 text-right">PO Committed</th>
                   <th className="px-4 py-2 text-right">Remaining</th>
@@ -597,21 +948,30 @@ export function BudgetFixingView({
                       </td>
                       <td className="px-4 py-2.5 text-xs">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {r.isLocked ? (
+                          {r.budgetSheetLocked ? (
                             <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
-                              <Lock className="w-3 h-3" /> Fixed ({r.costingVersionLabel})
+                              <Lock className="w-3 h-3" /> Budget Sheet (Locked)
+                            </span>
+                          ) : r.hasBudgetSheet ? (
+                            <span className="inline-flex items-center gap-1 text-amber-700 font-semibold">
+                              Budget Sheet (Draft)
                             </span>
                           ) : r.hasFixedCost ? (
-                            <StatusText status={r.costingStatus || 'Draft'} />
+                            <span className="inline-flex items-center gap-1 text-slate-600">
+                              From Costing <StatusText status={r.costingStatus || 'Draft'} />
+                            </span>
                           ) : (
                             <span className="text-slate-400">No Sheet Yet</span>
                           )}
                           {r.pendingApprovalPoCount > 0 && (
-                            <span className="inline-flex items-center gap-1 text-amber-700 font-semibold">
+                            <span className="inline-flex items-center gap-1 text-rose-700 font-semibold">
                               <ShieldAlert className="w-3 h-3" /> {r.pendingApprovalPoCount} PO hold
                             </span>
                           )}
                         </div>
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-mono text-xs text-slate-600">
+                        {r.budgetLineCount ?? 0}
                       </td>
                       <td className="px-4 py-2.5 text-right font-mono text-xs font-semibold text-[#0F223D]">
                         {formatCurrency(r.fixedTotalInr, 'INR')}
@@ -634,10 +994,10 @@ export function BudgetFixingView({
         )}
       </div>
 
-      {/* UNIFIED BUDGET FIXING + FULL EDITABLE ATTACHED COSTING SHEET WORKSPACE */}
+      {/* DEDICATED FIXED BUDGET SHEET WORKSPACE */}
       {selectedRow && (
         <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-          {/* Header & Actions */}
+          {/* Dark Navy Header */}
           <div className="px-4 py-3.5 bg-[#0F223D] text-white flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="flex flex-wrap items-center gap-2">
@@ -647,117 +1007,168 @@ export function BudgetFixingView({
                 <span className="text-[11px] font-mono bg-white/10 px-2 py-0.5 rounded">
                   {selectedRow.buyerName} · {formatNumber(liveOrderQty)} pcs
                 </span>
-                {isSheetLocked ? (
+                {isBudgetSheetLocked ? (
                   <span className="inline-flex items-center gap-1 text-[11px] bg-emerald-600 text-white px-2 py-0.5 rounded font-semibold">
-                    <Lock className="w-3 h-3" /> Fixed &amp; Locked ({selectedSheet ? `v${selectedSheet.versionNo}` : ''})
+                    <Lock className="w-3 h-3" /> Fixed Budget Sheet · Locked
                   </span>
-                ) : selectedSheet ? (
-                  <span className="text-[11px] bg-amber-500/90 text-slate-950 px-2 py-0.5 rounded font-semibold">
-                    Draft Sheet v{selectedSheet.versionNo}
+                ) : budgetSheetMeta ? (
+                  <span className="text-[11px] bg-amber-400 text-slate-950 px-2 py-0.5 rounded font-semibold">
+                    Fixed Budget Sheet · Draft
                   </span>
                 ) : (
                   <span className="text-[11px] bg-slate-600 text-white px-2 py-0.5 rounded font-semibold">
-                    New Budget Sheet
+                    Not Saved Yet (Preview from Costing)
                   </span>
                 )}
               </div>
               <div className="mt-1 text-[11px] text-slate-300 flex flex-wrap items-center gap-3">
-                <span>Live Rate / pc: <strong className="text-white font-mono">₹{liveCalc.rateInr.toFixed(2)}</strong></span>
-                <span>Est. Total Order Cost: <strong className="text-teal-300 font-mono">₹{Math.round(liveCalc.rateInr * liveOrderQty).toLocaleString('en-IN')}</strong></span>
-                {sourceFileLabel && (
-                  <span className="inline-flex items-center gap-1 text-teal-200">
-                    <FileText className="w-3 h-3" /> Attached Sheet: {sourceFileLabel}
+                <span>
+                  Fixed Budget Total:{' '}
+                  <strong className="text-teal-300 font-mono">
+                    {formatCurrency(groupTotals.grandFixed, 'INR')}
+                  </strong>
+                </span>
+                <span>
+                  Per pc:{' '}
+                  <strong className="text-white font-mono">
+                    ₹{(groupTotals.grandFixed / liveOrderQty).toFixed(2)}
+                  </strong>
+                </span>
+                {groupTotals.grandCostingRef > 0 && (
+                  <span>
+                    Costing Ref:{' '}
+                    <strong className="text-white font-mono">
+                      {formatCurrency(groupTotals.grandCostingRef, 'INR')}
+                    </strong>{' '}
+                    <span className={groupTotals.diff > 0 ? 'text-rose-300 font-semibold' : 'text-emerald-300 font-semibold'}>
+                      ({groupTotals.diff > 0 ? '+' : ''}{formatCurrency(groupTotals.diff, 'INR')})
+                    </span>
                   </span>
                 )}
-                {dirty && <span className="text-amber-300 font-semibold">● Unsaved changes</span>}
+                {budgetSheetMeta?.fixedBy && isBudgetSheetLocked && (
+                  <span className="text-emerald-200">Fixed by {budgetSheetMeta.fixedBy}</span>
+                )}
+                {bsDirty && <span className="text-amber-300 font-semibold">● Unsaved budget changes</span>}
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,image/png,image/jpeg,image/webp"
-                className="hidden"
-                onChange={(e) => void handleUploadAttachedSheet(e)}
-              />
-              {canModifySheet && (
-                <button
-                  type="button"
-                  disabled={uploading}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-white/15 hover:bg-white/25 text-white border border-white/20 cursor-pointer"
-                >
-                  {uploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                  {uploading ? 'Reading Sheet...' : 'Upload Attached Sheet'}
-                </button>
+              {workspaceTab === 'budget' && (
+                <>
+                  {canEditBudgetSheet && (
+                    <button
+                      type="button"
+                      disabled={bsSaving || Boolean(bsBusy)}
+                      onClick={() => void saveDraftBudgetSheet()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-white text-[#0F223D] hover:bg-slate-100 cursor-pointer disabled:opacity-50"
+                    >
+                      {bsSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                      Save Draft Sheet
+                    </button>
+                  )}
+                  {canEditBudgetSheet && canApprove && !isBudgetSheetLocked && (
+                    <button
+                      type="button"
+                      disabled={bsSaving || Boolean(bsBusy)}
+                      onClick={() => void fixAndLockBudgetSheet()}
+                      className={`${btnTeal} !py-1.5 !px-3 !text-xs`}
+                    >
+                      {bsBusy === 'fix' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Lock className="w-3.5 h-3.5" />}
+                      Save &amp; Fix Budget
+                    </button>
+                  )}
+                  {budgetSheetMeta && isBudgetSheetLocked && isAdmin && (
+                    <button
+                      type="button"
+                      disabled={Boolean(bsBusy)}
+                      onClick={() => void unlockBudgetSheet()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-semibold bg-rose-500/90 hover:bg-rose-500 text-white cursor-pointer disabled:opacity-50"
+                    >
+                      {bsBusy === 'unlock' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Unlock className="w-3.5 h-3.5" />}
+                      Unlock Sheet
+                    </button>
+                  )}
+                </>
               )}
-              {selectedSheet?.techpackAttachmentId && (
-                <a
-                  href={`/api/costing/attachments/${selectedSheet.techpackAttachmentId}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium bg-white/10 hover:bg-white/20 text-white"
-                >
-                  <FileDown className="w-3.5 h-3.5" /> View PDF
-                </a>
-              )}
-              {canModifySheet && (
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void saveSheetAndOptionallyFix(false)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-white text-[#0F223D] hover:bg-slate-100 cursor-pointer"
-                >
-                  {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                  Save Sheet
-                </button>
-              )}
-              {canModifySheet && canApprove && !isSheetLocked && (
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void saveSheetAndOptionallyFix(true)}
-                  className={`${btnTeal} !py-1.5 !px-3 !text-xs`}
-                >
-                  <Lock className="w-3.5 h-3.5" /> Save &amp; Fix Budget
-                </button>
-              )}
-              {selectedSheet && isSheetLocked && canCreate && (
-                <button
-                  type="button"
-                  disabled={busyAction === 'revise'}
-                  onClick={() => void handleNewRevision()}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 cursor-pointer"
-                >
-                  <GitBranch className="w-3.5 h-3.5" /> New Revision
-                </button>
-              )}
-              {selectedSheet && isSheetLocked && isAdmin && (
-                <button
-                  type="button"
-                  disabled={busyAction === 'unlock'}
-                  onClick={() => void handleUnlock()}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-semibold bg-rose-500/90 hover:bg-rose-500 text-white cursor-pointer"
-                >
-                  <Unlock className="w-3.5 h-3.5" /> Unlock
-                </button>
+
+              {workspaceTab === 'costing' && (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".pdf,image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={(e) => void handleUploadAttachedSheet(e)}
+                  />
+                  {canModifyCosting && (
+                    <button
+                      type="button"
+                      disabled={uploading}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-white/15 hover:bg-white/25 text-white border border-white/20 cursor-pointer"
+                    >
+                      {uploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                      {uploading ? 'Reading Sheet...' : 'Upload PDF / Image'}
+                    </button>
+                  )}
+                  {selectedSheet?.techpackAttachmentId && (
+                    <a
+                      href={`/api/costing/attachments/${selectedSheet.techpackAttachmentId}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium bg-white/10 hover:bg-white/20 text-white"
+                    >
+                      <FileDown className="w-3.5 h-3.5" /> View PDF
+                    </a>
+                  )}
+                  {canModifyCosting && (
+                    <button
+                      type="button"
+                      disabled={costingSaving}
+                      onClick={() => void saveCostingSheet()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-white text-[#0F223D] hover:bg-slate-100 cursor-pointer"
+                    >
+                      {costingSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                      Save Costing Sheet
+                    </button>
+                  )}
+                  {selectedSheet && isCostingLocked && canCreate && (
+                    <button
+                      type="button"
+                      disabled={costingBusy === 'revise'}
+                      onClick={() => void handleNewCostingRevision()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 cursor-pointer"
+                    >
+                      <GitBranch className="w-3.5 h-3.5" /> New Revision
+                    </button>
+                  )}
+                  {selectedSheet && isCostingLocked && isAdmin && (
+                    <button
+                      type="button"
+                      disabled={costingBusy === 'unlock'}
+                      onClick={() => void handleUnlockCosting()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-semibold bg-rose-500/90 hover:bg-rose-500 text-white cursor-pointer"
+                    >
+                      <Unlock className="w-3.5 h-3.5" /> Unlock
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </div>
 
           {/* Workspace Tabs */}
-          <div className="px-4 bg-slate-50 border-b border-slate-200 flex items-center gap-1">
+          <div className="px-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-1">
             <button
               type="button"
-              onClick={() => setWorkspaceTab('sheet')}
+              onClick={() => setWorkspaceTab('budget')}
               className={`px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
-                workspaceTab === 'sheet'
+                workspaceTab === 'budget'
                   ? 'border-[#0F766E] text-[#0F766E]'
                   : 'border-transparent text-slate-500 hover:text-slate-800'
               }`}
             >
-              Editable Sheet — Fabric, Processes, Trims &amp; Accessories
+              Fixed Budget Sheet ({budgetLines.length} lines)
             </button>
             <button
               type="button"
@@ -768,100 +1179,442 @@ export function BudgetFixingView({
                   : 'border-transparent text-slate-500 hover:text-slate-800'
               }`}
             >
-              PO Cap Check &amp; Variance ({detail?.lineRollup?.length ?? 0} lines)
+              PO Cap Check &amp; Mapping ({detail?.lineRollup?.length ?? 0} lines)
               {(detail?.pendingApprovalPos?.length ?? 0) > 0 && (
                 <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px]">
                   {detail?.pendingApprovalPos?.length}
                 </span>
               )}
             </button>
+            <button
+              type="button"
+              onClick={() => setWorkspaceTab('costing')}
+              className={`px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
+                workspaceTab === 'costing'
+                  ? 'border-[#0F766E] text-[#0F766E]'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              Source Costing Sheet (Ref / PDF)
+            </button>
           </div>
 
           {/* Tab Body */}
           <div className="p-4 space-y-4">
-            {extractionWarnings.length > 0 && (
-              <div className="p-3 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                <div className="font-semibold mb-1">Please verify extracted items before fixing:</div>
-                <ul className="list-disc pl-4 space-y-0.5">
-                  {extractionWarnings.map((w, i) => <li key={i}>{w}</li>)}
-                </ul>
-              </div>
+            {/* TAB 1: SEPARATE FIXED BUDGET SHEET */}
+            {workspaceTab === 'budget' && (
+              bsLoading ? (
+                <div className="py-10 text-center text-xs text-slate-500">
+                  <Loader2 className="w-4 h-4 animate-spin inline mr-2" />Loading Fixed Budget Sheet...
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {/* Status Banner */}
+                  {isBudgetSheetLocked && !isAdmin ? (
+                    <div className="p-3 rounded-md bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
+                      <Lock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      This separate Fixed Budget Sheet is <strong>Locked</strong> and actively enforced inside Purchase Orders. Contact Managing Director / Admin to unlock for revisions.
+                    </div>
+                  ) : !budgetSheetMeta && costingRefLines.length > 0 ? (
+                    <div className="p-3 rounded-md bg-sky-50 border border-sky-200 text-xs text-sky-900 flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        Showing <strong>{costingRefLines.length} lines</strong> pre-loaded from Costing Sheet{' '}
+                        {sourceCostingMeta ? `(Rev v${sourceCostingMeta.versionNo})` : ''}. Editing prices here will{' '}
+                        <strong>NOT</strong> alter the Costing Sheet — click <strong>Save Draft Sheet</strong> or{' '}
+                        <strong>Save &amp; Fix Budget</strong> to store and lock these caps for POs.
+                      </span>
+                    </div>
+                  ) : null}
+
+                  {/* Toolbar: Group filters + Action buttons */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setGroupFilter('ALL')}
+                        className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer transition-colors ${
+                          groupFilter === 'ALL'
+                            ? 'bg-[#0F223D] text-white border-[#0F223D]'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        All ({groupCounts.ALL ?? 0})
+                      </button>
+                      {BUDGET_GROUPS.map((g) => (
+                        <button
+                          key={g}
+                          type="button"
+                          onClick={() => setGroupFilter(g)}
+                          className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer transition-colors ${
+                            groupFilter === g
+                              ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {g} ({groupCounts[g] ?? 0})
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canEditBudgetSheet && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={loadAllFromCosting}
+                            className={`${btnSecondary} !py-1.5 !px-2.5 !text-xs`}
+                            title="Reload every fabric, fabric process, trims, print/emb, CMT and other item from the Source Costing Sheet"
+                          >
+                            <ClipboardCopy className="w-3.5 h-3.5" /> Load All from Costing
+                          </button>
+                          <button
+                            type="button"
+                            onClick={addBudgetLine}
+                            className={`${btnSecondary} !py-1.5 !px-2.5 !text-xs`}
+                          >
+                            <Plus className="w-3.5 h-3.5" /> Add Line
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        disabled={!budgetLines.length}
+                        onClick={exportBudgetSheetCsv}
+                        className={`${btnSecondary} !py-1.5 !px-2.5 !text-xs`}
+                      >
+                        <FileDown className="w-3.5 h-3.5" /> CSV
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Editable Table */}
+                  {budgetLines.length === 0 ? (
+                    <div className="border border-dashed border-slate-300 rounded-lg py-10 px-4 text-center space-y-3 bg-slate-50/50">
+                      <FileText className="w-7 h-7 text-slate-400 mx-auto" />
+                      <div className="text-sm font-semibold text-slate-700">No budget lines entered yet for {selectedRow.orderNo}</div>
+                      <p className="text-xs text-slate-500 max-w-md mx-auto">
+                        Load all fabric, fabric process, trims, accessories, printing, embroidery, and CMT items directly from the Costing Sheet, or add custom lines manually.
+                      </p>
+                      {canEditBudgetSheet && (
+                        <div className="flex items-center justify-center gap-2">
+                          <button type="button" onClick={loadAllFromCosting} className={btnTeal}>
+                            <ClipboardCopy className="w-3.5 h-3.5" /> Load All from Costing
+                          </button>
+                          <button type="button" onClick={addBudgetLine} className={btnSecondary}>
+                            <Plus className="w-3.5 h-3.5" /> Add Custom Line
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="border border-slate-200 rounded-lg overflow-x-auto">
+                      <table className="w-full text-xs">
+                        <thead className="bg-slate-50 text-[11px] font-semibold text-slate-600 border-b border-slate-200">
+                          <tr>
+                            <th className="px-2.5 py-2 text-left min-w-[138px]">Group</th>
+                            <th className="px-2.5 py-2 text-left min-w-[200px]">Item / Process Name</th>
+                            <th className="px-2 py-2 text-left w-[68px]">Unit</th>
+                            <th className="px-2.5 py-2 text-right min-w-[140px]">Costing Ref (₹)</th>
+                            <th className="px-2 py-2 text-right w-[92px]">Fixed Qty</th>
+                            <th className="px-2 py-2 text-right w-[98px]">Fixed Rate (₹)</th>
+                            <th className="px-2 py-2 text-right w-[122px]">Fixed Budget (₹)</th>
+                            <th className="px-2.5 py-2 text-right w-[108px]">Diff vs Costing</th>
+                            <th className="px-2.5 py-2 text-left min-w-[140px]">Remarks</th>
+                            {canEditBudgetSheet && <th className="px-2 py-2 w-[38px]" />}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {visibleBudgetLines.map(({ line, index }) => {
+                            const hasCostRef = line.costingAmountInr > 0 || line.costingRate > 0;
+                            const diff = hasCostRef ? Number((line.fixedBudgetInr - line.costingAmountInr).toFixed(2)) : 0;
+                            return (
+                              <tr key={line.key} className="hover:bg-slate-50/70">
+                                <td className="px-2 py-1.5">
+                                  <select
+                                    disabled={!canEditBudgetSheet}
+                                    className="w-full border border-slate-200 rounded px-1.5 py-1 text-xs bg-white disabled:bg-slate-50"
+                                    value={line.group}
+                                    onChange={(e) => updateBudgetLine(index, { group: e.target.value as BudgetGroup })}
+                                  >
+                                    {BUDGET_GROUPS.map((g) => (
+                                      <option key={g} value={g}>{g}</option>
+                                    ))}
+                                  </select>
+                                </td>
+                                <td className="px-2 py-1.5">
+                                  <input
+                                    disabled={!canEditBudgetSheet}
+                                    className="w-full border border-slate-200 rounded px-2 py-1 text-xs bg-white disabled:bg-slate-50"
+                                    placeholder="e.g. 100% Cotton SJ 180 GSM, Dyeing, Woven Label..."
+                                    value={line.label}
+                                    onChange={(e) => updateBudgetLine(index, { label: e.target.value })}
+                                  />
+                                </td>
+                                <td className="px-1.5 py-1.5">
+                                  <select
+                                    disabled={!canEditBudgetSheet}
+                                    className="w-full border border-slate-200 rounded px-1 py-1 text-xs bg-white disabled:bg-slate-50"
+                                    value={line.unit}
+                                    onChange={(e) => updateBudgetLine(index, { unit: e.target.value === 'kg' ? 'kg' : 'pc' })}
+                                  >
+                                    <option value="pc">pc</option>
+                                    <option value="kg">kg</option>
+                                  </select>
+                                </td>
+                                <td className="px-2.5 py-1.5 text-right font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                                  {hasCostRef ? (
+                                    <div>
+                                      <div className="font-semibold text-slate-700">
+                                        {formatCurrency(line.costingAmountInr, 'INR')}
+                                      </div>
+                                      <div className="text-[10px]">
+                                        ₹{line.costingRate} × {line.costingQty} {line.unit}
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <span className="italic text-slate-400">Custom</span>
+                                  )}
+                                </td>
+                                <td className="px-1.5 py-1.5">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="any"
+                                    disabled={!canEditBudgetSheet}
+                                    className="w-full border border-slate-200 rounded px-2 py-1 text-xs text-right font-mono bg-white disabled:bg-slate-50"
+                                    value={line.fixedQty}
+                                    onChange={(e) => updateBudgetLine(index, { fixedQty: Number(e.target.value) })}
+                                  />
+                                </td>
+                                <td className="px-1.5 py-1.5">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="any"
+                                    disabled={!canEditBudgetSheet}
+                                    className="w-full border border-slate-200 rounded px-2 py-1 text-xs text-right font-mono bg-white disabled:bg-slate-50"
+                                    value={line.fixedRate}
+                                    onChange={(e) => updateBudgetLine(index, { fixedRate: Number(e.target.value) })}
+                                  />
+                                </td>
+                                <td className="px-1.5 py-1.5">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="any"
+                                    disabled={!canEditBudgetSheet}
+                                    className="w-full border border-teal-300 rounded px-2 py-1 text-xs text-right font-mono font-semibold text-[#0F223D] bg-teal-50/40 disabled:bg-slate-50 disabled:border-slate-200"
+                                    value={line.fixedBudgetInr}
+                                    onChange={(e) => updateBudgetLine(index, { fixedBudgetInr: Number(e.target.value) })}
+                                  />
+                                </td>
+                                <td
+                                  className={`px-2.5 py-1.5 text-right font-mono text-[11px] font-semibold whitespace-nowrap ${
+                                    !hasCostRef
+                                      ? 'text-slate-400'
+                                      : diff > 0.01
+                                        ? 'text-rose-700'
+                                        : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {hasCostRef ? `${diff > 0 ? '+' : ''}${formatCurrency(diff, 'INR')}` : '—'}
+                                </td>
+                                <td className="px-2 py-1.5">
+                                  <input
+                                    disabled={!canEditBudgetSheet}
+                                    className="w-full border border-slate-200 rounded px-2 py-1 text-xs bg-white disabled:bg-slate-50"
+                                    placeholder="Supplier / note"
+                                    value={line.remarks}
+                                    onChange={(e) => updateBudgetLine(index, { remarks: e.target.value })}
+                                  />
+                                </td>
+                                {canEditBudgetSheet && (
+                                  <td className="px-1.5 py-1.5 text-center">
+                                    <button
+                                      type="button"
+                                      onClick={() => removeBudgetLine(index)}
+                                      className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                      title="Remove line"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </td>
+                                )}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {/* Group Subtotals Footer */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
+                      {BUDGET_GROUPS.map((g) => (
+                        <div key={g} className="bg-white border border-slate-200 rounded px-2.5 py-1.5">
+                          <div className="text-[10px] font-medium text-slate-500">{g}</div>
+                          <div className="font-mono font-semibold text-[#0F223D]">
+                            {formatCurrency(groupTotals.byGroup[g] ?? 0, 'INR')}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
+                      <div className="flex-1 min-w-[240px]">
+                        <input
+                          disabled={!canEditBudgetSheet}
+                          className={inputClass}
+                          placeholder="Budget sheet remarks / negotiation notes (optional)..."
+                          value={sheetRemarks}
+                          onChange={(e) => {
+                            setSheetRemarks(e.target.value);
+                            setBsDirty(true);
+                          }}
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-4 text-xs">
+                        <div>
+                          <div className="text-[10px] text-slate-500">Costing Ref Total</div>
+                          <div className="font-mono font-semibold text-slate-700">
+                            {formatCurrency(groupTotals.grandCostingRef, 'INR')}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-500">Variance vs Costing</div>
+                          <div className={`font-mono font-semibold ${groupTotals.diff > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                            {groupTotals.grandCostingRef > 0
+                              ? `${groupTotals.diff > 0 ? '+' : ''}${formatCurrency(groupTotals.diff, 'INR')}`
+                              : '—'}
+                          </div>
+                        </div>
+                        <div className="pl-3 border-l border-slate-300">
+                          <div className="text-[10px] font-semibold text-[#0F766E]">Grand Total Fixed Budget</div>
+                          <div className="font-mono text-base font-bold text-[#0F223D]">
+                            {formatCurrency(groupTotals.grandFixed, 'INR')}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )
             )}
 
-            {workspaceTab === 'sheet' ? (
+            {/* TAB 2: PO CAP CHECK & MAPPING */}
+            {workspaceTab === 'mapping' && (
+              detailLoading ? (
+                <div className="py-8 text-center text-xs text-slate-500">
+                  <Loader2 className="w-4 h-4 animate-spin inline mr-2" />Loading PO cap comparison...
+                </div>
+              ) : detail && (detail.lineRollup ?? []).length > 0 ? (
+                <div className="space-y-3">
+                  <div className="p-3 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Purchase Orders for <strong>{selectedRow.orderNo}</strong> are actively mapped against:{' '}
+                      <strong className="text-[#0F223D]">{detail.costingVersionLabel || 'Fixed Budget'}</strong>.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenPurchasing}
+                      className={`${btnSecondary} !py-1 !px-2.5 !text-[11px]`}
+                    >
+                      Open Purchase Orders
+                    </button>
+                  </div>
+                  <PoCostMappingPanel
+                    title={`Fixed Budget vs PO Commitments — ${selectedRow.orderNo}`}
+                    versionLabel={detail.costingVersionLabel}
+                    orderQty={detail.orderQty}
+                    rows={detail.lineRollup ?? []}
+                    defaultExpanded
+                  />
+                  {(detail.pendingApprovalPos ?? []).length > 0 && (
+                    <div className="bg-amber-50 border border-amber-300 rounded-lg p-4 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-amber-900">
+                          <ShieldAlert className="w-4 h-4 text-amber-600" />
+                          {(detail.pendingApprovalPos ?? []).length} Purchase Order(s) Exceed Fixed Budget — Admin Approval Required
+                        </div>
+                        <button
+                          type="button"
+                          onClick={onOpenPurchasing}
+                          className={`${btnSecondary} !py-1 !px-2.5 !text-[11px]`}
+                        >
+                          Review in Purchasing
+                        </button>
+                      </div>
+                      <div className="divide-y divide-amber-200 text-xs">
+                        {(detail.pendingApprovalPos ?? []).map((p) => (
+                          <div key={p.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <span className="font-mono font-semibold text-amber-950">{p.poNumber}</span>
+                              <span className="ml-2 text-amber-800">{p.costApprovalReason || 'Exceeds fixed budget line cap.'}</span>
+                            </div>
+                            <span className="font-mono font-semibold text-amber-950">
+                              {formatCurrency(p.totalAmount, p.currency)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {detail.isLocked && (detail.pendingApprovalPos ?? []).length === 0 && (
+                    <div className="flex items-center gap-2 text-xs text-emerald-700 font-medium">
+                      <CheckCircle2 className="w-4 h-4" />
+                      All POs for {selectedRow.orderNo} are currently within the fixed budget caps.
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="py-8 text-center text-xs text-slate-500">
+                  No saved budget lines yet for <strong>{selectedRow.orderNo}</strong>. Open the <strong>Fixed Budget Sheet</strong> tab, load from Costing or add lines, and click <strong>Save &amp; Fix Budget</strong>.
+                </div>
+              )
+            )}
+
+            {/* TAB 3: SOURCE COSTING SHEET (REF / PDF UPLOAD) */}
+            {workspaceTab === 'costing' && (
               <div className="space-y-3">
-                {isSheetLocked && !isAdmin && (
-                  <div className="p-3 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-700 flex items-center gap-2">
-                    <Lock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                    This budget sheet is Fixed &amp; Locked. Click <strong>New Revision</strong> to create an updated budget version without overwriting history.
+                {extractionWarnings.length > 0 && (
+                  <div className="p-3 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                    <div className="font-semibold mb-1">Please verify extracted items:</div>
+                    <ul className="list-disc pl-4 space-y-0.5">
+                      {extractionWarnings.map((w, i) => <li key={i}>{w}</li>)}
+                    </ul>
                   </div>
                 )}
+                <div className="p-3 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    Source Costing Sheet ({selectedSheet ? `Rev v${selectedSheet.versionNo} · ${selectedSheet.status}` : 'Not saved yet'})
+                    {sourceFileLabel && <span className="ml-2 text-[#0F766E] font-medium">· {sourceFileLabel}</span>}
+                    {costingDirty && <span className="ml-2 text-amber-700 font-semibold">● Unsaved costing edits</span>}
+                    <span className="ml-3 font-mono">Est. Rate/pc: ₹{liveCalc.rateInr.toFixed(2)}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceTab('budget');
+                      loadAllFromCosting();
+                    }}
+                    className={`${btnSecondary} !py-1 !px-2.5 !text-[11px]`}
+                  >
+                    <ClipboardCopy className="w-3.5 h-3.5" /> Copy Lines to Fixed Budget Sheet
+                  </button>
+                </div>
                 <CostingTemplateSheet
                   data={templateData}
-                  readonly={!canModifySheet}
+                  readonly={!canModifyCosting}
                   onChange={
-                    canModifySheet
+                    canModifyCosting
                       ? (next) => {
                           setTemplateData(next);
-                          setDirty(true);
+                          setCostingDirty(true);
                         }
                       : undefined
                   }
                 />
-              </div>
-            ) : detailLoading ? (
-              <div className="py-8 text-center text-xs text-slate-500">
-                <Loader2 className="w-4 h-4 animate-spin inline mr-2" />Loading PO cap comparison...
-              </div>
-            ) : detail && (detail.lineRollup ?? []).length > 0 ? (
-              <div className="space-y-3">
-                <PoCostMappingPanel
-                  title={`Fixed Budget vs PO Commitments — ${selectedRow.orderNo}`}
-                  versionLabel={detail.costingVersionLabel}
-                  orderQty={detail.orderQty}
-                  rows={detail.lineRollup ?? []}
-                  defaultExpanded
-                />
-                {(detail.pendingApprovalPos ?? []).length > 0 && (
-                  <div className="bg-amber-50 border border-amber-300 rounded-lg p-4 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-amber-900">
-                        <ShieldAlert className="w-4 h-4 text-amber-600" />
-                        {(detail.pendingApprovalPos ?? []).length} Purchase Order(s) Exceed Fixed Budget — Admin Approval Required
-                      </div>
-                      <button
-                        type="button"
-                        onClick={onOpenPurchasing}
-                        className={`${btnSecondary} !py-1 !px-2.5 !text-[11px]`}
-                      >
-                        Review in Purchasing
-                      </button>
-                    </div>
-                    <div className="divide-y divide-amber-200 text-xs">
-                      {(detail.pendingApprovalPos ?? []).map((p) => (
-                        <div key={p.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <span className="font-mono font-semibold text-amber-950">{p.poNumber}</span>
-                            <span className="ml-2 text-amber-800">{p.costApprovalReason || 'Exceeds fixed costing line cap.'}</span>
-                          </div>
-                          <span className="font-mono font-semibold text-amber-950">
-                            {formatCurrency(p.totalAmount, p.currency)}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {detail.isLocked && (detail.pendingApprovalPos ?? []).length === 0 && (
-                  <div className="flex items-center gap-2 text-xs text-emerald-700 font-medium">
-                    <CheckCircle2 className="w-4 h-4" />
-                    All POs for {selectedRow.orderNo} are currently within the fixed budget caps from this sheet.
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="py-8 text-center text-xs text-slate-500">
-                No saved budget lines yet for <strong>{selectedRow.orderNo}</strong>. Switch to the <strong>Editable Sheet</strong> tab, enter or upload your attached sheet, and click <strong>Save &amp; Fix Budget</strong>.
               </div>
             )}
           </div>
