@@ -84,6 +84,10 @@ export const suppliers = pgTable('suppliers', {
   address: text('address').notNull().default(''),
   city: text('city').notNull().default('Tiruppur'),
   gstNumber: text('gst_number').notNull().default(''),
+  panNumber: text('pan_number').notNull().default(''),
+  bankName: text('bank_name').notNull().default(''),
+  bankAccountNo: text('bank_account_no').notNull().default(''),
+  bankIfsc: text('bank_ifsc').notNull().default(''),
   paymentTerms: text('payment_terms').notNull().default('Net 30'),
   currency: text('currency').notNull().default('INR'),
   rating: doublePrecision('rating').notNull().default(4.5),
@@ -160,6 +164,11 @@ export const costingSheets = pgTable('costing_sheets', {
   cadImage2DataUrl: text('cad_image_2_data_url').notNull().default(''),
   cadImage3Name: text('cad_image_3_name').notNull().default(''),
   cadImage3DataUrl: text('cad_image_3_data_url').notNull().default(''),
+  cadImage4Name: text('cad_image_4_name').notNull().default(''),
+  cadImage4DataUrl: text('cad_image_4_data_url').notNull().default(''),
+  buyerTargetPrice: doublePrecision('buyer_target_price').notNull().default(0),
+  negotiationComments: text('negotiation_comments').notNull().default(''),
+  revisionReason: text('revision_reason').notNull().default(''),
   techpackName: text('techpack_name').notNull().default(''),
   techpackDataUrl: text('techpack_data_url').notNull().default(''),
   techpackAttachmentId: integer('techpack_attachment_id'),
@@ -468,3 +477,83 @@ export const appSettings = pgTable('app_settings', {
   settingValue: text('setting_value').notNull().default(''),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
+
+export const processRates = pgTable('process_rates', {
+  id: serial('id').primaryKey(),
+  processName: text('process_name').notNull(),
+  supplierId: integer('supplier_id').references(() => suppliers.id, { onDelete: 'set null' }),
+  unit: text('unit').notNull().default('kg'),
+  rate: doublePrecision('rate').notNull().default(0),
+  currency: text('currency').notNull().default('INR'),
+  effectiveDate: text('effective_date').notNull().default(''),
+  approvalStatus: text('approval_status').notNull().default('Pending'),
+  approvedBy: text('approved_by').notNull().default(''),
+  notes: text('notes').notNull().default(''),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const tnaTasks = pgTable('tna_tasks', {
+  id: serial('id').primaryKey(),
+  orderId: integer('order_id')
+    .references(() => orders.id, { onDelete: 'cascade' })
+    .notNull(),
+  styleNumber: text('style_number').notNull().default(''),
+  milestone: text('milestone').notNull(),
+  department: text('department').notNull().default('Merchandising'),
+  responsibleName: text('responsible_name').notNull().default(''),
+  plannedStart: text('planned_start').notNull().default(''),
+  plannedEnd: text('planned_end').notNull().default(''),
+  actualStart: text('actual_start').notNull().default(''),
+  actualEnd: text('actual_end').notNull().default(''),
+  status: text('status').notNull().default('Pending'),
+  dependency: text('dependency').notNull().default(''),
+  sortOrder: integer('sort_order').notNull().default(0),
+  remarks: text('remarks').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const jobWorkChallans = pgTable('job_work_challans', {
+  id: serial('id').primaryKey(),
+  challanNo: text('challan_no').notNull().unique(),
+  challanDate: text('challan_date').notNull(),
+  orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+  styleNumber: text('style_number').notNull().default(''),
+  supplierId: integer('supplier_id')
+    .references(() => suppliers.id, { onDelete: 'restrict' })
+    .notNull(),
+  processName: text('process_name').notNull().default('Knitting'),
+  lotNumber: text('lot_number').notNull().default(''),
+  materialDesc: text('material_desc').notNull().default(''),
+  outwardWeightKg: doublePrecision('outward_weight_kg').notNull().default(0),
+  returnWeightKg: doublePrecision('return_weight_kg').notNull().default(0),
+  acceptedWeightKg: doublePrecision('accepted_weight_kg').notNull().default(0),
+  rejectedWeightKg: doublePrecision('rejected_weight_kg').notNull().default(0),
+  expectedLossPct: doublePrecision('expected_loss_pct').notNull().default(3),
+  ratePerKg: doublePrecision('rate_per_kg').notNull().default(0),
+  amount: doublePrecision('amount').notNull().default(0),
+  status: text('status').notNull().default('Outward'),
+  remarks: text('remarks').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const orderClosures = pgTable('order_closures', {
+  id: serial('id').primaryKey(),
+  orderId: integer('order_id')
+    .references(() => orders.id, { onDelete: 'cascade' })
+    .notNull(),
+  action: text('action').notNull().default('Closed'),
+  closedBy: text('closed_by').notNull().default(''),
+  confirmedQty: integer('confirmed_qty').notNull().default(0),
+  shippedQty: integer('shipped_qty').notNull().default(0),
+  revenueInr: doublePrecision('revenue_inr').notNull().default(0),
+  budgetInr: doublePrecision('budget_inr').notNull().default(0),
+  actualCostInr: doublePrecision('actual_cost_inr').notNull().default(0),
+  profitInr: doublePrecision('profit_inr').notNull().default(0),
+  marginPct: doublePrecision('margin_pct').notNull().default(0),
+  fabricLossKg: doublePrecision('fabric_loss_kg').notNull().default(0),
+  checklistJson: text('checklist_json').notNull().default('[]'),
+  remarks: text('remarks').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+

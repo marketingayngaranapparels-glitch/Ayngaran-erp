@@ -473,6 +473,10 @@ export interface ExtractedSupplierProfileItem {
   email: string;
   phone: string;
   gstNumber: string;
+  panNumber: string;
+  bankName: string;
+  bankAccountNo: string;
+  bankIfsc: string;
   city: string;
   address: string;
   paymentTerms: string;
@@ -508,13 +512,17 @@ Rules:
 - email: Email address.
 - phone: Phone / mobile / WhatsApp number.
 - gstNumber: Indian GSTIN (15-character format) or tax registration number if visible.
+- panNumber: Indian PAN (10-character format) if visible; otherwise "".
+- bankName: Bank name (e.g., HDFC Bank, SBI, Karur Vysya Bank) if visible.
+- bankAccountNo: Bank account number if visible.
+- bankIfsc: IFSC code (11-character format) if visible.
 - city: City / town (e.g., "Tiruppur", "Erode", "Coimbatore", "Karur").
 - address: Full registered / factory / billing address.
 - paymentTerms: Payment terms such as "Net 30 Days", "Net 45 Days", "Advance", "Against Delivery", etc., if mentioned.
 - currency: ISO code ("INR", "USD", "EUR", "GBP", "AED") if visible; otherwise "".
 - rating: Numeric rating between 1 and 5 if printed; otherwise 0.
 - status: "Active" if marked active/approved/verified, "Inactive" if marked inactive/blocked/blacklisted/closed/hold, otherwise "".
-- notes: Any extra remarks, bank details hint, MSME/certifications (GOTS, OEKO-TEX), or status notes.
+- notes: Any extra remarks, MSME/certifications (GOTS, OEKO-TEX), or status notes.
 - confidenceScore: Realistic 0-100 score reflecting legibility and completeness.
 - warnings: List any ambiguous fields, illegible cells, missing GST/contact details, or rows skipped.`;
 
@@ -559,6 +567,10 @@ Rules:
                   email: { type: 'string' },
                   phone: { type: 'string' },
                   gstNumber: { type: 'string' },
+                  panNumber: { type: 'string' },
+                  bankName: { type: 'string' },
+                  bankAccountNo: { type: 'string' },
+                  bankIfsc: { type: 'string' },
                   city: { type: 'string' },
                   address: { type: 'string' },
                   paymentTerms: { type: 'string' },
@@ -575,6 +587,10 @@ Rules:
                   'email',
                   'phone',
                   'gstNumber',
+                  'panNumber',
+                  'bankName',
+                  'bankAccountNo',
+                  'bankIfsc',
                   'city',
                   'address',
                   'paymentTerms',

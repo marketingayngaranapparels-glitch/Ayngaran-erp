@@ -453,7 +453,7 @@ export async function exportCostingSheetPdf(sheet: {
         : []
   )
     .filter((c) => Boolean(c?.dataUrl))
-    .slice(0, 3);
+    .slice(0, 4);
 
   const hasSingleCad = cadList.length === 1;
   const cadBoxX = pageWidth - 68;
@@ -1033,8 +1033,8 @@ export async function exportCostingTemplatePdf(params: {
     ],
   });
 
-  // Optional CAD Strip (up to 3 sketches / PDF page-1 renders) at bottom
-  const cadList = (params.cadImages || []).filter((c) => Boolean(c?.dataUrl)).slice(0, 3);
+  // Optional CAD Strip (up to 4 sketches / PDF page-1 renders) at bottom
+  const cadList = (params.cadImages || []).filter((c) => Boolean(c?.dataUrl)).slice(0, 4);
   if (cadList.length > 0) {
     const stripY = 148;
     const boxH = 42;
@@ -1120,5 +1120,265 @@ export async function exportCostingTemplatePdf(params: {
   doc.save(`Costing_${params.styleNumber}_Rev${params.versionNo}_Template.pdf`);
 }
 
+export async function exportDeliveryChallanPdf(challan: {
+  challanNo: string;
+  challanDate: string;
+  orderNo?: string;
+  styleNumber?: string;
+  supplierName: string;
+  supplierGst?: string;
+  supplierCity?: string;
+  processName: string;
+  lotNumber?: string;
+  materialDesc?: string;
+  outwardWeightKg: number;
+  returnWeightKg: number;
+  acceptedWeightKg: number;
+  rejectedWeightKg: number;
+  weightDiffKg: number;
+  actualLossPct: number;
+  expectedLossPct: number;
+  balanceWeightKg: number;
+  ratePerKg: number;
+  amount: number;
+  excessLossFlag?: boolean;
+  status: string;
+  remarks?: string;
+}) {
+  const logoDataUrl = await loadCircularLogoDataUrl();
+  const doc = new jsPDF();
+  const pageWidth = doc.internal.pageSize.getWidth();
 
+  drawPdfHeader(
+    doc,
+    28,
+    'JOB WORK DELIVERY CHALLAN · TIRUPPUR, TAMIL NADU, INDIA',
+    15,
+    logoDataUrl,
+  );
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(11);
+  doc.text('DELIVERY CHALLAN', pageWidth - 14, 13, { align: 'right' });
+  doc.setFontSize(8.5);
+  doc.text(challan.challanNo, pageWidth - 14, 20, { align: 'right' });
 
+  autoTable(doc, {
+    startY: 34,
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 3, textColor: [15, 23, 42] },
+    columnStyles: { 0: { cellWidth: 94 }, 1: { cellWidth: 88 } },
+    head: [['JOB WORKER / PROCESSOR', 'CHALLAN & ORDER DETAILS']],
+    headStyles: { fillColor: [241, 245, 249], textColor: [15, 34, 61], fontStyle: 'bold', fontSize: 8 },
+    body: [
+      [
+        [
+          challan.supplierName || '—',
+          challan.supplierCity || '',
+          challan.supplierGst ? `GSTIN: ${challan.supplierGst}` : '',
+        ].filter(Boolean).join('\n'),
+        [
+          `Challan No: ${challan.challanNo}`,
+          `Date: ${challan.challanDate || new Date().toISOString().slice(0, 10)}`,
+          `Process: ${challan.processName}`,
+          `Order / Style: ${challan.orderNo || 'General'}${challan.styleNumber ? ` · ${challan.styleNumber}` : ''}`,
+          `Lot No: ${challan.lotNumber || '—'}   |   Status: ${challan.status}`,
+        ].join('\n'),
+      ],
+    ],
+  });
+
+  const afterMeta = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 76;
+
+  autoTable(doc, {
+    startY: afterMeta + 6,
+    head: [['Description', 'Outward (kg)', 'Returned (kg)', 'Accepted (kg)', 'Rejected (kg)', 'Balance (kg)', 'Rate / kg', 'Amount (INR)']],
+    body: [
+      [
+        challan.materialDesc || `${challan.processName} lot ${challan.lotNumber || ''}`.trim(),
+        Number(challan.outwardWeightKg || 0).toFixed(2),
+        Number(challan.returnWeightKg || 0).toFixed(2),
+        Number(challan.acceptedWeightKg || 0).toFixed(2),
+        Number(challan.rejectedWeightKg || 0).toFixed(2),
+        Number(challan.balanceWeightKg || 0).toFixed(2),
+        Number(challan.ratePerKg || 0).toFixed(2),
+        Number(challan.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+      ],
+    ],
+    styles: { fontSize: 8, cellPadding: 2.8, valign: 'top' },
+    headStyles: { fillColor: [15, 34, 61], textColor: 255, fontSize: 7.8 },
+    columnStyles: {
+      1: { halign: 'right' },
+      2: { halign: 'right' },
+      3: { halign: 'right' },
+      4: { halign: 'right' },
+      5: { halign: 'right' },
+      6: { halign: 'right' },
+      7: { halign: 'right', fontStyle: 'bold' },
+    },
+  });
+
+  const afterItems = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 116;
+
+  autoTable(doc, {
+    startY: afterItems + 6,
+    margin: { left: 14, right: pageWidth - 114 },
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 2.6 },
+    head: [['Weight Loss Reconciliation', 'Value']],
+    headStyles: { fillColor: [241, 245, 249], textColor: [15, 34, 61], fontStyle: 'bold' },
+    body: [
+      ['Weight Difference (kg)', `${Number(challan.weightDiffKg || 0).toFixed(2)} kg`],
+      ['Actual Process Loss %', `${Number(challan.actualLossPct || 0).toFixed(2)}%`],
+      ['Expected / Allowed Loss %', `${Number(challan.expectedLossPct || 0).toFixed(2)}%`],
+      ['Reconciliation Status', challan.excessLossFlag ? 'ALERT: Excess Loss Above Allowed %' : 'Within Tolerance'],
+    ],
+  });
+
+  const afterLoss = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 160;
+  if (challan.remarks) {
+    doc.setFontSize(8.5);
+    doc.setTextColor(15, 34, 61);
+    doc.text('Remarks:', 14, afterLoss + 10);
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(challan.remarks, 14, afterLoss + 15, { maxWidth: pageWidth - 28 });
+  }
+
+  const sigY = Math.max(afterLoss + 42, 248);
+  doc.setDrawColor(203, 213, 225);
+  doc.line(14, sigY, 64, sigY);
+  doc.line(80, sigY, 130, sigY);
+  doc.line(146, sigY, 196, sigY);
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  doc.text('Stores / Dispatch', 39, sigY + 5, { align: 'center' });
+  doc.text('Receiver Signature', 105, sigY + 5, { align: 'center' });
+  doc.text('Authorized Signatory', 171, sigY + 5, { align: 'center' });
+
+  doc.save(`${challan.challanNo}_DeliveryChallan.pdf`);
+}
+
+export async function exportOrderPnlClosurePdf(pnl: {
+  orderNo: string;
+  buyerPoNumber?: string;
+  buyerName: string;
+  styleNumber: string;
+  status: string;
+  currency: string;
+  confirmedQty: number;
+  shippedQty: number;
+  producedQty: number;
+  confirmedRevenueInr: number;
+  shippedRevenueInr: number;
+  budgetInr: number;
+  poCommitmentInr: number;
+  jobWorkCostInr: number;
+  fabricLossKg: number;
+  actualInvoicedCostInr: number;
+  actualPaidCostInr: number;
+  buyerReceivedInr: number;
+  effectiveCostInr: number;
+  costPerGarmentInr: number;
+  profitInr: number;
+  marginPct: number;
+  budgetVarianceInr: number;
+  costType: string;
+  checklist: Array<{ key: string; label: string; passed: boolean }>;
+  latestClosure?: { action: string; closedBy: string; remarks: string; createdAt?: string } | null;
+}) {
+  const logoDataUrl = await loadCircularLogoDataUrl();
+  const doc = new jsPDF();
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const fmtInr = (n: number) => `INR ${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+
+  drawPdfHeader(
+    doc,
+    28,
+    'ORDER P&L & CLOSURE SUMMARY · TIRUPPUR, TAMIL NADU, INDIA',
+    15,
+    logoDataUrl,
+  );
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(11);
+  doc.text(`ORDER: ${pnl.orderNo}`, pageWidth - 14, 13, { align: 'right' });
+  doc.setFontSize(8.5);
+  doc.text(`Status: ${pnl.status} · ${new Date().toLocaleDateString('en-IN')}`, pageWidth - 14, 20, { align: 'right' });
+
+  autoTable(doc, {
+    startY: 34,
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 2.8, textColor: [15, 23, 42] },
+    columnStyles: {
+      0: { fillColor: [241, 245, 249], fontStyle: 'bold', cellWidth: 36 },
+      2: { fillColor: [241, 245, 249], fontStyle: 'bold', cellWidth: 36 },
+    },
+    body: [
+      ['Buyer', pnl.buyerName || '—', 'Buyer PO No', pnl.buyerPoNumber || '—'],
+      ['Style Number', pnl.styleNumber, 'Order Status', pnl.status],
+      ['Confirmed Qty', `${pnl.confirmedQty.toLocaleString('en-IN')} pcs`, 'Produced / Shipped', `${pnl.producedQty.toLocaleString('en-IN')} / ${pnl.shippedQty.toLocaleString('en-IN')} pcs`],
+      ['Cost Basis', pnl.costType, 'Fabric Loss', `${Number(pnl.fabricLossKg || 0).toFixed(2)} kg`],
+    ],
+  });
+
+  const y1 = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 74;
+
+  autoTable(doc, {
+    startY: y1 + 6,
+    head: [['Financial Line Item', 'Amount (INR)', 'Notes']],
+    body: [
+      ['Confirmed Order Revenue', fmtInr(pnl.confirmedRevenueInr), `Order currency: ${pnl.currency}`],
+      ['Shipped Revenue', fmtInr(pnl.shippedRevenueInr), `${pnl.shippedQty.toLocaleString('en-IN')} pcs dispatched`],
+      ['Buyer Receipts Collected', fmtInr(pnl.buyerReceivedInr), 'Recorded in Accounts'],
+      ['Costing Budget (Target)', fmtInr(pnl.budgetInr), 'From latest approved/saved costing'],
+      ['PO Commitments (Open/Issued)', fmtInr(pnl.poCommitmentInr), 'Excludes cancelled / rejected POs'],
+      ['Job Work Challan Value', fmtInr(pnl.jobWorkCostInr), `Weight loss: ${Number(pnl.fabricLossKg || 0).toFixed(2)} kg`],
+      ['Actual Invoiced Costs', fmtInr(pnl.actualInvoicedCostInr), 'Supplier bills & factory expenses'],
+      ['Actual Paid Costs', fmtInr(pnl.actualPaidCostInr), 'Settled supplier payments'],
+      ['Effective Total Cost Used', fmtInr(pnl.effectiveCostInr), `Cost / garment: INR ${pnl.costPerGarmentInr.toFixed(2)}`],
+      ['Budget Variance (Budget - Cost)', fmtInr(pnl.budgetVarianceInr), pnl.budgetVarianceInr >= 0 ? 'Favorable (under budget)' : 'Over budget'],
+      ['Net Profit / (Loss)', fmtInr(pnl.profitInr), `Margin: ${pnl.marginPct.toFixed(1)}%`],
+    ],
+    styles: { fontSize: 8.4, cellPadding: 2.6 },
+    headStyles: { fillColor: [15, 34, 61], textColor: 255 },
+    columnStyles: { 1: { halign: 'right', fontStyle: 'bold' } },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+  });
+
+  const y2 = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 170;
+
+  autoTable(doc, {
+    startY: y2 + 6,
+    head: [['Closure Checklist Requirement', 'Status']],
+    body: pnl.checklist.map((c) => [c.label, c.passed ? 'PASSED' : 'PENDING']),
+    styles: { fontSize: 8.4, cellPadding: 2.4 },
+    headStyles: { fillColor: [15, 118, 110], textColor: 255 },
+    columnStyles: { 1: { halign: 'center', fontStyle: 'bold', cellWidth: 34 } },
+  });
+
+  const y3 = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 220;
+  if (pnl.latestClosure) {
+    doc.setFontSize(8.2);
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      `Latest Closure Event: ${pnl.latestClosure.action} by ${pnl.latestClosure.closedBy}${pnl.latestClosure.remarks ? ` — "${pnl.latestClosure.remarks}"` : ''}`,
+      14,
+      y3 + 10,
+      { maxWidth: pageWidth - 28 },
+    );
+  }
+
+  const sigY = Math.max(y3 + 28, 258);
+  if (sigY < 282) {
+    doc.setDrawColor(203, 213, 225);
+    doc.line(14, sigY, 64, sigY);
+    doc.line(80, sigY, 130, sigY);
+    doc.line(146, sigY, 196, sigY);
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text('Merchandiser', 39, sigY + 5, { align: 'center' });
+    doc.text('Accounts Manager', 105, sigY + 5, { align: 'center' });
+    doc.text('Managing Director', 171, sigY + 5, { align: 'center' });
+  }
+
+  doc.save(`${pnl.orderNo}_PnL_Closure_Summary.pdf`);
+}

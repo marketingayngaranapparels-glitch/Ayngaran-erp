@@ -20,6 +20,7 @@ import {
   ZoomOut,
   RotateCcw,
   Columns2,
+  GitBranch,
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { formatCurrency, formatNumber, safeJsonParse } from '../../lib/erp-constants.ts';
@@ -33,6 +34,7 @@ import {
 } from '../../lib/costing-template.ts';
 import { CostingTemplateSheet } from './CostingTemplateSheet.tsx';
 import { PoCostMappingPanel, type OrderBudgetApiResponse } from './PoCostMappingPanel.tsx';
+import { ProcessRateCardTab } from './ProcessRateCardTab.tsx';
 import { isPdfDataUrl } from '../../lib/pdf-renderer.ts';
 import {
   deleteDraftAttachment,
@@ -118,6 +120,11 @@ interface CostingSheet {
   cadImage2DataUrl?: string;
   cadImage3Name?: string;
   cadImage3DataUrl?: string;
+  cadImage4Name?: string;
+  cadImage4DataUrl?: string;
+  buyerTargetPrice?: number;
+  negotiationComments?: string;
+  revisionReason?: string;
   techpackName?: string;
   techpackDataUrl?: string;
   techpackAttachmentId?: number | null;
@@ -186,10 +193,10 @@ function calcFabricLine(f: FabricCostItem): number {
   return Number(f.consumption || 0) * (1 + Number(f.wastagePct || 0) / 100) * Number(f.rate || 0);
 }
 
-type PreviewTabKey = 'cad1' | 'cad2' | 'cad3' | 'techpack' | 'both';
+type PreviewTabKey = 'cad1' | 'cad2' | 'cad3' | 'cad4' | 'techpack' | 'both';
 
 interface CadSlotItem {
-  slot: 'cad1' | 'cad2' | 'cad3';
+  slot: 'cad1' | 'cad2' | 'cad3' | 'cad4';
   label: string;
   name: string;
   dataUrl: string;
@@ -372,6 +379,7 @@ export function CostingView({
   const [orders, setOrders] = useState<Array<{ id: number; buyerId: number; buyerName?: string; orderNo: string; buyerPoNumber?: string; styleNumber: string; orderQty: number; unitPrice?: number; currency?: string; fabricComposition?: string; gsm?: number; colour?: string }>>([]);
   const [buyerFilter, setBuyerFilter] = useState<string>('ALL');
   const [orderFilter, setOrderFilter] = useState<string>('ALL');
+  const [styleFilter, setStyleFilter] = useState<string>('ALL');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [viewingSheet, setViewingSheet] = useState<CostingSheet | null>(null);
@@ -388,10 +396,13 @@ export function CostingView({
   const [notice, setNotice] = useState('');
   const [extractionBanner, setExtractionBanner] = useState<ExtractionBanner | null>(null);
 
+  const [costingTab, setCostingTab] = useState<'sheets' | 'rates'>('sheets');
+  const [revisingId, setRevisingId] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cad1InputRef = useRef<HTMLInputElement | null>(null);
   const cad2InputRef = useRef<HTMLInputElement | null>(null);
   const cad3InputRef = useRef<HTMLInputElement | null>(null);
+  const cad4InputRef = useRef<HTMLInputElement | null>(null);
   const techpackInputRef = useRef<HTMLInputElement | null>(null);
 
   const [styleNumber, setStyleNumber] = useState('');
@@ -402,14 +413,19 @@ export function CostingView({
   const [fobOverride, setFobOverride] = useState('');
   const [currency, setCurrency] = useState('INR');
   const [notes, setNotes] = useState('');
+  const [buyerTargetPrice, setBuyerTargetPrice] = useState('');
+  const [negotiationComments, setNegotiationComments] = useState('');
+  const [revisionReason, setRevisionReason] = useState('');
 
-  // 3 CAD Image/PDF Slots (Front / Back / Detail)
+  // 4 CAD Image/PDF Slots (Front / Back / Detail / Measurement & Spec)
   const [cadImageName, setCadImageName] = useState('');
   const [cadImageDataUrl, setCadImageDataUrl] = useState('');
   const [cadImage2Name, setCadImage2Name] = useState('');
   const [cadImage2DataUrl, setCadImage2DataUrl] = useState('');
   const [cadImage3Name, setCadImage3Name] = useState('');
   const [cadImage3DataUrl, setCadImage3DataUrl] = useState('');
+  const [cadImage4Name, setCadImage4Name] = useState('');
+  const [cadImage4DataUrl, setCadImage4DataUrl] = useState('');
 
   // Techpack (supports up to 50 MB chunked upload + legacy inline data URL)
   const [techpackName, setTechpackName] = useState('');
@@ -490,6 +506,7 @@ export function CostingView({
     if (s.cadImageDataUrl) list.push({ slot: 'cad1', label: 'CAD 1', name: s.cadImageName || 'CAD-1', dataUrl: s.cadImageDataUrl });
     if (s.cadImage2DataUrl) list.push({ slot: 'cad2', label: 'CAD 2', name: s.cadImage2Name || 'CAD-2', dataUrl: s.cadImage2DataUrl });
     if (s.cadImage3DataUrl) list.push({ slot: 'cad3', label: 'CAD 3', name: s.cadImage3Name || 'CAD-3', dataUrl: s.cadImage3DataUrl });
+    if (s.cadImage4DataUrl) list.push({ slot: 'cad4', label: 'CAD 4 (Spec)', name: s.cadImage4Name || 'CAD-4', dataUrl: s.cadImage4DataUrl });
     return list;
   }
 
@@ -498,6 +515,7 @@ export function CostingView({
     if (cadImageDataUrl) list.push({ slot: 'cad1', label: 'CAD 1', name: cadImageName || 'CAD-1', dataUrl: cadImageDataUrl });
     if (cadImage2DataUrl) list.push({ slot: 'cad2', label: 'CAD 2', name: cadImage2Name || 'CAD-2', dataUrl: cadImage2DataUrl });
     if (cadImage3DataUrl) list.push({ slot: 'cad3', label: 'CAD 3', name: cadImage3Name || 'CAD-3', dataUrl: cadImage3DataUrl });
+    if (cadImage4DataUrl) list.push({ slot: 'cad4', label: 'CAD 4 (Spec)', name: cadImage4Name || 'CAD-4', dataUrl: cadImage4DataUrl });
     return list;
   }
 
@@ -635,7 +653,7 @@ export function CostingView({
     }
   }
 
-  async function handleCadFile(slot: 'cad1' | 'cad2' | 'cad3', file: File) {
+  async function handleCadFile(slot: 'cad1' | 'cad2' | 'cad3' | 'cad4', file: File) {
     setError('');
     const mime = file.type.toLowerCase();
     const isPdf = mime === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
@@ -655,9 +673,12 @@ export function CostingView({
     } else if (slot === 'cad2') {
       setCadImage2Name(file.name);
       setCadImage2DataUrl(dataUrl);
-    } else {
+    } else if (slot === 'cad3') {
       setCadImage3Name(file.name);
       setCadImage3DataUrl(dataUrl);
+    } else {
+      setCadImage4Name(file.name);
+      setCadImage4DataUrl(dataUrl);
     }
   }
 
@@ -706,12 +727,17 @@ export function CostingView({
     setFobOverride('');
     setCurrency('INR');
     setNotes('');
+    setBuyerTargetPrice('');
+    setNegotiationComments('');
+    setRevisionReason('');
     setCadImageName('');
     setCadImageDataUrl('');
     setCadImage2Name('');
     setCadImage2DataUrl('');
     setCadImage3Name('');
     setCadImage3DataUrl('');
+    setCadImage4Name('');
+    setCadImage4DataUrl('');
     setTechpackName('');
     setTechpackDataUrl('');
     setTechpackAttachmentId(null);
@@ -728,7 +754,7 @@ export function CostingView({
     setTemplateData(createBlankCostingTemplate(500));
   }
 
-  function openNew(presetBuyer?: string, presetOrder?: string) {
+  function openNew(presetBuyer?: string, presetOrder?: string, presetStyle?: string) {
     setEditingId(null);
     setExtractionBanner(null);
     setError('');
@@ -746,6 +772,8 @@ export function CostingView({
         setOrderQty(Number(matched.orderQty || 1000));
         void autoFetchFromOrder(presetOrder);
       }
+    } else if (presetStyle && presetStyle !== 'ALL') {
+      setStyleNumber(presetStyle);
     }
     setModalOpen(true);
   }
@@ -764,12 +792,17 @@ export function CostingView({
     setFobOverride(s.fobPrice && s.fobPrice !== s.sellingPrice ? String(s.fobPrice) : '');
     setCurrency(s.currency || 'INR');
     setNotes(s.notes || '');
+    setBuyerTargetPrice(s.buyerTargetPrice ? String(s.buyerTargetPrice) : '');
+    setNegotiationComments(s.negotiationComments || '');
+    setRevisionReason(s.revisionReason || '');
     setCadImageName(s.cadImageName || '');
     setCadImageDataUrl(s.cadImageDataUrl || '');
     setCadImage2Name(s.cadImage2Name || '');
     setCadImage2DataUrl(s.cadImage2DataUrl || '');
     setCadImage3Name(s.cadImage3Name || '');
     setCadImage3DataUrl(s.cadImage3DataUrl || '');
+    setCadImage4Name(s.cadImage4Name || '');
+    setCadImage4DataUrl(s.cadImage4DataUrl || '');
     setTechpackName(s.techpackName || '');
     setTechpackDataUrl(s.techpackDataUrl || '');
     setTechpackAttachmentId(s.techpackAttachmentId ?? null);
@@ -995,6 +1028,11 @@ export function CostingView({
           cadImage2DataUrl,
           cadImage3Name,
           cadImage3DataUrl,
+          cadImage4Name,
+          cadImage4DataUrl,
+          buyerTargetPrice: buyerTargetPrice ? Number(buyerTargetPrice) : 0,
+          negotiationComments,
+          revisionReason,
           techpackName,
           techpackDataUrl,
           techpackAttachmentId,
@@ -1057,6 +1095,34 @@ export function CostingView({
     await load();
     if (viewingSheet && viewingSheet.id === id && updated) {
       setViewingSheet({ ...viewingSheet, ...updated });
+    }
+  }
+
+  async function createRevision(sheet: CostingSheet) {
+    setError('');
+    setNotice('');
+    setRevisingId(sheet.id);
+    try {
+      const res = await authFetch(`/api/costing/${sheet.id}/revise`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          revisionReason: `Negotiation revision from Rev ${sheet.versionNo}`,
+          buyerTargetPrice: sheet.buyerTargetPrice || 0,
+          negotiationComments: sheet.negotiationComments || '',
+        }),
+      });
+      const created = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(created.error || 'Failed to create costing revision.');
+        return;
+      }
+      setNotice(`Created Rev ${created.versionNo} from Rev ${sheet.versionNo} (${sheet.styleNumber}). Original version kept intact.`);
+      await load();
+      setViewingSheet(null);
+      openEdit(created as CostingSheet);
+    } finally {
+      setRevisingId(null);
     }
   }
 
@@ -1145,7 +1211,7 @@ export function CostingView({
               </button>
               <button
                 type="button"
-                onClick={() => openNew(buyerFilter, orderFilter)}
+                onClick={() => openNew(buyerFilter, orderFilter, styleFilter)}
                 className={`${btnPrimary} whitespace-nowrap shrink-0`}
               >
                 <Plus className="w-3.5 h-3.5" /> New Buyer Order Costing
@@ -1173,197 +1239,243 @@ export function CostingView({
         </div>
       )}
 
-      {/* Buyer-Wise & Order-Wise Filter Buttons */}
-      <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                setBuyerFilter('ALL');
-                setOrderFilter('ALL');
-              }}
-              className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
-                buyerFilter === 'ALL'
-                  ? 'bg-[#0F223D] text-white border-[#0F223D]'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              All Buyers ({sheets.length})
-            </button>
-            {buyers.map((b) => {
-              const count = sheets.filter((s) => String(s.buyerId ?? '') === String(b.id)).length;
-              return (
-                <button
-                  key={b.id}
-                  type="button"
-                  onClick={() => {
-                    setBuyerFilter(String(b.id));
-                    setOrderFilter('ALL');
-                  }}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
-                    buyerFilter === String(b.id)
-                      ? 'bg-[#0F766E] text-white border-[#0F766E]'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-teal-50'
-                  }`}
-                >
-                  {b.companyName} ({count})
-                </button>
-              );
-            })}
-          </div>
-          <div className="flex items-center gap-2">
-            <select
-              value={orderFilter}
-              disabled={buyerFilter === 'ALL'}
-              onChange={(e) => setOrderFilter(e.target.value)}
-              className={`h-8 px-2.5 rounded-md border border-slate-200 text-xs ${
-                buyerFilter === 'ALL'
-                  ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                  : 'bg-slate-50 text-slate-800'
-              }`}
-              aria-label="Filter by buyer order"
-            >
-              {buyerFilter === 'ALL' ? (
-                <option value="ALL">Select a buyer first</option>
-              ) : (() => {
-                const buyerOrders = orders.filter((o) => String(o.buyerId) === buyerFilter);
-                if (buyerOrders.length === 0) {
-                  return <option value="ALL">No orders entered</option>;
-                }
-                return (
-                  <>
-                    <option value="ALL">
-                      {buyerOrders.length === 1
-                        ? `All Orders (${buyerOrders[0].orderNo})`
-                        : `All Buyer Orders (${buyerOrders.length})`}
-                    </option>
-                    {buyerOrders.map((o) => (
-                      <option key={o.id} value={String(o.id)}>
-                        {o.orderNo} · {o.styleNumber}
-                      </option>
-                    ))}
-                  </>
-                );
-              })()}
-            </select>
-            {canCreate && buyerFilter !== 'ALL' && (
-              <button
-                type="button"
-                onClick={() => openNew(buyerFilter, orderFilter)}
-                className={`${btnTeal} py-1 px-2.5 text-xs whitespace-nowrap`}
-              >
-                <Plus className="w-3 h-3" /> Costing for Buyer
-              </button>
-            )}
-          </div>
-        </div>
-        {buyerFilter !== 'ALL' && (() => {
-          const buyerOrders = orders.filter((o) => String(o.buyerId) === buyerFilter);
-          if (!buyerOrders.length) return null;
-          return (
-            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
-              <span className="text-[11px] font-medium text-slate-500 mr-1">Order-Wise:</span>
-              <button
-                type="button"
-                onClick={() => setOrderFilter('ALL')}
-                className={`px-2 py-0.5 rounded text-[11px] font-medium border cursor-pointer ${
-                  orderFilter === 'ALL'
-                    ? 'bg-[#0F223D] text-white border-[#0F223D]'
-                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                }`}
-              >
-                All ({buyerOrders.length})
-              </button>
-              {buyerOrders.map((o) => {
-                const hasSheet = sheets.some((s) => s.orderId === o.id);
-                return (
-                  <button
-                    key={o.id}
-                    type="button"
-                    onClick={() => setOrderFilter(String(o.id))}
-                    className={`px-2 py-0.5 rounded text-[11px] font-mono border cursor-pointer flex items-center gap-1 ${
-                      orderFilter === String(o.id)
-                        ? 'bg-[#0F766E] text-white border-[#0F766E]'
-                        : hasSheet
-                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
-                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    {o.orderNo} · {o.styleNumber}
-                  </button>
-                );
-              })}
-            </div>
-          );
-        })()}
+      {/* Top Section Switcher: Costing Sheets vs Master Process Rate Card */}
+      <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 pb-0.5">
+        <button
+          type="button"
+          onClick={() => setCostingTab('sheets')}
+          className={`px-4 py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
+            costingTab === 'sheets' ? 'border-[#0F766E] text-[#0F223D]' : 'border-transparent text-slate-500 hover:text-[#0F223D]'
+          }`}
+        >
+          Costing Sheets ({sheets.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setCostingTab('rates')}
+          className={`px-4 py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
+            costingTab === 'rates' ? 'border-[#0F766E] text-[#0F223D]' : 'border-transparent text-slate-500 hover:text-[#0F223D]'
+          }`}
+        >
+          Process Rate Card
+        </button>
       </div>
 
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-xs font-medium text-slate-500 border-b border-slate-200">
-              <tr>
-                <th className="px-4 py-2.5 text-left">Buyer / Order</th>
-                <th className="px-4 py-2.5 text-left">Style / Rev</th>
-                <th className="px-4 py-2.5 text-right">Fabric</th>
-                <th className="px-4 py-2.5 text-right">Trims</th>
-                <th className="px-4 py-2.5 text-right">Print/Emb</th>
-                <th className="px-4 py-2.5 text-right">Mfg + Other</th>
-                <th className="px-4 py-2.5 text-right">Cost / pc</th>
-                <th className="px-4 py-2.5 text-right">Selling / FOB</th>
-                <th className="px-4 py-2.5 text-right">Order Total</th>
-                <th className="px-4 py-2.5 text-left">Status</th>
-                <th className="px-4 py-2.5 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {sheets.filter((s) => {
-                if (buyerFilter !== 'ALL' && String(s.buyerId ?? '') !== buyerFilter) return false;
-                if (orderFilter !== 'ALL' && String(s.orderId ?? '') !== orderFilter) return false;
-                return true;
-              }).length === 0 && (
-                <tr>
-                  <td colSpan={11} className="px-6 py-12 text-center">
-                    <div className="max-w-md mx-auto space-y-3">
-                      <FileText className="w-8 h-8 text-slate-300 mx-auto" />
-                      <div className="text-sm font-semibold text-[#0F223D]">
-                        {sheets.length === 0 ? 'No costing sheets yet' : 'No costing sheets for this buyer / order filter'}
-                      </div>
-                      <p className="text-xs text-slate-500">
-                        Select a buyer order and create its dedicated costing sheet. Updating it updates only that particular buyer order price.
-                      </p>
-                      {canCreate && (
-                        <div className="flex items-center justify-center gap-2 pt-1">
-                          <button
-                            type="button"
-                            disabled={uploading}
-                            onClick={() => fileInputRef.current?.click()}
-                            className={btnTeal}
-                          >
-                            {uploading ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Upload className="w-3.5 h-3.5" />
+      {costingTab === 'rates' && (
+        <ProcessRateCardTab
+          canCreate={canCreate}
+          canEdit={canEdit}
+          canApprove={canApprove}
+          canDelete={canDelete}
+        />
+      )}
+
+      {/* Unified Buyer -> PO / Order -> Style Dropdown Filter Box */}
+      {costingTab === 'sheets' && (() => {
+        const availableOrders =
+          buyerFilter === 'ALL'
+            ? orders
+            : orders.filter((o) => String(o.buyerId) === buyerFilter);
+
+        const styleSet = new Set<string>();
+        const styleOrderSource =
+          orderFilter === 'ALL'
+            ? availableOrders
+            : availableOrders.filter((o) => String(o.id) === orderFilter);
+        styleOrderSource.forEach((o) => {
+          const st = String(o.styleNumber ?? '').trim();
+          if (st) styleSet.add(st);
+        });
+        sheets.forEach((s) => {
+          if (buyerFilter !== 'ALL' && String(s.buyerId ?? '') !== buyerFilter) return;
+          if (orderFilter !== 'ALL' && String(s.orderId ?? '') !== orderFilter) return;
+          const st = String(s.styleNumber ?? '').trim();
+          if (st) styleSet.add(st);
+        });
+        const availableStyles = Array.from(styleSet).sort((a, b) => a.localeCompare(b));
+
+        const filteredSheets = sheets.filter((s) => {
+          if (buyerFilter !== 'ALL' && String(s.buyerId ?? '') !== buyerFilter) return false;
+          if (orderFilter !== 'ALL' && String(s.orderId ?? '') !== orderFilter) return false;
+          if (
+            styleFilter !== 'ALL' &&
+            String(s.styleNumber ?? '').trim().toLowerCase() !== styleFilter.trim().toLowerCase()
+          ) {
+            return false;
+          }
+          return true;
+        });
+
+        const hasActiveFilter = buyerFilter !== 'ALL' || orderFilter !== 'ALL' || styleFilter !== 'ALL';
+
+        return (
+          <>
+            <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.2fr_1.4fr_1.1fr_auto] gap-3 items-end">
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-600">Buyer</span>
+                  <select
+                    value={buyerFilter}
+                    onChange={(e) => {
+                      setBuyerFilter(e.target.value);
+                      setOrderFilter('ALL');
+                      setStyleFilter('ALL');
+                    }}
+                    className={`${selectClass} h-9 text-xs w-full`}
+                    aria-label="Select buyer"
+                  >
+                    <option value="ALL">All Buyers ({sheets.length})</option>
+                    {buyers.map((b) => {
+                      const count = sheets.filter((s) => String(s.buyerId ?? '') === String(b.id)).length;
+                      return (
+                        <option key={b.id} value={String(b.id)}>
+                          {b.companyName} ({count})
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-600">PO / Order</span>
+                  <select
+                    value={orderFilter}
+                    onChange={(e) => {
+                      const nextOrder = e.target.value;
+                      setOrderFilter(nextOrder);
+                      setStyleFilter('ALL');
+                    }}
+                    className={`${selectClass} h-9 text-xs w-full`}
+                    aria-label="Select PO or order"
+                  >
+                    <option value="ALL">
+                      {availableOrders.length === 0
+                        ? 'No orders / POs available'
+                        : `All POs / Orders (${availableOrders.length})`}
+                    </option>
+                    {availableOrders.map((o) => {
+                      const poLabel = o.buyerPoNumber ? `PO ${o.buyerPoNumber} · ` : '';
+                      const buyerLabel =
+                        buyerFilter === 'ALL' && o.buyerName ? ` — ${o.buyerName}` : '';
+                      return (
+                        <option key={o.id} value={String(o.id)}>
+                          {poLabel}
+                          {o.orderNo}
+                          {buyerLabel}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-600">Style</span>
+                  <select
+                    value={styleFilter}
+                    onChange={(e) => setStyleFilter(e.target.value)}
+                    className={`${selectClass} h-9 text-xs w-full`}
+                    aria-label="Select style"
+                  >
+                    <option value="ALL">
+                      {availableStyles.length === 0
+                        ? 'No styles available'
+                        : `All Styles (${availableStyles.length})`}
+                    </option>
+                    {availableStyles.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="flex items-center gap-2">
+                  {hasActiveFilter && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBuyerFilter('ALL');
+                        setOrderFilter('ALL');
+                        setStyleFilter('ALL');
+                      }}
+                      className={`${btnSecondary} h-9 px-3 text-xs whitespace-nowrap`}
+                    >
+                      Clear
+                    </button>
+                  )}
+                  {canCreate && (
+                    <button
+                      type="button"
+                      onClick={() => openNew(buyerFilter, orderFilter, styleFilter)}
+                      className={`${btnTeal} h-9 px-3 text-xs whitespace-nowrap`}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      {buyerFilter !== 'ALL' ? 'Costing for Selection' : 'New Costing'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-slate-50 text-xs font-medium text-slate-500 border-b border-slate-200">
+                    <tr>
+                      <th className="px-4 py-2.5 text-left">Buyer / Order</th>
+                      <th className="px-4 py-2.5 text-left">Style / Rev</th>
+                      <th className="px-4 py-2.5 text-right">Fabric</th>
+                      <th className="px-4 py-2.5 text-right">Trims</th>
+                      <th className="px-4 py-2.5 text-right">Print/Emb</th>
+                      <th className="px-4 py-2.5 text-right">Mfg + Other</th>
+                      <th className="px-4 py-2.5 text-right">Cost / pc</th>
+                      <th className="px-4 py-2.5 text-right">Selling / FOB</th>
+                      <th className="px-4 py-2.5 text-right">Order Total</th>
+                      <th className="px-4 py-2.5 text-left">Status</th>
+                      <th className="px-4 py-2.5 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredSheets.length === 0 && (
+                      <tr>
+                        <td colSpan={11} className="px-6 py-12 text-center">
+                          <div className="max-w-md mx-auto space-y-3">
+                            <FileText className="w-8 h-8 text-slate-300 mx-auto" />
+                            <div className="text-sm font-semibold text-[#0F223D]">
+                              {sheets.length === 0 ? 'No costing sheets yet' : 'No costing sheets for this selection'}
+                            </div>
+                            <p className="text-xs text-slate-500">
+                              Choose a buyer, PO / order, and style above to view or create its dedicated costing sheet.
+                            </p>
+                            {canCreate && (
+                              <div className="flex items-center justify-center gap-2 pt-1">
+                                <button
+                                  type="button"
+                                  disabled={uploading}
+                                  onClick={() => fileInputRef.current?.click()}
+                                  className={btnTeal}
+                                >
+                                  {uploading ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Upload className="w-3.5 h-3.5" />
+                                  )}
+                                  Upload Costing PDF
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openNew(buyerFilter, orderFilter, styleFilter)}
+                                  className={btnSecondary}
+                                >
+                                  <Plus className="w-3.5 h-3.5" /> Create for Buyer Order
+                                </button>
+                              </div>
                             )}
-                            Upload Costing PDF
-                          </button>
-                          <button type="button" onClick={() => openNew(buyerFilter, orderFilter)} className={btnSecondary}>
-                            <Plus className="w-3.5 h-3.5" /> Create for Buyer Order
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              )}
-              {sheets
-                .filter((s) => {
-                  if (buyerFilter !== 'ALL' && String(s.buyerId ?? '') !== buyerFilter) return false;
-                  if (orderFilter !== 'ALL' && String(s.orderId ?? '') !== orderFilter) return false;
-                  return true;
-                })
-                .map((s) => {
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    {filteredSheets.map((s) => {
                 const locked = Boolean(s.isLocked || s.status === 'Approved');
                 const usedPct =
                   s.budgetUsage && s.budgetUsage.totalBudgetInr > 0
@@ -1513,6 +1625,22 @@ export function CostingView({
                               <Unlock className="w-3.5 h-3.5" />
                             </button>
                           )}
+                          {canCreate && (
+                            <button
+                              type="button"
+                              disabled={revisingId === s.id}
+                              onClick={() => void createRevision(s)}
+                              title={`Create New Revision (v${s.versionNo + 1}) preserving v${s.versionNo}`}
+                              aria-label={`New revision for ${s.styleNumber}`}
+                              className="p-1.5 rounded-md border border-slate-200 text-[#0F766E] hover:bg-teal-50 hover:border-teal-300 transition-colors cursor-pointer"
+                            >
+                              {revisingId === s.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <GitBranch className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => downloadCostingPdf(s)}
@@ -1533,6 +1661,9 @@ export function CostingView({
           </table>
         </div>
       </div>
+          </>
+        );
+      })()}
 
       {/* Create / Edit / PDF Review Modal */}
       <Modal
@@ -1772,6 +1903,17 @@ export function CostingView({
               }}
             />
             <input
+              ref={cad4InputRef}
+              type="file"
+              accept="application/pdf,image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleCadFile('cad4', f);
+                e.target.value = '';
+              }}
+            />
+            <input
               ref={techpackInputRef}
               type="file"
               accept="application/pdf,image/png,image/jpeg,image/webp"
@@ -1784,13 +1926,14 @@ export function CostingView({
             />
 
             <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-semibold text-[#0F223D]">CAD / Garment Sketches — Up to 3 Files (PDF / Image, max 8 MB each)</div>
+              <div className="text-xs font-semibold text-[#0F223D]">CAD / Garment &amp; Spec Documents — Up to 4 Files (PDF / Image, max 8 MB each)</div>
             </div>
-            <div className="grid sm:grid-cols-3 gap-3">
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
               {([
                 { slot: 'cad1' as const, label: 'CAD 1 (Front)', ref: cad1InputRef, name: cadImageName, url: cadImageDataUrl, clear: () => { setCadImageName(''); setCadImageDataUrl(''); } },
                 { slot: 'cad2' as const, label: 'CAD 2 (Back)', ref: cad2InputRef, name: cadImage2Name, url: cadImage2DataUrl, clear: () => { setCadImage2Name(''); setCadImage2DataUrl(''); } },
                 { slot: 'cad3' as const, label: 'CAD 3 (Detail)', ref: cad3InputRef, name: cadImage3Name, url: cadImage3DataUrl, clear: () => { setCadImage3Name(''); setCadImage3DataUrl(''); } },
+                { slot: 'cad4' as const, label: 'CAD 4 (Meas. & Spec)', ref: cad4InputRef, name: cadImage4Name, url: cadImage4DataUrl, clear: () => { setCadImage4Name(''); setCadImage4DataUrl(''); } },
               ]).map((item) => (
                 <div key={item.slot} className="p-2.5 rounded-md bg-white border border-slate-200 flex items-start gap-2.5">
                   {item.url ? (
@@ -2023,6 +2166,37 @@ export function CostingView({
             <div><span className="text-slate-500 block">Order Total</span><span className="font-mono font-semibold text-[#0F223D] tabular-nums">{formatCurrency(totalOrderValue, currency)}</span></div>
           </div>
 
+          {/* Buyer Negotiation & Revision Tracking */}
+          <div className="grid sm:grid-cols-3 gap-3 p-3.5 rounded-lg bg-slate-50 border border-slate-200">
+            <FormField label={`Buyer Target Price (${currency})`}>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                className={inputClass}
+                value={buyerTargetPrice}
+                onChange={(e) => setBuyerTargetPrice(e.target.value)}
+                placeholder="e.g., 3.50"
+              />
+            </FormField>
+            <FormField label="Revision Reason">
+              <input
+                className={inputClass}
+                value={revisionReason}
+                onChange={(e) => setRevisionReason(e.target.value)}
+                placeholder="e.g., Buyer counter-offer"
+              />
+            </FormField>
+            <FormField label="Negotiation Comments">
+              <input
+                className={inputClass}
+                value={negotiationComments}
+                onChange={(e) => setNegotiationComments(e.target.value)}
+                placeholder="Summary of buyer feedback"
+              />
+            </FormField>
+          </div>
+
           <FormField label="Notes / Remarks">
             <input className={inputClass} value={notes} onChange={(e) => setNotes(e.target.value)} />
           </FormField>
@@ -2114,7 +2288,7 @@ export function CostingView({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="text-xs font-semibold text-[#0F223D] flex items-center gap-1.5">
                         <ImageIcon className="w-3.5 h-3.5 text-[#0F766E]" />
-                        CAD Sketches ({viewCads.length}/3){hasViewTech ? ' & Full Techpack' : ''}
+                        CAD &amp; Spec Docs ({viewCads.length}/4){hasViewTech ? ' & Full Techpack' : ''}
                       </div>
                       {viewCads.length > 0 && hasViewTech && (
                         <button
@@ -2139,7 +2313,7 @@ export function CostingView({
                     </div>
 
                     {viewCads.length > 0 && (
-                      <div className={`grid gap-3 ${viewCads.length === 1 ? 'sm:grid-cols-1 max-w-md' : viewCads.length === 2 ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
+                      <div className={`grid gap-3 ${viewCads.length === 1 ? 'sm:grid-cols-1 max-w-md' : viewCads.length === 2 ? 'sm:grid-cols-2' : viewCads.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2 lg:grid-cols-4'}`}>
                         {viewCads.map((cad) => (
                           <div key={cad.slot} className="space-y-1.5">
                             <div className="flex items-center justify-between gap-1.5">
@@ -2328,6 +2502,9 @@ export function CostingView({
                   { label: 'Selling Price / pc', value: formatCurrency(viewingSheet.sellingPrice, cur), mono: true },
                   { label: 'FOB Price / pc', value: formatCurrency(viewingSheet.fobPrice || viewingSheet.sellingPrice, cur), mono: true },
                   { label: 'Order Total Value', value: formatCurrency(viewingSheet.orderTotalValue, cur), mono: true },
+                  { label: 'Buyer Target Price', value: viewingSheet.buyerTargetPrice ? formatCurrency(viewingSheet.buyerTargetPrice, cur) : '—', mono: true },
+                  { label: 'Revision Reason', value: viewingSheet.revisionReason || '—' },
+                  { label: 'Negotiation Comments', value: viewingSheet.negotiationComments || '—', span: true },
                   { label: 'Notes / Source', value: viewingSheet.notes || '—', span: true },
                 ]}
               />
@@ -2338,6 +2515,17 @@ export function CostingView({
                 <button type="button" onClick={() => downloadCostingPdf(viewingSheet)} className={btnSecondary}>
                   <FileDown className="w-3.5 h-3.5" /> Download PDF
                 </button>
+                {canCreate && (
+                  <button
+                    type="button"
+                    disabled={revisingId === viewingSheet.id}
+                    onClick={() => void createRevision(viewingSheet)}
+                    className={btnSecondary}
+                  >
+                    {revisingId === viewingSheet.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <GitBranch className="w-3.5 h-3.5" />}
+                    New Revision (v{viewingSheet.versionNo + 1})
+                  </button>
+                )}
                 {canApprove && !viewingSheet.isLocked && viewingSheet.status !== 'Approved' && (
                   <button type="button" onClick={() => void approveSheet(viewingSheet.id)} className={btnTeal}>
                     <Lock className="w-3.5 h-3.5" /> Approve &amp; Fix Cost

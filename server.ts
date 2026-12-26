@@ -17,9 +17,12 @@ import {
   financeTransactions,
   inventoryItems,
   inventoryTransactions,
+  jobWorkChallans,
   ocrDocuments,
+  orderClosures,
   orderItems,
   orders,
+  processRates,
   productionLogs,
   purchaseOrders,
   qualityInspections,
@@ -28,6 +31,7 @@ import {
   shipments,
   suppliers,
   taxConfigs,
+  tnaTasks,
   trimsApprovals,
   users,
 } from './src/db/schema.ts';
@@ -1679,9 +1683,28 @@ async function hasSupplierPermission(
   return false;
 }
 
+const BANK_PRIVILEGED_ROLES = new Set([
+  'Managing Director',
+  'General Manager',
+  'Accounts Manager',
+  'Purchase Manager',
+]);
+
+function canAccessSupplierBank(role?: string): boolean {
+  return BANK_PRIVILEGED_ROLES.has(String(role ?? ''));
+}
+
+function maskAccountNo(acct: string): string {
+  const clean = String(acct ?? '').trim();
+  if (!clean) return '';
+  if (clean.length <= 4) return '••••';
+  return `${'•'.repeat(Math.min(8, clean.length - 4))}${clean.slice(-4)}`;
+}
+
 app.get('/api/suppliers', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
+    const canBank = canAccessSupplierBank(req.erpUser?.role);
     const categoryQuery = typeof req.query.category === 'string' ? req.query.category.trim() : '';
     const [rows, supplierDocs] = await Promise.all([
       categoryQuery && categoryQuery !== 'All'
@@ -1723,6 +1746,11 @@ app.get('/api/suppliers', requireAuth, async (req: AuthRequest, res) => {
     res.json(
       rows.map((r) => ({
         ...r,
+        panNumber: canBank ? r.panNumber : r.panNumber ? 'Restricted' : '',
+        bankName: canBank ? r.bankName : r.bankName ? 'Restricted' : '',
+        bankAccountNo: canBank ? r.bankAccountNo : maskAccountNo(r.bankAccountNo),
+        bankIfsc: canBank ? r.bankIfsc : r.bankIfsc ? 'Restricted' : '',
+        bankRestricted: !canBank,
         subCategories: parseSubCategories(r.subCategories),
         latestDoc: docByCode.get(r.supplierCode) ?? null,
       })),
@@ -1790,6 +1818,10 @@ app.post('/api/suppliers/extract-document', requireAuth, async (req: AuthRequest
           email: String(item.email ?? '').trim(),
           phone: String(item.phone ?? '').trim(),
           gstNumber: String(item.gstNumber ?? '').trim().toUpperCase(),
+          panNumber: String(item.panNumber ?? '').trim().toUpperCase(),
+          bankName: String(item.bankName ?? '').trim(),
+          bankAccountNo: String(item.bankAccountNo ?? '').trim(),
+          bankIfsc: String(item.bankIfsc ?? '').trim().toUpperCase(),
           city: String(item.city ?? '').trim() || 'Tiruppur',
           address: String(item.address ?? '').trim(),
           paymentTerms: String(item.paymentTerms ?? '').trim() || 'Net 30 Days',
@@ -1892,6 +1924,10 @@ app.post('/api/suppliers/bulk-import', requireAuth, async (req: AuthRequest, res
           address: String(s.address ?? '').trim(),
           city: String(s.city ?? 'Tiruppur').trim() || 'Tiruppur',
           gstNumber: String(s.gstNumber ?? '').trim().toUpperCase(),
+          panNumber: String(s.panNumber ?? '').trim().toUpperCase(),
+          bankName: String(s.bankName ?? '').trim(),
+          bankAccountNo: String(s.bankAccountNo ?? '').trim(),
+          bankIfsc: String(s.bankIfsc ?? '').trim().toUpperCase(),
           paymentTerms: String(s.paymentTerms ?? 'Net 30 Days').trim() || 'Net 30 Days',
           currency: normalizeSupplierCurrency(s.currency),
           rating: clampSupplierRating(s.rating),
@@ -2036,6 +2072,10 @@ app.post('/api/suppliers', requireAuth, async (req: AuthRequest, res) => {
         address: String(s.address ?? ''),
         city: String(s.city ?? 'Tiruppur'),
         gstNumber: String(s.gstNumber ?? '').trim().toUpperCase(),
+        panNumber: String(s.panNumber ?? '').trim().toUpperCase(),
+        bankName: String(s.bankName ?? '').trim(),
+        bankAccountNo: String(s.bankAccountNo ?? '').trim(),
+        bankIfsc: String(s.bankIfsc ?? '').trim().toUpperCase(),
         paymentTerms: String(s.paymentTerms ?? 'Net 30 Days'),
         currency: normalizeSupplierCurrency(s.currency ?? 'INR'),
         rating: clampSupplierRating(s.rating ?? 4.5),
@@ -2083,6 +2123,12 @@ app.put('/api/suppliers/:id', requireAuth, async (req: AuthRequest, res) => {
     if (s.address !== undefined) updatePayload.address = String(s.address ?? '');
     if (s.city !== undefined) updatePayload.city = String(s.city ?? '');
     if (s.gstNumber !== undefined) updatePayload.gstNumber = String(s.gstNumber ?? '').trim().toUpperCase();
+    if (canAccessSupplierBank(req.erpUser?.role)) {
+      if (s.panNumber !== undefined) updatePayload.panNumber = String(s.panNumber ?? '').trim().toUpperCase();
+      if (s.bankName !== undefined) updatePayload.bankName = String(s.bankName ?? '').trim();
+      if (s.bankAccountNo !== undefined) updatePayload.bankAccountNo = String(s.bankAccountNo ?? '').trim();
+      if (s.bankIfsc !== undefined) updatePayload.bankIfsc = String(s.bankIfsc ?? '').trim().toUpperCase();
+    }
     if (s.paymentTerms !== undefined) updatePayload.paymentTerms = String(s.paymentTerms ?? '');
     if (s.currency !== undefined) updatePayload.currency = normalizeSupplierCurrency(s.currency);
     if (s.rating !== undefined) updatePayload.rating = clampSupplierRating(s.rating);
@@ -2880,7 +2926,7 @@ app.post('/api/costing/attachments/init', requireAuth, async (req: AuthRequest, 
       res.status(400).json({ error: 'Techpack file must be 50 MB or smaller.' });
       return;
     }
-    const safeSlot = ['techpack', 'cad1', 'cad2', 'cad3'].includes(String(slot)) ? String(slot) : 'techpack';
+    const safeSlot = ['techpack', 'cad1', 'cad2', 'cad3', 'cad4'].includes(String(slot)) ? String(slot) : 'techpack';
     const safeName = sanitizeAttachmentFileName(
       String(fileName ?? ''),
       resolvedMime === 'application/pdf' ? `${safeSlot}.pdf` : `${safeSlot}.png`,
@@ -3310,6 +3356,8 @@ app.get('/api/supplier-portal/overview', requireAuth, async (req: AuthRequest, r
         cadImage2DataUrl: r.cadImage2DataUrl,
         cadImage3Name: r.cadImage3Name,
         cadImage3DataUrl: r.cadImage3DataUrl,
+        cadImage4Name: r.cadImage4Name,
+        cadImage4DataUrl: r.cadImage4DataUrl,
         techpackName: r.techpackName,
         techpackDataUrl: r.techpackDataUrl,
         techpackAttachmentId: r.techpackAttachmentId,
@@ -3611,6 +3659,11 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
       res.status(400).json({ error: cad3Check.error });
       return;
     }
+    const cad4Check = validateAttachmentDataUrl(c.cadImage4DataUrl, allowedCadMimes, 'CAD 4');
+    if (!cad4Check.ok) {
+      res.status(400).json({ error: cad4Check.error });
+      return;
+    }
     const techCheck = validateAttachmentDataUrl(c.techpackDataUrl, allowedCadMimes, 'Techpack');
     if (!techCheck.ok) {
       res.status(400).json({ error: techCheck.error });
@@ -3691,6 +3744,13 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
           ? String(c.cadImage3Name ?? (cad3Check.value.startsWith('data:application/pdf') ? 'cad-3.pdf' : 'cad-3.png')).slice(0, 200)
           : '',
         cadImage3DataUrl: cad3Check.value,
+        cadImage4Name: cad4Check.value
+          ? String(c.cadImage4Name ?? (cad4Check.value.startsWith('data:application/pdf') ? 'cad-4.pdf' : 'cad-4.png')).slice(0, 200)
+          : '',
+        cadImage4DataUrl: cad4Check.value,
+        buyerTargetPrice: Number(c.buyerTargetPrice ?? 0) || 0,
+        negotiationComments: String(c.negotiationComments ?? ''),
+        revisionReason: String(c.revisionReason ?? ''),
         techpackName: linkedTechId
           ? linkedTechName
           : techCheck.value
@@ -3905,6 +3965,13 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
       res.status(400).json({ error: cad3Check.error });
       return;
     }
+    const cad4Check = c.cadImage4DataUrl !== undefined
+      ? validateAttachmentDataUrl(c.cadImage4DataUrl, allowedCadMimes, 'CAD 4')
+      : { ok: true as const, value: existingSheet.cadImage4DataUrl };
+    if (!cad4Check.ok) {
+      res.status(400).json({ error: cad4Check.error });
+      return;
+    }
     const techCheck = c.techpackDataUrl !== undefined
       ? validateAttachmentDataUrl(c.techpackDataUrl, allowedCadMimes, 'Techpack')
       : { ok: true as const, value: existingSheet.techpackDataUrl };
@@ -4048,6 +4115,13 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
           ? String(c.cadImage3Name ?? existingSheet.cadImage3Name ?? (cad3Check.value.startsWith('data:application/pdf') ? 'cad-3.pdf' : 'cad-3.png')).slice(0, 200)
           : '',
         cadImage3DataUrl: cad3Check.value,
+        cadImage4Name: cad4Check.value
+          ? String(c.cadImage4Name ?? existingSheet.cadImage4Name ?? (cad4Check.value.startsWith('data:application/pdf') ? 'cad-4.pdf' : 'cad-4.png')).slice(0, 200)
+          : '',
+        cadImage4DataUrl: cad4Check.value,
+        buyerTargetPrice: c.buyerTargetPrice !== undefined ? Number(c.buyerTargetPrice ?? 0) || 0 : existingSheet.buyerTargetPrice,
+        negotiationComments: c.negotiationComments !== undefined ? String(c.negotiationComments ?? '') : existingSheet.negotiationComments,
+        revisionReason: c.revisionReason !== undefined ? String(c.revisionReason ?? '') : existingSheet.revisionReason,
         techpackName: linkedTechId
           ? linkedTechName
           : techCheck.value
@@ -7062,6 +7136,769 @@ app.get('/api/reports/:type', requireAuth, async (req: AuthRequest, res) => {
 });
 
 // ================= API 404 JSON GUARD =================
+// ================= COSTING REVISION (VERSION HISTORY) =================
+app.post('/api/costing/:id/revise', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'costing', 'canCreate'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid costing ID.' });
+      return;
+    }
+    const [orig] = await db.select().from(costingSheets).where(eq(costingSheets.id, id)).limit(1);
+    if (!orig) {
+      res.status(404).json({ error: 'Costing sheet not found.' });
+      return;
+    }
+
+    const siblings = orig.orderId
+      ? await db.select({ versionNo: costingSheets.versionNo }).from(costingSheets).where(eq(costingSheets.orderId, orig.orderId))
+      : await db.select({ versionNo: costingSheets.versionNo }).from(costingSheets).where(eq(costingSheets.styleNumber, orig.styleNumber));
+    const maxVersion = siblings.reduce((m, r) => Math.max(m, Number(r.versionNo || 1)), orig.versionNo || 1);
+    const nextVersion = maxVersion + 1;
+
+    const reason = String(req.body?.revisionReason ?? `Negotiation revision v${nextVersion}`).trim();
+    const targetPrice =
+      req.body?.buyerTargetPrice !== undefined
+        ? Number(req.body.buyerTargetPrice) || 0
+        : orig.buyerTargetPrice;
+
+    const [created] = await db
+      .insert(costingSheets)
+      .values({
+        buyerId: orig.buyerId,
+        orderId: orig.orderId,
+        styleNumber: orig.styleNumber,
+        versionNo: nextVersion,
+        currency: orig.currency,
+        orderQty: orig.orderQty,
+        fabricItemsJson: orig.fabricItemsJson,
+        trimsItemsJson: orig.trimsItemsJson,
+        printingItemsJson: orig.printingItemsJson,
+        manufacturingItemsJson: orig.manufacturingItemsJson,
+        otherCostsJson: orig.otherCostsJson,
+        fabricTotal: orig.fabricTotal,
+        trimsTotal: orig.trimsTotal,
+        printingTotal: orig.printingTotal,
+        manufacturingTotal: orig.manufacturingTotal,
+        otherTotal: orig.otherTotal,
+        totalProductionCost: orig.totalProductionCost,
+        costPerGarment: orig.costPerGarment,
+        profitMarginPct: orig.profitMarginPct,
+        sellingPrice: orig.sellingPrice,
+        fobPrice: orig.fobPrice,
+        orderTotalValue: orig.orderTotalValue,
+        status: 'Draft',
+        isLocked: false,
+        approvedBy: '',
+        approvedAt: '',
+        cadImageName: orig.cadImageName,
+        cadImageDataUrl: orig.cadImageDataUrl,
+        cadImage2Name: orig.cadImage2Name,
+        cadImage2DataUrl: orig.cadImage2DataUrl,
+        cadImage3Name: orig.cadImage3Name,
+        cadImage3DataUrl: orig.cadImage3DataUrl,
+        cadImage4Name: orig.cadImage4Name,
+        cadImage4DataUrl: orig.cadImage4DataUrl,
+        buyerTargetPrice: targetPrice,
+        negotiationComments: String(req.body?.negotiationComments ?? orig.negotiationComments ?? ''),
+        revisionReason: reason,
+        techpackName: orig.techpackName,
+        techpackDataUrl: orig.techpackDataUrl,
+        techpackAttachmentId: null,
+        techpackSizeBytes: orig.techpackAttachmentId ? 0 : orig.techpackSizeBytes,
+        techpackMimeType: orig.techpackAttachmentId ? '' : orig.techpackMimeType,
+        notes: orig.notes,
+        templateJson: orig.templateJson,
+      })
+      .returning();
+
+    await logActivity(
+      req,
+      'costing',
+      'REVISE',
+      'costing_sheet',
+      created.id,
+      `Created v${nextVersion} from v${orig.versionNo} (${orig.styleNumber}) — ${reason}`,
+    );
+    res.status(201).json(created);
+  } catch (err) {
+    sendError(res, err, 'Failed to create costing revision.');
+  }
+});
+
+// ================= MASTER PROCESS RATE CARD =================
+app.get('/api/process-rates', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const [rows, allSuppliers] = await Promise.all([
+      db.select().from(processRates).orderBy(desc(processRates.id)),
+      db.select({ id: suppliers.id, companyName: suppliers.companyName, supplierCode: suppliers.supplierCode }).from(suppliers),
+    ]);
+    const supMap = new Map(allSuppliers.map((s) => [s.id, s]));
+    res.json(
+      rows.map((r) => ({
+        ...r,
+        supplierName: r.supplierId ? supMap.get(r.supplierId)?.companyName ?? '' : 'Standard / Any',
+      })),
+    );
+  } catch (err) {
+    sendError(res, err, 'Failed to fetch process rate master.');
+  }
+});
+
+app.post('/api/process-rates', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'costing', 'canCreate'))) return;
+  try {
+    const b = req.body ?? {};
+    const processName = String(b.processName ?? '').trim();
+    if (!processName) {
+      res.status(400).json({ error: 'Process name is required.' });
+      return;
+    }
+    const isMd = req.erpUser?.role === 'Managing Director';
+    const [inserted] = await db
+      .insert(processRates)
+      .values({
+        processName,
+        supplierId: b.supplierId ? Number(b.supplierId) : null,
+        unit: String(b.unit ?? 'kg').trim() || 'kg',
+        rate: Number(b.rate ?? 0) || 0,
+        currency: String(b.currency ?? 'INR').trim().toUpperCase() || 'INR',
+        effectiveDate: String(b.effectiveDate ?? new Date().toISOString().slice(0, 10)),
+        approvalStatus: isMd && b.approvalStatus === 'Approved' ? 'Approved' : 'Pending',
+        approvedBy: isMd && b.approvalStatus === 'Approved' ? req.erpUser?.fullName || 'Admin' : '',
+        notes: String(b.notes ?? ''),
+      })
+      .returning();
+    await logActivity(req, 'costing', 'CREATE', 'process_rate', inserted.id, `${processName} @ ${inserted.rate}/${inserted.unit}`);
+    res.status(201).json(inserted);
+  } catch (err) {
+    sendError(res, err, 'Failed to save process rate.');
+  }
+});
+
+app.put('/api/process-rates/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'costing', 'canEdit'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid rate ID.' });
+      return;
+    }
+    const b = req.body ?? {};
+    const [updated] = await db
+      .update(processRates)
+      .set({
+        processName: b.processName !== undefined ? String(b.processName).trim() : undefined,
+        supplierId: b.supplierId !== undefined ? (b.supplierId ? Number(b.supplierId) : null) : undefined,
+        unit: b.unit !== undefined ? String(b.unit).trim() : undefined,
+        rate: b.rate !== undefined ? Number(b.rate) || 0 : undefined,
+        currency: b.currency !== undefined ? String(b.currency).trim().toUpperCase() : undefined,
+        effectiveDate: b.effectiveDate !== undefined ? String(b.effectiveDate) : undefined,
+        notes: b.notes !== undefined ? String(b.notes) : undefined,
+        updatedAt: new Date(),
+      })
+      .where(eq(processRates.id, id))
+      .returning();
+    if (!updated) {
+      res.status(404).json({ error: 'Process rate not found.' });
+      return;
+    }
+    await logActivity(req, 'costing', 'UPDATE', 'process_rate', id, `${updated.processName} @ ${updated.rate}/${updated.unit}`);
+    res.json(updated);
+  } catch (err) {
+    sendError(res, err, 'Failed to update process rate.');
+  }
+});
+
+app.post('/api/process-rates/:id/approve', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'costing', 'canApprove'))) return;
+  try {
+    const id = Number(req.params.id);
+    const [updated] = await db
+      .update(processRates)
+      .set({
+        approvalStatus: 'Approved',
+        approvedBy: req.erpUser?.fullName || req.erpUser?.email || 'Manager',
+        updatedAt: new Date(),
+      })
+      .where(eq(processRates.id, id))
+      .returning();
+    if (!updated) {
+      res.status(404).json({ error: 'Process rate not found.' });
+      return;
+    }
+    await logActivity(req, 'costing', 'APPROVE', 'process_rate', id, `Approved ${updated.processName} @ ${updated.rate}`);
+    res.json(updated);
+  } catch (err) {
+    sendError(res, err, 'Failed to approve process rate.');
+  }
+});
+
+app.delete('/api/process-rates/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'costing', 'canDelete'))) return;
+  try {
+    const id = Number(req.params.id);
+    await db.delete(processRates).where(eq(processRates.id, id));
+    await logActivity(req, 'costing', 'DELETE', 'process_rate', id, 'Deleted process rate');
+    res.json({ ok: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to delete process rate.');
+  }
+});
+
+// ================= T&A — TIME AND ACTION CALENDAR =================
+const DEFAULT_TNA_MILESTONES: Array<{ milestone: string; department: string; startOffsetPct: number; endOffsetPct: number; dependency: string }> = [
+  { milestone: 'Order Confirmation', department: 'Merchandising', startOffsetPct: 0, endOffsetPct: 3, dependency: '' },
+  { milestone: 'Techpack & CAD Approval', department: 'Merchandising', startOffsetPct: 2, endOffsetPct: 8, dependency: 'Order Confirmation' },
+  { milestone: 'Lab Dip Submission', department: 'Fabric', startOffsetPct: 4, endOffsetPct: 12, dependency: 'Order Confirmation' },
+  { milestone: 'Lab Dip Approval', department: 'Merchandising', startOffsetPct: 12, endOffsetPct: 18, dependency: 'Lab Dip Submission' },
+  { milestone: 'Fabric Booking & Yarn Purchase', department: 'Purchasing', startOffsetPct: 14, endOffsetPct: 22, dependency: 'Lab Dip Approval' },
+  { milestone: 'Knitting', department: 'Fabric', startOffsetPct: 22, endOffsetPct: 34, dependency: 'Fabric Booking & Yarn Purchase' },
+  { milestone: 'Dyeing', department: 'Fabric', startOffsetPct: 34, endOffsetPct: 45, dependency: 'Knitting' },
+  { milestone: 'Fabric Finishing (Heat Set / Compact / Stenter)', department: 'Fabric', startOffsetPct: 45, endOffsetPct: 52, dependency: 'Dyeing' },
+  { milestone: 'Fabric Inspection', department: 'Quality', startOffsetPct: 52, endOffsetPct: 56, dependency: 'Fabric Finishing (Heat Set / Compact / Stenter)' },
+  { milestone: 'Trims Approval', department: 'Merchandising', startOffsetPct: 10, endOffsetPct: 25, dependency: 'Order Confirmation' },
+  { milestone: 'Trims Purchase & Inward', department: 'Purchasing', startOffsetPct: 25, endOffsetPct: 45, dependency: 'Trims Approval' },
+  { milestone: 'Cutting', department: 'Production', startOffsetPct: 56, endOffsetPct: 63, dependency: 'Fabric Inspection' },
+  { milestone: 'Printing / Embroidery', department: 'Production', startOffsetPct: 61, endOffsetPct: 70, dependency: 'Cutting' },
+  { milestone: 'Sewing', department: 'Production', startOffsetPct: 68, endOffsetPct: 82, dependency: 'Printing / Embroidery' },
+  { milestone: 'Washing & Finishing', department: 'Production', startOffsetPct: 82, endOffsetPct: 89, dependency: 'Sewing' },
+  { milestone: 'Final Inspection', department: 'Quality', startOffsetPct: 89, endOffsetPct: 93, dependency: 'Washing & Finishing' },
+  { milestone: 'Packing', department: 'Production', startOffsetPct: 93, endOffsetPct: 97, dependency: 'Final Inspection' },
+  { milestone: 'Shipment / Dispatch', department: 'Dispatch', startOffsetPct: 97, endOffsetPct: 100, dependency: 'Packing' },
+];
+
+function addDaysIso(baseIso: string, days: number): string {
+  const dt = new Date(baseIso);
+  if (Number.isNaN(dt.getTime())) return new Date().toISOString().slice(0, 10);
+  dt.setDate(dt.getDate() + Math.round(days));
+  return dt.toISOString().slice(0, 10);
+}
+
+app.get('/api/tna', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const orderIdFilter = req.query.orderId ? Number(req.query.orderId) : null;
+    const [tasks, allOrders, allBuyers] = await Promise.all([
+      orderIdFilter && Number.isInteger(orderIdFilter)
+        ? db.select().from(tnaTasks).where(eq(tnaTasks.orderId, orderIdFilter)).orderBy(asc(tnaTasks.sortOrder), asc(tnaTasks.id))
+        : db.select().from(tnaTasks).orderBy(asc(tnaTasks.orderId), asc(tnaTasks.sortOrder), asc(tnaTasks.id)),
+      db.select({ id: orders.id, orderNo: orders.orderNo, buyerId: orders.buyerId, styleNumber: orders.styleNumber, deliveryDate: orders.deliveryDate, shipmentDate: orders.shipmentDate }).from(orders),
+      db.select({ id: buyers.id, companyName: buyers.companyName }).from(buyers),
+    ]);
+    const orderMap = new Map(allOrders.map((o) => [o.id, o]));
+    const buyerMap = new Map(allBuyers.map((b) => [b.id, b]));
+    const today = new Date().toISOString().slice(0, 10);
+    res.json(
+      tasks.map((t) => {
+        const ord = orderMap.get(t.orderId);
+        const buyer = ord ? buyerMap.get(ord.buyerId) : undefined;
+        const isOverdue =
+          t.status !== 'Completed' &&
+          Boolean(t.plannedEnd) &&
+          t.plannedEnd < today;
+        return {
+          ...t,
+          orderNo: ord?.orderNo ?? '',
+          buyerName: buyer?.companyName ?? '',
+          isOverdue,
+        };
+      }),
+    );
+  } catch (err) {
+    sendError(res, err, 'Failed to fetch T&A tasks.');
+  }
+});
+
+app.post('/api/tna/generate/:orderId', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'tna', 'canCreate'))) return;
+  try {
+    const orderId = Number(req.params.orderId);
+    const [ord] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+    if (!ord) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const existing = await db.select({ id: tnaTasks.id }).from(tnaTasks).where(eq(tnaTasks.orderId, orderId));
+    if (existing.length > 0 && req.body?.replace !== true) {
+      res.status(409).json({ error: 'T&A calendar already exists for this order. Choose Replace to regenerate.' });
+      return;
+    }
+
+    const startDate = ord.createdAt ? new Date(ord.createdAt).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
+    const targetEnd = ord.shipmentDate || ord.deliveryDate || addDaysIso(startDate, 60);
+    const totalDays = Math.max(15, Math.round((new Date(targetEnd).getTime() - new Date(startDate).getTime()) / (1000 * 60 * 60 * 24)));
+
+    await db.transaction(async (tx) => {
+      if (existing.length > 0) {
+        await tx.delete(tnaTasks).where(eq(tnaTasks.orderId, orderId));
+      }
+      await tx.insert(tnaTasks).values(
+        DEFAULT_TNA_MILESTONES.map((m, idx) => ({
+          orderId,
+          styleNumber: ord.styleNumber,
+          milestone: m.milestone,
+          department: m.department,
+          responsibleName: ord.merchandiserName || '',
+          plannedStart: addDaysIso(startDate, (totalDays * m.startOffsetPct) / 100),
+          plannedEnd: addDaysIso(startDate, (totalDays * m.endOffsetPct) / 100),
+          status: idx === 0 ? 'Completed' : 'Pending',
+          actualStart: idx === 0 ? startDate : '',
+          actualEnd: idx === 0 ? startDate : '',
+          dependency: m.dependency,
+          sortOrder: idx + 1,
+          remarks: '',
+        })),
+      );
+    });
+
+    await logActivity(req, 'tna', 'GENERATE', 'order', orderId, `Generated 18-milestone T&A for ${ord.orderNo}`);
+    res.status(201).json({ ok: true, count: DEFAULT_TNA_MILESTONES.length });
+  } catch (err) {
+    sendError(res, err, 'Failed to generate T&A calendar.');
+  }
+});
+
+app.post('/api/tna', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'tna', 'canCreate'))) return;
+  try {
+    const b = req.body ?? {};
+    const orderId = Number(b.orderId);
+    if (!Number.isInteger(orderId) || orderId <= 0 || !String(b.milestone ?? '').trim()) {
+      res.status(400).json({ error: 'Order and milestone name are required.' });
+      return;
+    }
+    const [inserted] = await db
+      .insert(tnaTasks)
+      .values({
+        orderId,
+        styleNumber: String(b.styleNumber ?? ''),
+        milestone: String(b.milestone).trim(),
+        department: String(b.department ?? 'Merchandising'),
+        responsibleName: String(b.responsibleName ?? ''),
+        plannedStart: String(b.plannedStart ?? ''),
+        plannedEnd: String(b.plannedEnd ?? ''),
+        actualStart: String(b.actualStart ?? ''),
+        actualEnd: String(b.actualEnd ?? ''),
+        status: String(b.status ?? 'Pending'),
+        dependency: String(b.dependency ?? ''),
+        sortOrder: Number(b.sortOrder ?? 99),
+        remarks: String(b.remarks ?? ''),
+      })
+      .returning();
+    await logActivity(req, 'tna', 'CREATE', 'tna_task', inserted.id, inserted.milestone);
+    res.status(201).json(inserted);
+  } catch (err) {
+    sendError(res, err, 'Failed to create T&A milestone.');
+  }
+});
+
+app.put('/api/tna/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'tna', 'canEdit'))) return;
+  try {
+    const id = Number(req.params.id);
+    const b = req.body ?? {};
+    const updateData: Record<string, unknown> = {};
+    if (b.milestone !== undefined) updateData.milestone = String(b.milestone).trim();
+    if (b.department !== undefined) updateData.department = String(b.department);
+    if (b.responsibleName !== undefined) updateData.responsibleName = String(b.responsibleName);
+    if (b.plannedStart !== undefined) updateData.plannedStart = String(b.plannedStart);
+    if (b.plannedEnd !== undefined) updateData.plannedEnd = String(b.plannedEnd);
+    if (b.actualStart !== undefined) updateData.actualStart = String(b.actualStart);
+    if (b.actualEnd !== undefined) updateData.actualEnd = String(b.actualEnd);
+    if (b.status !== undefined) updateData.status = String(b.status);
+    if (b.remarks !== undefined) updateData.remarks = String(b.remarks);
+
+    const [updated] = await db.update(tnaTasks).set(updateData).where(eq(tnaTasks.id, id)).returning();
+    if (!updated) {
+      res.status(404).json({ error: 'T&A task not found.' });
+      return;
+    }
+    await logActivity(req, 'tna', 'UPDATE', 'tna_task', id, `${updated.milestone}: ${updated.status}`);
+    res.json(updated);
+  } catch (err) {
+    sendError(res, err, 'Failed to update T&A task.');
+  }
+});
+
+app.delete('/api/tna/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'tna', 'canDelete'))) return;
+  try {
+    const id = Number(req.params.id);
+    await db.delete(tnaTasks).where(eq(tnaTasks.id, id));
+    res.json({ ok: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to delete T&A task.');
+  }
+});
+
+// ================= JOB WORK & DELIVERY CHALLANS =================
+function computeJobWorkMetrics(row: {
+  outwardWeightKg: number;
+  returnWeightKg: number;
+  acceptedWeightKg: number;
+  rejectedWeightKg: number;
+  expectedLossPct: number;
+  ratePerKg: number;
+}) {
+  const outward = Number(row.outwardWeightKg || 0);
+  const ret = Number(row.returnWeightKg || 0);
+  const accepted = Number(row.acceptedWeightKg || 0);
+  const rejected = Number(row.rejectedWeightKg || 0);
+  const weightDiffKg = ret > 0 ? Number((outward - ret).toFixed(2)) : 0;
+  const actualLossPct = outward > 0 && ret > 0 ? Number((((outward - ret) / outward) * 100).toFixed(2)) : 0;
+  const balanceWeightKg = Number((outward - accepted - rejected).toFixed(2));
+  const billableWeight = accepted > 0 ? accepted : ret;
+  const amount = Number((billableWeight * Number(row.ratePerKg || 0)).toFixed(2));
+  const excessLossFlag = ret > 0 && actualLossPct > Number(row.expectedLossPct || 0);
+  return { weightDiffKg, actualLossPct, balanceWeightKg, amount, excessLossFlag };
+}
+
+app.get('/api/job-work', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const [rows, allOrders, allSuppliers] = await Promise.all([
+      db.select().from(jobWorkChallans).orderBy(desc(jobWorkChallans.id)),
+      db.select({ id: orders.id, orderNo: orders.orderNo, styleNumber: orders.styleNumber }).from(orders),
+      db.select({ id: suppliers.id, companyName: suppliers.companyName, gstNumber: suppliers.gstNumber, address: suppliers.address, city: suppliers.city }).from(suppliers),
+    ]);
+    const ordMap = new Map(allOrders.map((o) => [o.id, o]));
+    const supMap = new Map(allSuppliers.map((s) => [s.id, s]));
+    res.json(
+      rows.map((r) => {
+        const metrics = computeJobWorkMetrics(r);
+        const ord = r.orderId ? ordMap.get(r.orderId) : undefined;
+        const sup = supMap.get(r.supplierId);
+        return {
+          ...r,
+          ...metrics,
+          orderNo: ord?.orderNo ?? '',
+          supplierName: sup?.companyName ?? '',
+          supplierGst: sup?.gstNumber ?? '',
+          supplierCity: sup?.city ?? '',
+        };
+      }),
+    );
+  } catch (err) {
+    sendError(res, err, 'Failed to fetch job work challans.');
+  }
+});
+
+app.post('/api/job-work', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'jobwork', 'canCreate'))) return;
+  try {
+    const b = req.body ?? {};
+    const supplierId = Number(b.supplierId);
+    if (!Number.isInteger(supplierId) || supplierId <= 0) {
+      res.status(400).json({ error: 'Supplier is required for a job work challan.' });
+      return;
+    }
+    const outwardWeightKg = Number(b.outwardWeightKg ?? 0) || 0;
+    const returnWeightKg = Number(b.returnWeightKg ?? 0) || 0;
+    const acceptedWeightKg = Number(b.acceptedWeightKg ?? 0) || 0;
+    const rejectedWeightKg = Number(b.rejectedWeightKg ?? 0) || 0;
+    const expectedLossPct = Number(b.expectedLossPct ?? 3);
+    const ratePerKg = Number(b.ratePerKg ?? 0) || 0;
+    const metrics = computeJobWorkMetrics({
+      outwardWeightKg,
+      returnWeightKg,
+      acceptedWeightKg,
+      rejectedWeightKg,
+      expectedLossPct,
+      ratePerKg,
+    });
+    const challanNo = String(b.challanNo ?? '').trim() || `DC-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
+
+    const [inserted] = await db
+      .insert(jobWorkChallans)
+      .values({
+        challanNo,
+        challanDate: String(b.challanDate ?? new Date().toISOString().slice(0, 10)),
+        orderId: b.orderId ? Number(b.orderId) : null,
+        styleNumber: String(b.styleNumber ?? ''),
+        supplierId,
+        processName: String(b.processName ?? 'Knitting'),
+        lotNumber: String(b.lotNumber ?? ''),
+        materialDesc: String(b.materialDesc ?? ''),
+        outwardWeightKg,
+        returnWeightKg,
+        acceptedWeightKg,
+        rejectedWeightKg,
+        expectedLossPct,
+        ratePerKg,
+        amount: metrics.amount,
+        status: String(b.status ?? (returnWeightKg > 0 ? 'Returned' : 'Outward')),
+        remarks: String(b.remarks ?? ''),
+      })
+      .returning();
+
+    await logActivity(req, 'jobwork', 'CREATE', 'job_work_challan', inserted.id, `${challanNo} (${inserted.processName})`);
+    res.status(201).json({ ...inserted, ...metrics });
+  } catch (err) {
+    sendError(res, err, 'Failed to create job work challan.');
+  }
+});
+
+app.put('/api/job-work/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'jobwork', 'canEdit'))) return;
+  try {
+    const id = Number(req.params.id);
+    const [existing] = await db.select().from(jobWorkChallans).where(eq(jobWorkChallans.id, id)).limit(1);
+    if (!existing) {
+      res.status(404).json({ error: 'Challan not found.' });
+      return;
+    }
+    const b = req.body ?? {};
+    const merged = {
+      outwardWeightKg: b.outwardWeightKg !== undefined ? Number(b.outwardWeightKg) || 0 : existing.outwardWeightKg,
+      returnWeightKg: b.returnWeightKg !== undefined ? Number(b.returnWeightKg) || 0 : existing.returnWeightKg,
+      acceptedWeightKg: b.acceptedWeightKg !== undefined ? Number(b.acceptedWeightKg) || 0 : existing.acceptedWeightKg,
+      rejectedWeightKg: b.rejectedWeightKg !== undefined ? Number(b.rejectedWeightKg) || 0 : existing.rejectedWeightKg,
+      expectedLossPct: b.expectedLossPct !== undefined ? Number(b.expectedLossPct) || 0 : existing.expectedLossPct,
+      ratePerKg: b.ratePerKg !== undefined ? Number(b.ratePerKg) || 0 : existing.ratePerKg,
+    };
+    const metrics = computeJobWorkMetrics(merged);
+
+    const [updated] = await db
+      .update(jobWorkChallans)
+      .set({
+        ...merged,
+        orderId: b.orderId !== undefined ? (b.orderId ? Number(b.orderId) : null) : existing.orderId,
+        styleNumber: b.styleNumber !== undefined ? String(b.styleNumber) : existing.styleNumber,
+        supplierId: b.supplierId !== undefined ? Number(b.supplierId) : existing.supplierId,
+        processName: b.processName !== undefined ? String(b.processName) : existing.processName,
+        lotNumber: b.lotNumber !== undefined ? String(b.lotNumber) : existing.lotNumber,
+        materialDesc: b.materialDesc !== undefined ? String(b.materialDesc) : existing.materialDesc,
+        amount: metrics.amount,
+        status: b.status !== undefined ? String(b.status) : existing.status,
+        remarks: b.remarks !== undefined ? String(b.remarks) : existing.remarks,
+      })
+      .where(eq(jobWorkChallans.id, id))
+      .returning();
+
+    await logActivity(req, 'jobwork', 'UPDATE', 'job_work_challan', id, `${updated.challanNo} — Loss ${metrics.actualLossPct}%`);
+    res.json({ ...updated, ...metrics });
+  } catch (err) {
+    sendError(res, err, 'Failed to update job work challan.');
+  }
+});
+
+app.delete('/api/job-work/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'jobwork', 'canDelete'))) return;
+  try {
+    const id = Number(req.params.id);
+    await db.delete(jobWorkChallans).where(eq(jobWorkChallans.id, id));
+    res.json({ ok: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to delete job work challan.');
+  }
+});
+
+// ================= ORDER-WISE P&L & CLOSURE =================
+async function computeOrderPnlList() {
+  const [allOrders, allBuyers, allCostings, allPos, allJw, allFin, allShipments, allQuality, allProd, allClosures] = await Promise.all([
+    db.select().from(orders).orderBy(desc(orders.id)),
+    db.select().from(buyers),
+    db.select().from(costingSheets).orderBy(desc(costingSheets.id)),
+    db.select().from(purchaseOrders),
+    db.select().from(jobWorkChallans),
+    db.select().from(financeTransactions),
+    db.select().from(shipments),
+    db.select().from(qualityInspections),
+    db.select().from(productionLogs),
+    db.select().from(orderClosures).orderBy(desc(orderClosures.id)),
+  ]);
+
+  const buyerMap = new Map(allBuyers.map((b) => [b.id, b]));
+  return allOrders.map((ord) => {
+    const buyer = buyerMap.get(ord.buyerId);
+    const ordCostings = allCostings.filter((c) => c.orderId === ord.id);
+    const activeCosting = ordCostings.find((c) => c.isLocked || c.status === 'Approved') ?? ordCostings[0] ?? null;
+
+    const confirmedRevenueInr = Number(toInr(ord.orderQty * ord.unitPrice, ord.currency).toFixed(0));
+    const ordShipments = allShipments.filter((s) => s.orderId === ord.id);
+    const shippedQty = ordShipments.reduce((s, x) => s + Number(x.packedQty || 0), 0);
+    const shippedRevenueInr = Number(toInr(shippedQty * ord.unitPrice, ord.currency).toFixed(0));
+
+    const budgetInr = activeCosting
+      ? Number(toInr(activeCosting.totalProductionCost * Math.max(activeCosting.orderQty || ord.orderQty, 1), activeCosting.currency).toFixed(0))
+      : 0;
+
+    const ordPos = allPos.filter((p) => p.orderId === ord.id && p.status !== 'Cancelled' && p.status !== 'Cost Rejected');
+    const poCommitmentInr = Number(ordPos.reduce((s, p) => s + toInr(p.subtotal > 0 ? p.subtotal : p.totalAmount, p.currency), 0).toFixed(0));
+
+    const ordJw = allJw.filter((j) => j.orderId === ord.id);
+    const jobWorkCostInr = Number(ordJw.reduce((s, j) => s + Number(j.amount || 0), 0).toFixed(0));
+    const fabricLossKg = Number(
+      ordJw.reduce((s, j) => s + (j.returnWeightKg > 0 ? Math.max(0, j.outwardWeightKg - j.returnWeightKg) : 0), 0).toFixed(2),
+    );
+
+    const ordFin = allFin.filter((f) => f.orderId === ord.id);
+    const actualInvoicedCostInr = Number(
+      ordFin
+        .filter((f) => ['Supplier Bill', 'Job Work Expense', 'Factory Expense', 'Salary Expense', 'Petty Cash'].includes(f.entryType))
+        .reduce((s, f) => s + toInr(f.totalAmount, f.currency, f.exchangeRate), 0)
+        .toFixed(0),
+    );
+    const actualPaidCostInr = Number(
+      ordFin
+        .filter((f) => f.entryType === 'Supplier Payment' || (f.paymentStatus === 'Paid' && isSupplierBillType(f.entryType)))
+        .reduce((s, f) => s + toInr(f.totalAmount, f.currency, f.exchangeRate), 0)
+        .toFixed(0),
+    );
+    const buyerReceivedInr = Number(
+      ordFin
+        .filter((f) => f.entryType === 'Buyer Receipt')
+        .reduce((s, f) => s + toInr(f.totalAmount, f.currency, f.exchangeRate), 0)
+        .toFixed(0),
+    );
+
+    const effectiveCostInr = actualInvoicedCostInr > 0 ? actualInvoicedCostInr : Math.max(poCommitmentInr, jobWorkCostInr);
+    const effectiveRevenueInr = shippedRevenueInr > 0 ? shippedRevenueInr : confirmedRevenueInr;
+    const profitInr = effectiveRevenueInr - effectiveCostInr;
+    const marginPct = effectiveRevenueInr > 0 ? Number(((profitInr / effectiveRevenueInr) * 100).toFixed(1)) : 0;
+    const budgetVarianceInr = budgetInr > 0 ? budgetInr - effectiveCostInr : 0;
+
+    const ordQc = allQuality.filter((q) => q.orderId === ord.id);
+    const finalQcPassed = ordQc.some((q) => q.inspectionType === 'Final' && q.status === 'Pass') || ordQc.some((q) => q.status === 'Pass');
+    const ordProd = allProd.filter((p) => p.orderId === ord.id);
+    const producedQty = ordProd.reduce((s, p) => s + Number(p.goodQty || p.actualQty || 0), 0);
+    const pendingPos = ordPos.filter((p) => p.status === 'Pending Cost Approval').length;
+    const unpaidBills = ordFin.filter((f) => isSupplierBillType(f.entryType) && f.paymentStatus !== 'Paid').length;
+
+    const checklist = [
+      { key: 'costing', label: 'Costing approved / saved', passed: Boolean(activeCosting) },
+      { key: 'production', label: 'Production logged', passed: producedQty > 0 },
+      { key: 'quality', label: 'Quality inspection passed', passed: finalQcPassed },
+      { key: 'shipment', label: 'Shipment completed', passed: shippedQty >= ord.orderQty && ord.orderQty > 0 },
+      { key: 'poApproval', label: 'No pending over-cost POs', passed: pendingPos === 0 },
+      { key: 'billsPaid', label: 'All supplier bills settled', passed: unpaidBills === 0 },
+    ];
+
+    const closureHistory = allClosures.filter((c) => c.orderId === ord.id);
+    return {
+      orderId: ord.id,
+      orderNo: ord.orderNo,
+      buyerPoNumber: ord.buyerPoNumber,
+      buyerName: buyer?.companyName ?? '',
+      styleNumber: ord.styleNumber,
+      status: ord.status,
+      currency: ord.currency,
+      confirmedQty: ord.orderQty,
+      shippedQty,
+      producedQty,
+      confirmedRevenueInr,
+      shippedRevenueInr,
+      budgetInr,
+      poCommitmentInr,
+      jobWorkCostInr,
+      fabricLossKg,
+      actualInvoicedCostInr,
+      actualPaidCostInr,
+      buyerReceivedInr,
+      effectiveCostInr,
+      costPerGarmentInr: ord.orderQty > 0 ? Number((effectiveCostInr / ord.orderQty).toFixed(2)) : 0,
+      profitInr,
+      marginPct,
+      budgetVarianceInr,
+      costType: actualInvoicedCostInr > 0 ? 'Actual Invoiced' : poCommitmentInr > 0 ? 'PO Committed (Est.)' : 'Pending Bills',
+      checklist,
+      readyToClose: checklist.every((c) => c.passed),
+      latestClosure: closureHistory[0] ?? null,
+    };
+  });
+}
+
+app.get('/api/order-pnl', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const list = await computeOrderPnlList();
+    res.json(list);
+  } catch (err) {
+    sendError(res, err, 'Failed to calculate order P&L.');
+  }
+});
+
+app.post('/api/orders/:id/close', requireAuth, async (req: AuthRequest, res) => {
+  const role = req.erpUser?.role ?? '';
+  if (!['Managing Director', 'General Manager', 'Accounts Manager'].includes(role)) {
+    res.status(403).json({ error: 'Only Managing Director, General Manager, or Accounts Manager can close orders.' });
+    return;
+  }
+  try {
+    const orderId = Number(req.params.id);
+    const list = await computeOrderPnlList();
+    const pnl = list.find((x) => x.orderId === orderId);
+    if (!pnl) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const remarks = String(req.body?.remarks ?? '').trim();
+    const forceClose = req.body?.force === true;
+    if (!pnl.readyToClose && !forceClose) {
+      res.status(400).json({
+        error: 'Some order closure checks are incomplete. Review the checklist or provide a manager override reason.',
+        checklist: pnl.checklist,
+        requiresForce: true,
+      });
+      return;
+    }
+    if (!pnl.readyToClose && remarks.length < 5) {
+      res.status(400).json({ error: 'Please enter a manager reason (at least 5 characters) to close with pending items.' });
+      return;
+    }
+
+    await db.transaction(async (tx) => {
+      await tx.update(orders).set({ status: 'Closed' }).where(eq(orders.id, orderId));
+      await tx.insert(orderClosures).values({
+        orderId,
+        action: 'Closed',
+        closedBy: req.erpUser?.fullName || req.erpUser?.email || 'Manager',
+        confirmedQty: pnl.confirmedQty,
+        shippedQty: pnl.shippedQty,
+        revenueInr: pnl.shippedRevenueInr > 0 ? pnl.shippedRevenueInr : pnl.confirmedRevenueInr,
+        budgetInr: pnl.budgetInr,
+        actualCostInr: pnl.effectiveCostInr,
+        profitInr: pnl.profitInr,
+        marginPct: pnl.marginPct,
+        fabricLossKg: pnl.fabricLossKg,
+        checklistJson: JSON.stringify(pnl.checklist),
+        remarks,
+      });
+    });
+    await logActivity(req, 'pnl', 'CLOSE_ORDER', 'order', orderId, `Closed ${pnl.orderNo} — Net Profit INR ${pnl.profitInr}`);
+    res.json({ ok: true, pnl });
+  } catch (err) {
+    sendError(res, err, 'Failed to close order.');
+  }
+});
+
+app.post('/api/orders/:id/reopen', requireAuth, async (req: AuthRequest, res) => {
+  if (req.erpUser?.role !== 'Managing Director') {
+    res.status(403).json({ error: 'Only the Managing Director can reopen a closed order.' });
+    return;
+  }
+  try {
+    const orderId = Number(req.params.id);
+    const remarks = String(req.body?.remarks ?? 'Reopened by Managing Director').trim();
+    await db.transaction(async (tx) => {
+      await tx.update(orders).set({ status: 'Confirmed' }).where(eq(orders.id, orderId));
+      await tx.insert(orderClosures).values({
+        orderId,
+        action: 'Reopened',
+        closedBy: req.erpUser?.fullName || 'Managing Director',
+        remarks,
+      });
+    });
+    await logActivity(req, 'pnl', 'REOPEN_ORDER', 'order', orderId, remarks);
+    res.json({ ok: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to reopen order.');
+  }
+});
+
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'API endpoint not found.' });
 });

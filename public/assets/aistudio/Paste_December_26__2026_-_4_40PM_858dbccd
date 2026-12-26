@@ -1,0 +1,1483 @@
+MASTER PROJECT PROMPT — AYNGARAN APPA﻿RELS COMPLETE ERP SOFTWARE
+PROJECT OBJECTIVE
+
+Act as a senior ERP software architect, garment manufacturing industry expert, full-stack developer, database architect, UI/UX designer and AI automation engineer.
+
+Build a complete, production-ready, integrated ERP system for AYNGARAN APPA﻿RELS, a garment and textile manufacturing company.
+
+This must be a real, functional ERP application, not a static dashboard, prototype, UI mockup or demonstration.
+
+The ERP must manage the complete business cycle:
+
+Buyer onboarding → Buyer enquiry → Style costing → CAD and techpack → Negotiation → Confirmed order → T&A → DPR → Budget approval → Purchase → Supplier management → Material procurement → Inventory → Job work → Production → Quality → Dispatch → Supplier bills → Accounts → Order profitability → Order closure.
+
+All departments must operate using one centralized database with a unique order ID, style ID, buyer ID, purchase order ID and supplier ID.
+
+1. TECHNOLOGY ARCHITECTURE
+
+Build using the following recommended technology stack:
+
+Frontend: React + TypeScript.
+UI: Modern responsive design with Tailwind CSS and a professional component library.
+AI: Google Gemini API through Google AI Studio.
+Database: Firebase Firestore initially, with a normalized relational data design and an option to migrate critical transactional modules to PostgreSQL.
+Authentication: Firebase Authentication.
+File storage: Firebase Cloud Storage or Google Cloud Storage.
+Backend: Secure server-side APIs using Cloud Functions or Cloud Run.
+PDF generation: Professional PDF generation engine.
+Excel: XLSX import and export.
+Email: Gmail API or authorized email provider.
+Notifications: Firebase Cloud Messaging and email integration.
+Reporting: Interactive dashboards and exportable reports.
+
+Keep the architecture modular. Every module must communicate through secure backend services.
+
+Never expose API keys or Gemini credentials in frontend code.
+
+Use database transactions, validation, access control, audit trails and backup mechanisms.
+
+2. LOGIN, USER MANAGEMENT AND DASHBOARD
+
+Create a secure login system.
+
+User roles:
+
+Super Admin
+Managing Director
+General Manager
+Merchandising Manager
+Merchandiser
+Costing Department
+CAD Department
+Purchase Manager
+Purchase Executive
+Stores Manager
+Production Manager
+Knitting Department
+Dyeing Department
+Processing Department
+Fabric Department
+Trims Department
+Cutting Department
+Printing Department
+Embroidery Department
+Sewing Department
+Washing Department
+Finishing Department
+Quality Department
+Dispatch Department
+Accounts Department
+Auditor
+
+Provide role-based access permissions.
+
+Admin must control:
+
+Module visibility.
+View permissions.
+Create permissions.
+Edit permissions.
+Delete permissions.
+Approval permissions.
+Financial access.
+Download permissions.
+
+Every user must have a profile with name, department, designation, mobile number, email and reporting manager.
+
+Dashboard should display:
+
+Total buyers.
+Active enquiries.
+Costings pending.
+Negotiations pending.
+Confirmed orders.
+Orders in production.
+Upcoming shipments.
+Delayed activities.
+Pending fabric and trims approvals.
+Material shortages.
+Purchase orders pending.
+Supplier bills pending.
+Order-wise profitability.
+Department-wise pending activities.
+3. BUYER ONBOARDING — AI PDF EXTRACTION
+
+Create a dedicated buyer registration module.
+
+The user must be able to upload:
+
+Buyer company profile PDF.
+Buyer registration documents.
+Contact information PDF.
+Buyer purchase order documents.
+Buyer technical documents.
+
+Use Gemini AI with OCR/document understanding to extract:
+
+Buyer company name.
+Buyer address.
+Country.
+Website.
+Tax registration details, where applicable.
+Contact person.
+Merchandising contact.
+Technical contact.
+Quality contact.
+Accounts contact.
+Phone numbers.
+Email addresses.
+Currency.
+Payment terms.
+Shipment terms.
+Delivery destination.
+Buyer-specific compliance requirements.
+
+Automatically populate the registration form.
+
+IMPORTANT:
+
+Display the extracted data for verification.
+Show the source document and extracted values.
+Highlight uncertain or missing information.
+Allow manual correction.
+Prevent duplicate buyer registration.
+Save approved buyer information.
+Maintain buyer document history.
+
+Never assume missing information. Never save low-confidence extracted financial or legal information as approved without human verification.
+
+4. BUYER ENQUIRY AND STYLE MANAGEMENT
+
+Create an enquiry registration module.
+
+Each enquiry must have:
+
+Enquiry number.
+Buyer.
+Enquiry date.
+Expected delivery date.
+Buyer reference.
+Style number.
+Product category.
+Garment description.
+Fabric composition.
+GSM.
+Fabric construction.
+Colour.
+Size range.
+Order quantity.
+Size-wise quantity.
+Currency.
+Target price.
+Shipment destination.
+Special instructions.
+
+Allow multiple styles under one buyer enquiry.
+
+Allow Excel import and bulk style creation.
+
+Every style must have a separate style ID.
+
+5. CAD AND TECHPACK MANAGEMENT
+
+For each style, allow uploading and managing four configurable CAD document categories.
+
+Create four default categories:
+
+Front and back garment CAD.
+Construction and technical CAD.
+Print and embroidery artwork.
+Measurement and specification CAD.
+
+Allow additional configurable categories.
+
+Techpack management must support:
+
+PDF.
+Excel.
+Word.
+Images.
+AI-readable technical documents.
+
+Extract relevant information using Gemini:
+
+Fabric details.
+Composition.
+GSM.
+Measurements.
+Tolerances.
+Stitching specifications.
+Trims.
+Labels.
+Packaging requirements.
+Artwork instructions.
+Washing instructions.
+Quality standards.
+
+Maintain version history for every uploaded techpack.
+
+Allow technical approval, rejection and resubmission.
+
+Do not automatically change an approved techpack when a revised document is uploaded.
+
+6. ADVANCED COSTING MANAGEMENT
+
+This is one of the most important modules.
+
+Build a complete style-wise costing system with configurable costing templates.
+
+The administrator must upload the company's existing approved costing template in Excel or PDF format.
+
+Analyze the uploaded template and recreate its structure, calculations, formulas, columns and presentation.
+
+Do not replace the company's approved costing format with an unrelated standard template.
+
+Provide an editable costing master template.
+
+Costing must include:
+
+A. Fabric costing:
+
+Yarn cost.
+Knitting cost.
+Dyeing cost.
+Heat setting.
+Brushing.
+Stenter finishing.
+Compacting.
+CPL.
+Three additional configurable processes.
+Fabric wastage.
+Process wastage.
+Fabric consumption.
+Cost per kg.
+Cost per garment.
+Total fabric value.
+
+B. Trims costing:
+
+Main label.
+Size label.
+Wash care label.
+Brand label.
+Hangtag.
+Polybag.
+Carton.
+Thread.
+Buttons.
+Zippers.
+Elastic.
+Drawcord.
+Other accessories.
+
+C. Garment costing:
+
+Cutting.
+Printing.
+Embroidery.
+Washing.
+Sewing/CMT.
+Finishing.
+Packing.
+Inspection.
+Other operations.
+
+D. Other costing:
+
+Freight.
+Testing.
+Inspection.
+Compliance expenses.
+Overheads.
+Commission.
+Other configurable expenses.
+
+E. Final costing:
+
+Total material cost.
+Total processing cost.
+Total garment cost.
+Total cost per piece.
+Margin percentage.
+Profit per piece.
+Buyer quoted price.
+Currency.
+Exchange rate.
+Final FOB price.
+
+All formulas must be configurable.
+
+Provide a master process rate card with:
+
+Process name.
+Supplier.
+Unit of measurement.
+Rate.
+Effective date.
+Approval status.
+Rate history.
+
+Example process rates: Knitting, dyeing, heat setting, brushing, stenter finishing, compacting, CPL and other configurable processes.
+
+Allow different suppliers and approved rates for different processes.
+
+7. COSTING NEGOTIATION AND VERSION CONTROL
+
+Create a complete negotiation system.
+
+Example:
+
+Buyer sends 10 styles.
+
+The merchandiser prepares costing for all 10 styles.
+
+The company sends the costing to the buyer.
+
+The buyer negotiates prices.
+
+The merchandiser must have:
+
+Edit costing button.
+Save revised costing button.
+Create new revision button.
+Compare previous and revised costing.
+Submit revised costing.
+Generate buyer costing PDF.
+Email costing to buyer.
+
+Every submission must have a version number.
+
+Example:
+
+Version 1: Original costing.
+Version 2: First negotiation.
+Version 3: Final negotiation.
+
+Never overwrite the original costing.
+
+For each style, maintain:
+
+Original quoted price.
+Revised price.
+Buyer target price.
+Final negotiated price.
+Final approved price.
+Negotiation comments.
+Submission date.
+Buyer response.
+Approval status.
+
+When a buyer confirms only 5 of 10 styles:
+
+Select the five confirmed styles.
+Enter their final confirmed prices.
+Change their status to CONFIRMED.
+Mark remaining styles as NOT CONFIRMED or CANCELLED.
+Allow authorized users to delete draft records, but never permanently erase historical costing and negotiation records.
+Create the confirmed order using only the selected styles.
+
+Generate a final order confirmation document.
+
+8. CONFIRMED ORDER MANAGEMENT
+
+Automatically create an order when buyer confirmation is approved.
+
+Generate:
+
+Unique order number.
+Buyer order reference.
+Style-wise order records.
+Confirmed quantity.
+Size-wise quantity.
+Confirmed price.
+Currency.
+Delivery date.
+Shipment destination.
+Final approved techpack.
+Final approved costing.
+
+The order must connect to every subsequent ERP module.
+
+If an order changes after confirmation, maintain amendment history and require appropriate approvals.
+
+9. T&A — TIME AND ACTION MANAGEMENT
+
+Automatically generate a T&A calendar when an order is confirmed.
+
+Create configurable milestones:
+
+Order confirmation.
+Fabric approval.
+Lab dip submission.
+Lab dip approval.
+Fabric booking.
+Yarn purchase.
+Knitting.
+Dyeing.
+Fabric finishing.
+Fabric inspection.
+Trims approval.
+Trims purchase.
+Printing.
+Embroidery.
+Cutting.
+Sewing.
+Washing.
+Finishing.
+Final inspection.
+Packing.
+Shipment.
+
+Allow the admin to configure the process sequence and lead times for different product categories.
+
+Every activity must have:
+
+Planned start date.
+Planned completion date.
+Actual start date.
+Actual completion date.
+Responsible department.
+Responsible employee.
+Status.
+Dependencies.
+Expected delay.
+Remarks.
+Supporting documents.
+
+Provide:
+
+Calendar view.
+Gantt chart.
+Department-wise timeline.
+Order-wise timeline.
+Overdue activity alerts.
+Upcoming activity alerts.
+
+Automatically notify responsible users before deadlines.
+
+10. DPR — DAILY PROGRESS REPORT
+
+Build an integrated Daily Production Report.
+
+Each department must update its daily production.
+
+Fields:
+
+Order number.
+Style number.
+Department.
+Process.
+Planned quantity.
+Completed quantity.
+Pending quantity.
+Rejected quantity.
+Wastage.
+Start date.
+Completion date.
+Responsible person.
+Delay reason.
+Remarks.
+
+Calculate:
+
+Daily achievement.
+Cumulative achievement.
+Remaining quantity.
+Planned versus actual production.
+Expected completion date.
+
+Generate order-wise and department-wise DPR reports.
+
+11. APPROVAL AND DEPARTMENT NOTIFICATION SYSTEM
+
+Create a centralized approval workflow.
+
+Departments:
+
+Merchandising.
+Fabric.
+Yarn.
+Knitting.
+Dyeing.
+Processing.
+Trims.
+Printing.
+Embroidery.
+Cutting.
+Sewing.
+Washing.
+Finishing.
+Quality.
+Purchase.
+Stores.
+Accounts.
+
+Every task must identify:
+
+Responsible employee.
+Department.
+Mobile number.
+Email ID.
+Reporting manager.
+Planned deadline.
+Actual completion.
+Pending days.
+Anticipated delay.
+Approval status.
+
+Provide in-app notifications, email notifications and optional WhatsApp integration through an authorized provider.
+
+Allow escalation to department managers when tasks become overdue.
+
+12. MASTER BUDGET AND BUDGET FREEZE SYSTEM
+
+Create a detailed order-wise budget sheet.
+
+The budget must be generated from the approved costing and confirmed order.
+
+Budget categories:
+
+Yarn.
+Knitting.
+Dyeing.
+Fabric processing.
+Trims.
+Labels.
+Packaging.
+Printing.
+Embroidery.
+Cutting.
+Sewing/CMT.
+Washing.
+Finishing.
+Other expenses.
+
+Every budget line must contain:
+
+Order number.
+Style number.
+Item/process.
+Approved supplier.
+Budget quantity.
+Approved rate.
+Approved amount.
+Unit of measurement.
+Approval status.
+
+IMPORTANT BUDGET CONTROL:
+
+Once the authorized manager approves and freezes the budget:
+
+The approved budget must become a locked financial baseline.
+Purchase orders must be created only against approved budget lines.
+The PO quantity must not exceed the available approved quantity.
+The PO rate must not exceed the approved rate.
+The total PO value must not exceed the remaining approved budget.
+If there is insufficient budget, block PO creation.
+Allow a budget amendment only through an authorized approval workflow.
+Preserve the original budget and every amendment.
+Display budget utilization and remaining balance.
+
+Allow purchase orders only after the budget is approved and frozen.
+
+13. SUPPLIER ONBOARDING — AI PDF EXTRACTION
+
+Build supplier registration.
+
+Allow PDF upload of:
+
+Supplier company profile.
+GST registration.
+Bank details.
+Supplier quotation.
+Company documents.
+Contact information.
+
+Extract using Gemini:
+
+Supplier name.
+Address.
+GST number.
+PAN, if applicable.
+Contact person.
+Mobile.
+Email.
+Bank details.
+IFSC.
+Account number.
+Product category.
+Process category.
+Payment terms.
+
+Verify extracted information before approval.
+
+Maintain supplier history, performance and approved rates.
+
+Prevent unauthorized duplicate supplier records.
+
+Sensitive bank details must have restricted access.
+
+14. PURCHASE MANAGEMENT
+
+Create purchase modules for:
+
+Yarn purchase.
+Fabric purchase.
+Trims purchase.
+Accessories purchase.
+Packaging purchase.
+Other materials.
+
+Create POs only against approved budget lines.
+
+Every PO must include:
+
+PO number.
+Order number.
+Style number.
+Supplier.
+Material description.
+Quantity.
+Approved rate.
+Total amount.
+Delivery date.
+Payment terms.
+Tax details.
+Terms and conditions.
+
+Allow:
+
+PO PDF generation.
+PO email sending.
+PO amendment.
+PO cancellation approval.
+Supplier confirmation.
+Delivery tracking.
+
+Never allow a purchase to bypass budget controls.
+
+15. INVENTORY AND STORES MANAGEMENT
+
+Create separate inventory modules.
+
+A. Yarn inventory:
+
+Yarn type.
+Count.
+Composition.
+Supplier.
+PO.
+Ordered weight.
+Received weight.
+Accepted weight.
+Rejected weight.
+Available stock.
+Reserved stock.
+Issued weight.
+
+B. Fabric inventory:
+
+Fabric type.
+Composition.
+GSM.
+Colour.
+Lot number.
+Supplier.
+Order reference.
+Received weight.
+Inspected weight.
+Accepted weight.
+Rejected weight.
+Issued quantity.
+Balance quantity.
+
+C. Trims inventory:
+
+Item code.
+Description.
+Colour.
+Size.
+PO.
+Ordered quantity.
+Received quantity.
+Accepted quantity.
+Rejected quantity.
+Issued quantity.
+Balance stock.
+
+Support:
+
+GRN.
+Material receipt.
+Stock inward.
+Stock outward.
+Material issue.
+Material return.
+Stock transfer.
+Physical stock adjustment.
+Stock reservation.
+Reorder alerts.
+Stock ageing.
+Lot tracking.
+
+GRN must compare the PO quantity with actual received quantity.
+
+Flag excess, short and damaged materials.
+
+Maintain a complete inventory movement history.
+
+16. JOB WORK AND FABRIC PROCESS TRACKING
+
+Create a detailed outsourced process tracking system.
+
+Processes include:
+
+Knitting.
+Dyeing.
+Heat setting.
+Brushing.
+Stenter.
+Compacting.
+CPL.
+Other configurable processes.
+
+Example workflow:
+
+Select order and style.
+Select supplier.
+Select process.
+Enter approved budget rate.
+Enter issue weight.
+Create delivery challan.
+Generate delivery challan PDF.
+Record outward weight.
+Supplier receives the material.
+Supplier processes the material.
+Record return weight.
+Record accepted weight.
+Record rejected weight.
+Calculate weight loss.
+Calculate processing charges.
+Record supplier invoice.
+Reconcile the invoice against approved rates and actual quantities.
+
+Every challan must contain:
+
+Challan number.
+Date.
+Order.
+Style.
+Supplier.
+Process.
+Lot number.
+Material description.
+Outward weight.
+Return weight.
+Accepted weight.
+Rejected weight.
+Balance weight.
+Rate.
+Amount.
+
+Calculate:
+
+Weight difference = Outward weight − Return weight.
+
+Weight loss percentage = (Weight difference / Outward weight) × 100.
+
+Process value = Approved process quantity × Approved process rate.
+
+Display actual weight loss and expected weight loss separately.
+
+Support multiple job-work cycles for the same material.
+
+Allow outward and inward challans to be linked to the same lot.
+
+17. TRIMS AND MATERIAL RECEIPT
+
+For each confirmed order:
+
+Create material requirement.
+Calculate required quantity.
+Compare with available stock.
+Calculate shortage.
+Generate purchase requirement.
+Create budget-linked PO.
+Receive material through GRN.
+Verify received quantity.
+Record rejected quantity.
+Allocate accepted material to the order.
+Track balance stock.
+
+Provide style-wise and order-wise material consumption.
+
+18. PRODUCTION MANAGEMENT
+
+Create department-wise production tracking for:
+
+Fabric inspection.
+Cutting.
+Printing.
+Embroidery.
+Sewing.
+Washing.
+Finishing.
+Packing.
+
+Each department must have:
+
+Input quantity.
+Output quantity.
+Rejected quantity.
+Wastage.
+Pending quantity.
+Employee/line allocation.
+Production date.
+Actual completion.
+Department remarks.
+
+Allow job cards and production sheets to be generated.
+
+Provide a printable production sheet for each order and style.
+
+19. DELIVERY CHALLANS AND GATE PASS
+
+Create automatic ERP-generated documents for:
+
+Material inward.
+Material outward.
+Supplier job-work delivery.
+Supplier job-work receipt.
+Fabric transfer.
+Trims issue.
+Production issue.
+Finished goods transfer.
+
+Every challan must reference the relevant order, supplier, PO, material and lot.
+
+Allow authorized users to print and download PDF documents.
+
+Maintain sequential document numbering with audit history.
+
+20. SUPPLIER INVOICE AND ACCOUNTS MANAGEMENT
+
+Allow supplier invoices to be uploaded as PDFs.
+
+Use Gemini to extract:
+
+Invoice number.
+Invoice date.
+Supplier.
+GST details.
+PO reference.
+Material/process description.
+Quantity.
+Rate.
+Tax.
+Total invoice value.
+
+Match invoices against:
+
+Purchase orders.
+GRNs.
+Job-work challans.
+Approved rates.
+Accepted quantities.
+
+Flag:
+
+Rate differences.
+Quantity differences.
+Duplicate invoices.
+Tax differences.
+Unapproved expenses.
+
+Allow manual verification and authorized invoice approval.
+
+Create supplier payable records and payment tracking.
+
+21. COMPLETE ACCOUNTS MAPPING
+
+Build an accounts module that maps every transaction to its order and accounting category.
+
+Include:
+
+Buyer sales.
+Sales invoices.
+Supplier bills.
+Purchase expenses.
+Job-work expenses.
+Material expenses.
+CMT expenses.
+Production expenses.
+Freight.
+GST.
+Debit notes.
+Credit notes.
+Supplier payments.
+Buyer receipts.
+Outstanding payables.
+Outstanding receivables.
+
+Support an Indian accounting configuration, including GST, configurable tax rates and chart of accounts.
+
+Provide exports compatible with accounting software and Tally workflows.
+
+Maintain accounting vouchers and ledger references.
+
+Do not treat a PO as an actual expense paid. Distinguish commitments, GRN accruals, supplier invoices and actual payments.
+
+22. ORDER-WISE PROFIT AND LOSS
+
+Create an automatic P&L for every order and style.
+
+Revenue:
+
+Confirmed buyer price × shipped quantity.
+Approved additional charges.
+Other recognized revenue.
+
+Costs:
+
+Yarn.
+Knitting.
+Dyeing.
+Fabric processing.
+Trims.
+Printing.
+Embroidery.
+Cutting.
+Sewing/CMT.
+Washing.
+Finishing.
+Packaging.
+Freight.
+Testing.
+Rework.
+Rejection.
+Other direct expenses.
+Allocated overheads.
+
+Display:
+
+Original budget.
+Revised budget.
+PO commitment.
+Actual invoiced cost.
+Actual paid cost.
+Accrued cost.
+Cost per garment.
+Revenue.
+Gross profit.
+Net profit.
+Profit margin.
+Budget variance.
+
+Provide order-wise, style-wise, buyer-wise and monthly P&L.
+
+Use actual accounting transactions for realized costs and clearly separate estimated costs from actual costs.
+
+23. ORDER SHORTAGE AND MATERIAL RECONCILIATION
+
+Create an automated shortage calculation system.
+
+Compare:
+
+Order requirement.
+Approved consumption.
+Purchased quantity.
+Received quantity.
+Issued quantity.
+Actual consumption.
+Production output.
+Remaining stock.
+
+Display:
+
+Fabric shortage.
+Yarn shortage.
+Trims shortage.
+Process weight loss.
+Production wastage.
+Excess stock.
+Unused materials.
+
+Generate automatic shortage alerts.
+
+Allow authorized stock adjustments with reasons and audit logs.
+
+24. QUALITY AND APPROVAL MANAGEMENT
+
+Create quality checkpoints:
+
+Fabric quality approval.
+Lab dip approval.
+Fabric inspection.
+Trims approval.
+Print approval.
+Embroidery approval.
+Inline inspection.
+End-line inspection.
+Final inspection.
+Shipment approval.
+
+Support:
+
+Inspection reports.
+Defect records.
+Photos.
+Corrective action.
+Reinspection.
+Approval history.
+
+Do not permit shipment closure without required quality approvals.
+
+25. DISPATCH AND SHIPMENT
+
+Manage:
+
+Finished goods quantity.
+Packed quantity.
+Carton count.
+Size-wise packing.
+Buyer shipment reference.
+Dispatch date.
+Invoice.
+Packing list.
+Delivery challan.
+Transport details.
+Shipping documents.
+
+Track shipped quantity against confirmed quantity.
+
+Allow partial shipments and balance shipment tracking.
+
+26. AUTOMATIC ORDER CLOSURE
+
+An order can be closed only when all configured closure conditions are satisfied.
+
+Check:
+
+Confirmed quantities.
+Production completion.
+Quality approval.
+Shipment completion.
+Material reconciliation.
+Fabric reconciliation.
+Trims reconciliation.
+Supplier invoice reconciliation.
+Job-work reconciliation.
+Accounts posting.
+Outstanding amounts.
+Order P&L.
+
+Generate an Order Closure Summary PDF.
+
+Include:
+
+Buyer.
+Order number.
+Styles.
+Confirmed quantity.
+Shipped quantity.
+Total revenue.
+Total budget.
+Actual cost.
+Material shortage.
+Fabric wastage.
+Supplier balances.
+Profit.
+Profit margin.
+Pending items.
+Closure approval.
+
+Allow reopening only with authorized approval and preserve the original closure history.
+
+27. AI AUTOMATION FEATURES
+
+Integrate Gemini throughout the ERP.
+
+AI capabilities:
+
+Buyer PDF data extraction.
+Supplier PDF data extraction.
+Buyer PO data extraction.
+Techpack data extraction.
+Costing document extraction.
+Supplier invoice extraction.
+Automated data validation.
+Historical costing comparisons.
+Cost variation analysis.
+Material shortage prediction.
+Production delay prediction.
+Supplier performance analysis.
+Order profitability insights.
+Natural-language management reports.
+
+Example AI questions:
+
+"Show me all orders where fabric approval is delayed."
+
+"Which confirmed orders have material shortages?"
+
+"Compare the costing and actual expense of order A."
+
+"Which suppliers have the highest weight loss?"
+
+"Show me all POs where the actual invoice rate exceeds the approved rate."
+
+"Which orders may miss their shipment deadlines?"
+
+"Show me the outstanding amount for each buyer."
+
+AI must only read and analyze data permitted by the user's role.
+
+AI must never independently approve a purchase, release a payment, alter a confirmed price, freeze a budget or delete a transaction.
+
+All critical financial changes must require human authorization.
+
+28. REPORTS AND EXCEL EXPORTS
+
+Every important module must provide:
+
+PDF download.
+Excel download.
+Print.
+Search.
+Filters.
+Date range.
+Buyer filter.
+Order filter.
+Style filter.
+Supplier filter.
+Department filter.
+Status filter.
+
+Provide reports for:
+
+Buyer master.
+Supplier master.
+Costing history.
+Negotiation history.
+Confirmed orders.
+T&A.
+DPR.
+Budget.
+Purchase orders.
+GRN.
+Inventory.
+Stock shortage.
+Job-work challans.
+Weight reconciliation.
+Supplier bills.
+Accounts.
+Production.
+Shipment.
+Order P&L.
+Order closure.
+
+All exported data must follow the user's permissions.
+
+29. DATABASE DESIGN
+
+Create a well-structured database with linked records and proper indexes.
+
+Required entities:
+
+Users
+Roles
+Permissions
+Departments
+Buyers
+BuyerContacts
+BuyerDocuments
+Enquiries
+EnquiryStyles
+Styles
+CADDocuments
+Techpacks
+CostingTemplates
+CostingVersions
+CostingLines
+Negotiations
+ConfirmedOrders
+OrderStyles
+OrderAmendments
+ProcessRateMasters
+TnATasks
+DPRRecords
+ApprovalRequests
+Notifications
+Suppliers
+SupplierContacts
+SupplierDocuments
+BudgetHeaders
+BudgetLines
+BudgetAmendments
+PurchaseOrders
+PurchaseOrderLines
+GRNs
+GRNLines
+YarnInventory
+FabricInventory
+TrimsInventory
+StockTransactions
+MaterialIssues
+JobWorkOrders
+DeliveryChallans
+ChallanLines
+WeightTransactions
+ProductionRecords
+QualityInspections
+SupplierInvoices
+InvoiceLines
+SalesInvoices
+Payments
+AccountLedgers
+AccountingVouchers
+Shipments
+ShipmentLines
+OrderExpenses
+OrderProfitability
+OrderClosures
+AuditLogs
+UploadedDocuments
+
+Every transaction must maintain the relevant order, style, supplier and department references.
+
+Use immutable audit records for important financial and approval events.
+
+30. UI/UX DESIGN
+
+Create a premium professional enterprise ERP interface.
+
+Brand: AYNGARAN APPA﻿RELS.
+
+Design:
+
+Clean white and dark navy theme.
+Professional manufacturing dashboard.
+Left sidebar navigation.
+Top search bar.
+Notification center.
+User profile.
+Responsive desktop, tablet and mobile layouts.
+Modern tables.
+Clear status indicators.
+Professional forms.
+Advanced filtering.
+Fast navigation.
+
+Main sidebar:
+
+Dashboard
+Buyer Management
+Enquiries
+CAD & Techpack
+Costing
+Negotiations
+Confirmed Orders
+T&A
+DPR
+Approvals
+Budget
+Suppliers
+Purchase
+Inventory
+Job Work
+Production
+Quality
+Dispatch
+Accounts
+Reports
+Order P&L
+Administration
+
+Use consistent order and style references throughout the application.
+
+31. IMPORTANT BUSINESS RULES
+
+These rules are mandatory:
+
+No duplicate buyer or supplier master records.
+No confirmed order without buyer-approved styles and prices.
+No purchase order without an approved budget.
+No PO above approved quantity or rate without authorized budget amendment.
+No GRN without a valid PO or approved exception.
+No job-work inward without an associated outward transaction or authorized adjustment.
+Every fabric and material movement must update inventory.
+Every supplier invoice must have a matching transaction or authorized exception.
+Every financial change must be recorded in audit history.
+Every costing revision must preserve previous versions.
+Every order must maintain complete style-wise traceability.
+Stock must not become negative without an authorized exception.
+Actual costs and estimated costs must be displayed separately.
+No unauthorized deletion of financial or inventory transactions.
+Every department must update its own assigned activities.
+Every order must have a final reconciliation before closure.
+32. IMPLEMENTATION REQUIREMENTS
+
+Do not attempt to build the entire ERP as one giant frontend component.
+
+Build it as independent, interconnected modules.
+
+Development sequence:
+
+PHASE 1:
+
+Application foundation.
+Authentication.
+Role-based access.
+Database.
+Dashboard.
+Buyer onboarding.
+Supplier onboarding.
+PDF uploads and AI extraction.
+
+PHASE 2:
+
+Enquiry management.
+Style management.
+CAD.
+Techpack.
+Costing.
+Costing templates.
+Negotiation.
+Buyer confirmation.
+
+PHASE 3:
+
+Confirmed orders.
+T&A.
+DPR.
+Department approvals.
+Notifications.
+
+PHASE 4:
+
+Budget.
+Process rate master.
+Purchase.
+Supplier management.
+GRN.
+Inventory.
+
+PHASE 5:
+
+Job work.
+Delivery challans.
+Weight reconciliation.
+Production.
+Quality.
+Material shortage.
+
+PHASE 6:
+
+Accounts.
+Supplier invoices.
+Payments.
+Order P&L.
+Shipment.
+Order closure.
+
+PHASE 7:
+
+AI management assistant.
+Predictive analytics.
+Advanced reporting.
+Integrations.
+Security and performance testing.
+
+For each phase:
+
+Create functional frontend screens.
+Implement backend APIs.
+Create database collections and indexes.
+Implement validations.
+Connect all relevant modules.
+Test the complete workflow.
+Provide sample data for testing.
+Ensure all buttons perform their intended actions.
+33. ACCEPTANCE TESTING
+
+Before declaring the ERP complete, test this real business scenario:
+
+A buyer is registered by uploading a PDF.
+
+The buyer sends an enquiry containing 10 garment styles.
+
+The merchandiser uploads the techpacks and four CAD document categories for each style.
+
+The costing department prepares costing for all 10 styles using the approved costing template.
+
+The first costing is sent to the buyer.
+
+The buyer negotiates the prices.
+
+The merchandiser creates revised costing versions.
+
+The buyer confirms five styles and rejects the remaining five.
+
+The system creates a confirmed order containing only the five accepted styles and their final prices.
+
+The system automatically creates the T&A and DPR.
+
+The system generates the order budget.
+
+The budget is approved and frozen.
+
+Purchase orders are generated against the budget.
+
+The supplier receives the purchase orders.
+
+Materials are received through GRN.
+
+Yarn is issued for knitting.
+
+Knitting and dyeing suppliers receive fabric through delivery challans.
+
+The finished fabric is received and weight differences are calculated.
+
+Trims are received and reconciled against the purchase orders.
+
+Production departments update their daily progress.
+
+Supplier invoices are uploaded and reconciled.
+
+All actual costs are mapped to the correct order and style.
+
+The system calculates stock, shortages, wastage, actual cost and order profitability.
+
+The finished garments are inspected and shipped.
+
+The system generates the final order P&L and closure summary.
+
+The order is closed after all required approvals and reconciliations.
+
+The complete scenario must work from beginning to end without manually duplicating information across departments.
+
+34. FINAL INSTRUCTIONS TO GOOGLE AI STUDIO
+
+Build this application as a real enterprise ERP, not just a visually attractive interface.
+
+Start by designing the complete architecture, database schema, module relationships and navigation.
+
+Then implement Phase 1 with working authentication, database connections, buyer onboarding and Gemini-powered PDF extraction.
+
+After completing Phase 1, continue implementing the remaining phases in sequence.
+
+Do not replace working functionality with mock data.
+
+Do not create buttons that have no backend action.
+
+Do not use hardcoded financial calculations.
+
+Make all costing rates, process names, templates, tax rates, approval levels and workflows configurable.
+
+Provide complete source code, environment configuration, database rules, backend services and deployment instructions.
+
+Use secure authentication, server-side validation, audit logging, backups and error handling.
+
+The final product must be scalable, reliable, secure and suitable for daily use by a real garment manufacturing company.
+
+PROJECT NAME: AYNGARAN APPA﻿RELS — COMPLETE INTEGRATED ERP MANAGEMENT SYSTEM.

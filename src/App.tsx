@@ -16,6 +16,9 @@ import { FinanceView, ShipmentsView } from './components/modules/ShipmentsFinanc
 import { AdminView, HrView, ReportsView } from './components/modules/HrAdminReportsViews.tsx';
 import { OcrView } from './components/modules/OcrView.tsx';
 import { SupplierPortalView } from './components/modules/SupplierPortalView.tsx';
+import { TnaView } from './components/modules/TnaView.tsx';
+import { JobWorkView } from './components/modules/JobWorkView.tsx';
+import { OrderPnlView } from './components/modules/OrderPnlView.tsx';
 
 interface ErpUser {
   id: number;
@@ -163,6 +166,9 @@ export default function App() {
       {activeModule === 'sampling' && (
         <SamplingView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
       )}
+      {activeModule === 'tna' && (
+        <TnaView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
+      )}
       {activeModule === 'purchasing' && (
         <PurchasingView
           canCreate={p.canCreate}
@@ -171,6 +177,9 @@ export default function App() {
           canDelete={p.canDelete}
           isAdmin={erpUser.role === 'Managing Director'}
         />
+      )}
+      {activeModule === 'jobwork' && (
+        <JobWorkView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
       )}
       {activeModule === 'production' && (
         <ProductionView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
@@ -183,6 +192,13 @@ export default function App() {
       )}
       {activeModule === 'accounts' && (
         <FinanceView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
+      )}
+      {activeModule === 'pnl' && (
+        <OrderPnlView
+          canApprove={p.canApprove}
+          isAdmin={erpUser.role === 'Managing Director'}
+          userRole={erpUser.role}
+        />
       )}
       {activeModule === 'hr' && (
         <HrView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />

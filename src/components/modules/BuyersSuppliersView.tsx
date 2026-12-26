@@ -72,6 +72,11 @@ interface Supplier {
   address: string;
   city: string;
   gstNumber: string;
+  panNumber?: string;
+  bankName?: string;
+  bankAccountNo?: string;
+  bankIfsc?: string;
+  bankRestricted?: boolean;
   paymentTerms: string;
   currency: string;
   rating: number;
@@ -87,6 +92,10 @@ interface ExtractedSupplierRow {
   email: string;
   phone: string;
   gstNumber: string;
+  panNumber: string;
+  bankName: string;
+  bankAccountNo: string;
+  bankIfsc: string;
   city: string;
   address: string;
   paymentTerms: string;
@@ -877,6 +886,10 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
             email: String(item.email ?? ''),
             phone: String(item.phone ?? ''),
             gstNumber: String(item.gstNumber ?? ''),
+            panNumber: String(item.panNumber ?? ''),
+            bankName: String(item.bankName ?? ''),
+            bankAccountNo: String(item.bankAccountNo ?? ''),
+            bankIfsc: String(item.bankIfsc ?? ''),
             city: String(item.city ?? 'Tiruppur') || 'Tiruppur',
             address: String(item.address ?? ''),
             paymentTerms: String(item.paymentTerms ?? 'Net 30 Days') || 'Net 30 Days',
@@ -937,6 +950,10 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
           email: first.email || editing.email,
           phone: first.phone || editing.phone,
           gstNumber: first.gstNumber || editing.gstNumber,
+          panNumber: editing.bankRestricted ? editing.panNumber : (first.panNumber || editing.panNumber),
+          bankName: editing.bankRestricted ? editing.bankName : (first.bankName || editing.bankName),
+          bankAccountNo: editing.bankRestricted ? editing.bankAccountNo : (first.bankAccountNo || editing.bankAccountNo),
+          bankIfsc: editing.bankRestricted ? editing.bankIfsc : (first.bankIfsc || editing.bankIfsc),
           city: first.city || editing.city,
           address: first.address || editing.address,
           paymentTerms: first.paymentTerms || editing.paymentTerms,
@@ -953,6 +970,10 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
           email: first.email,
           phone: first.phone,
           gstNumber: first.gstNumber,
+          panNumber: first.panNumber,
+          bankName: first.bankName,
+          bankAccountNo: first.bankAccountNo,
+          bankIfsc: first.bankIfsc,
           city: first.city,
           address: first.address,
           paymentTerms: first.paymentTerms,
@@ -985,6 +1006,10 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
       email: form.email || existing.email,
       phone: form.phone || existing.phone,
       gstNumber: form.gstNumber || existing.gstNumber,
+      panNumber: existing.bankRestricted ? existing.panNumber : (form.panNumber || existing.panNumber),
+      bankName: existing.bankRestricted ? existing.bankName : (form.bankName || existing.bankName),
+      bankAccountNo: existing.bankRestricted ? existing.bankAccountNo : (form.bankAccountNo || existing.bankAccountNo),
+      bankIfsc: existing.bankRestricted ? existing.bankIfsc : (form.bankIfsc || existing.bankIfsc),
       city: form.city || existing.city,
       address: form.address || existing.address,
       paymentTerms: form.paymentTerms || existing.paymentTerms,
@@ -1099,6 +1124,10 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
             email: r.email,
             phone: r.phone,
             gstNumber: r.gstNumber,
+            panNumber: r.panNumber,
+            bankName: r.bankName,
+            bankAccountNo: r.bankAccountNo,
+            bankIfsc: r.bankIfsc,
             city: r.city,
             address: r.address,
             paymentTerms: r.paymentTerms,
@@ -1818,6 +1847,56 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
             </FormField>
           </div>
 
+          {/* PAN & Bank Details (Restricted Access) */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#0F223D]">PAN &amp; Bank Account Details</span>
+              {editing?.bankRestricted ? (
+                <span className="text-[11px] font-medium text-amber-700">Restricted to MD / GM / Accounts / Purchase Manager</span>
+              ) : (
+                <span className="text-[11px] text-slate-500">Auto-extracted from uploaded supplier PDF when present</span>
+              )}
+            </div>
+            <div className="grid sm:grid-cols-2 gap-3.5">
+              <FormField label="PAN Number">
+                <input
+                  className={`${inputClass} font-mono uppercase`}
+                  disabled={Boolean(editing?.bankRestricted)}
+                  value={form.panNumber ?? ''}
+                  onChange={(e) => setForm({ ...form, panNumber: e.target.value.toUpperCase() })}
+                  placeholder="ABCDE1234F"
+                />
+              </FormField>
+              <FormField label="Bank Name">
+                <input
+                  className={inputClass}
+                  disabled={Boolean(editing?.bankRestricted)}
+                  value={form.bankName ?? ''}
+                  onChange={(e) => setForm({ ...form, bankName: e.target.value })}
+                  placeholder="e.g., HDFC Bank"
+                />
+              </FormField>
+              <FormField label="Bank Account Number">
+                <input
+                  className={`${inputClass} font-mono`}
+                  disabled={Boolean(editing?.bankRestricted)}
+                  value={form.bankAccountNo ?? ''}
+                  onChange={(e) => setForm({ ...form, bankAccountNo: e.target.value })}
+                  placeholder="Account number"
+                />
+              </FormField>
+              <FormField label="IFSC Code">
+                <input
+                  className={`${inputClass} font-mono uppercase`}
+                  disabled={Boolean(editing?.bankRestricted)}
+                  value={form.bankIfsc ?? ''}
+                  onChange={(e) => setForm({ ...form, bankIfsc: e.target.value.toUpperCase() })}
+                  placeholder="HDFC0001234"
+                />
+              </FormField>
+            </div>
+          </div>
+
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
             <button
               type="button"
@@ -2050,6 +2129,22 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
                 { label: 'Address', value: viewingSupplier.address, span: true },
               ]}
             />
+            <div className="border-t border-slate-200 pt-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-[#0F223D]">PAN &amp; Bank Details</div>
+                {viewingSupplier.bankRestricted && (
+                  <span className="text-[11px] font-medium text-amber-700">Restricted access (masked)</span>
+                )}
+              </div>
+              <DetailGrid
+                items={[
+                  { label: 'PAN Number', value: viewingSupplier.panNumber || (viewingSupplier.bankRestricted ? 'Restricted' : ''), mono: true },
+                  { label: 'Bank Name', value: viewingSupplier.bankName || (viewingSupplier.bankRestricted ? 'Restricted' : '') },
+                  { label: 'Account Number', value: viewingSupplier.bankAccountNo || (viewingSupplier.bankRestricted ? 'Restricted' : ''), mono: true },
+                  { label: 'IFSC Code', value: viewingSupplier.bankIfsc || (viewingSupplier.bankRestricted ? 'Restricted' : ''), mono: true },
+                ]}
+              />
+            </div>
             {viewingSupplier.latestDoc && (
               <div className="border-t border-slate-200 pt-4 flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs">

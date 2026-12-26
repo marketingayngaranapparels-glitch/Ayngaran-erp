@@ -22,6 +22,9 @@ import {
   Menu,
   X,
   Activity,
+  CalendarClock,
+  ArrowLeftRight,
+  TrendingUp,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo.tsx';
 import type { NavModuleKey } from '../lib/erp-constants.ts';
@@ -50,6 +53,7 @@ const NAV_GROUPS: NavGroup[] = [
       { key: 'orders', label: 'Orders', icon: ClipboardList },
       { key: 'costing', label: 'Costing', icon: Calculator },
       { key: 'sampling', label: 'Sampling', icon: Scissors },
+      { key: 'tna', label: 'T&A Calendar', icon: CalendarClock },
     ],
   },
   {
@@ -65,6 +69,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Production & Dispatch',
     items: [
+      { key: 'jobwork', label: 'Job Work & Challans', icon: ArrowLeftRight },
       { key: 'production', label: 'Production Floor', icon: Factory },
       { key: 'quality', label: 'Quality & Finishing', icon: ShieldCheck },
       { key: 'shipments', label: 'Packing & Shipment', icon: Truck },
@@ -75,6 +80,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { key: 'ocr', label: 'AI OCR Documents', icon: ScanText },
       { key: 'accounts', label: 'Accounts & Finance', icon: Wallet },
+      { key: 'pnl', label: 'Order P&L & Closure', icon: TrendingUp },
       { key: 'hr', label: 'HR & Payroll', icon: UserCheck },
       { key: 'reports', label: 'Reports', icon: FileBarChart2 },
       { key: 'admin', label: 'Users & Permissions', icon: Settings },
