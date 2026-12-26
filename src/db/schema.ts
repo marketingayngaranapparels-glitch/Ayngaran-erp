@@ -305,6 +305,11 @@ export const purchaseOrders = pgTable('purchase_orders', {
   grnNumber: text('grn_number').notNull().default(''),
   invoiceNumber: text('invoice_number').notNull().default(''),
   approvedBy: text('approved_by').notNull().default(''),
+  costApprovalStatus: text('cost_approval_status').notNull().default(''),
+  costApprovalReason: text('cost_approval_reason').notNull().default(''),
+  costApprovedBy: text('cost_approved_by').notNull().default(''),
+  costApprovedAt: text('cost_approved_at').notNull().default(''),
+  costVarianceJson: text('cost_variance_json').notNull().default('[]'),
   notes: text('notes').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });

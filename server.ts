@@ -39,6 +39,14 @@ import {
   templateToLegacyItems,
 } from './src/lib/costing-template.ts';
 import {
+  buildCostingLineCaps,
+  evaluatePoAgainstCosting,
+  normalizeCostBucket,
+  suggestCostingLineKey,
+  type CostBucketKey,
+} from './src/lib/costing-po-mapping.ts';
+import type { PoLineItem } from './src/lib/po-templates.ts';
+import {
   clearFailedLogins,
   checkLoginRateLimit,
   generateStrongPassword,
@@ -2183,13 +2191,12 @@ async function getOrderCostBudget(
   excludePoId?: number,
   excludeFinanceId?: number,
 ) {
-  const [fixedRows, orderPos, orderFin, orderRows, orderTrims] = await Promise.all([
+  const [allOrderCostings, orderPos, orderFin, orderRows, orderTrims] = await Promise.all([
     db
       .select()
       .from(costingSheets)
-      .where(and(eq(costingSheets.orderId, orderId), sql`(${costingSheets.status} = 'Approved' OR ${costingSheets.isLocked} = true)`))
-      .orderBy(desc(costingSheets.versionNo), desc(costingSheets.id))
-      .limit(1),
+      .where(eq(costingSheets.orderId, orderId))
+      .orderBy(desc(costingSheets.versionNo), desc(costingSheets.id)),
     db.select().from(purchaseOrders).where(eq(purchaseOrders.orderId, orderId)),
     db.select().from(financeTransactions).where(eq(financeTransactions.orderId, orderId)),
     db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
@@ -2197,18 +2204,70 @@ async function getOrderCostBudget(
   ]);
 
   const orderRow = orderRows[0] ?? null;
-  const fixed = fixedRows[0] ?? null;
+  // Prioritize Approved / Locked costing sheet; fall back to latest SAVED costing sheet for this exact order.
+  const lockedSheet = allOrderCostings.find((c) => c.status === 'Approved' || c.isLocked) ?? null;
+  const fixed = lockedSheet ?? allOrderCostings[0] ?? null;
 
   const zeroBuckets = () => ({ fabric: 0, trims: 0, printing: 0, mfg: 0, other: 0, total: 0 });
   const committedPos = zeroBuckets();
+  const committedByLine: Record<string, { amountInr: number; qty: number }> = {};
+
+  const fxCosting = fixed ? toInr(1, fixed.currency) : 1;
+  const qty = fixed ? Math.max(fixed.orderQty || orderRow?.orderQty || 0, 1) : Math.max(orderRow?.orderQty || 0, 0);
+  const lineCaps = fixed ? buildCostingLineCaps(fixed, qty, fxCosting) : [];
+  const capMap = new Map(lineCaps.map((c) => [c.key, c]));
+
+  const pendingApprovalPos: Array<{
+    id: number;
+    poNumber: string;
+    totalAmount: number;
+    currency: string;
+    costApprovalReason: string;
+  }> = [];
 
   for (const po of orderPos) {
+    if (po.status === 'Pending Cost Approval' || po.costApprovalStatus === 'Pending Approval') {
+      pendingApprovalPos.push({
+        id: po.id,
+        poNumber: po.poNumber,
+        totalAmount: po.totalAmount,
+        currency: po.currency,
+        costApprovalReason: po.costApprovalReason || '',
+      });
+    }
     if (excludePoId && po.id === excludePoId) continue;
-    if (po.status === 'Cancelled') continue;
-    const amtInr = toInr(po.subtotal > 0 ? po.subtotal : po.totalAmount, po.currency);
-    const bucket = mapToCostBucket(po.department, po.category);
-    committedPos[bucket] += amtInr;
-    committedPos.total += amtInr;
+    if (po.status === 'Cancelled' || po.status === 'Cost Rejected' || po.costApprovalStatus === 'Rejected') continue;
+
+    const poFx = toInr(1, po.currency);
+    const poItems = safeJsonParse<PoLineItem[]>(po.itemsJson, []);
+    const defaultBucket = normalizeCostBucket(po.department, po.category);
+
+    if (poItems.length > 0 && lineCaps.length > 0) {
+      for (const it of poItems) {
+        const lineQty = Math.max(0, Number(it.qty || 0));
+        const lineAmtInr = Number(it.qty || 0) * Number(it.rate || 0) * poFx;
+        const mappedKey =
+          it.costingLineKey && capMap.has(it.costingLineKey)
+            ? it.costingLineKey
+            : suggestCostingLineKey(String(it.item || ''), lineCaps, defaultBucket);
+        const mappedCap = mappedKey ? capMap.get(mappedKey) : undefined;
+        const bucket: CostBucketKey = mappedCap?.bucket ?? defaultBucket;
+        committedPos[bucket] += lineAmtInr;
+        committedPos.total += lineAmtInr;
+        if (mappedCap) {
+          const prev = committedByLine[mappedCap.key] ?? { amountInr: 0, qty: 0 };
+          committedByLine[mappedCap.key] = {
+            amountInr: Number((prev.amountInr + lineAmtInr).toFixed(2)),
+            qty: Number((prev.qty + lineQty).toFixed(2)),
+          };
+        }
+      }
+    } else {
+      const amtInr = toInr(po.subtotal > 0 ? po.subtotal : po.totalAmount, po.currency);
+      const bucket = mapToCostBucket(po.department, po.category);
+      committedPos[bucket] += amtInr;
+      committedPos.total += amtInr;
+    }
   }
 
   let billedFinanceInr = 0;
@@ -2221,6 +2280,8 @@ async function getOrderCostBudget(
   if (!fixed) {
     return {
       hasFixedCost: false,
+      costingStatus: '',
+      costingVersionLabel: '',
       order: orderRow,
       trimsApprovals: orderTrims,
       costingId: null,
@@ -2233,13 +2294,18 @@ async function getOrderCostBudget(
       approvedAt: '',
       budgets: zeroBuckets(),
       committedPos,
+      committedByLine: {},
+      lineCaps: [],
+      lineRollup: [],
+      pendingApprovalPos,
       billedFinanceInr: Number(billedFinanceInr.toFixed(2)),
       remainingForPo: zeroBuckets(),
       remainingTotalBillInr: 0,
     };
   }
 
-  const qty = Math.max(fixed.orderQty || orderRow?.orderQty || 0, 1);
+  const isLocked = Boolean(fixed.isLocked || fixed.status === 'Approved');
+  const costingVersionLabel = `Rev ${fixed.versionNo}${isLocked ? ' · Locked' : ' · Saved'}`;
   const budgets = {
     fabric: Number(toInr(fixed.fabricTotal * qty, fixed.currency).toFixed(2)),
     trims: Number(toInr(fixed.trimsTotal * qty, fixed.currency).toFixed(2)),
@@ -2249,17 +2315,53 @@ async function getOrderCostBudget(
     total: Number(toInr(fixed.totalProductionCost * qty, fixed.currency).toFixed(2)),
   };
 
-  const remainingForPo = {
-    fabric: Number(Math.max(0, budgets.fabric - committedPos.fabric).toFixed(2)),
-    trims: Number(Math.max(0, budgets.trims - committedPos.trims).toFixed(2)),
-    printing: Number(Math.max(0, budgets.printing - committedPos.printing).toFixed(2)),
-    mfg: Number(Math.max(0, budgets.mfg - committedPos.mfg).toFixed(2)),
-    other: Number(Math.max(0, budgets.other - committedPos.other).toFixed(2)),
-    total: Number(Math.max(0, budgets.total - committedPos.total).toFixed(2)),
+  // Ensure line-level direct cost budgets don't silently exceed summary total when template differs slightly
+  const roundedCommitted = {
+    fabric: Number(committedPos.fabric.toFixed(2)),
+    trims: Number(committedPos.trims.toFixed(2)),
+    printing: Number(committedPos.printing.toFixed(2)),
+    mfg: Number(committedPos.mfg.toFixed(2)),
+    other: Number(committedPos.other.toFixed(2)),
+    total: Number(committedPos.total.toFixed(2)),
   };
+
+  const remainingForPo = {
+    fabric: Number(Math.max(0, budgets.fabric - roundedCommitted.fabric).toFixed(2)),
+    trims: Number(Math.max(0, budgets.trims - roundedCommitted.trims).toFixed(2)),
+    printing: Number(Math.max(0, budgets.printing - roundedCommitted.printing).toFixed(2)),
+    mfg: Number(Math.max(0, budgets.mfg - roundedCommitted.mfg).toFixed(2)),
+    other: Number(Math.max(0, budgets.other - roundedCommitted.other).toFixed(2)),
+    total: Number(Math.max(0, budgets.total - roundedCommitted.total).toFixed(2)),
+  };
+
+  const lineRollup = lineCaps.map((cap) => {
+    const used = committedByLine[cap.key] ?? { amountInr: 0, qty: 0 };
+    const availableInr = Number(Math.max(0, cap.fixedBudgetInr - used.amountInr).toFixed(2));
+    const varianceInr = Number((used.amountInr - cap.fixedBudgetInr).toFixed(2));
+    const variancePct = cap.fixedBudgetInr > 0 ? Number(((varianceInr / cap.fixedBudgetInr) * 100).toFixed(1)) : 0;
+    return {
+      ...cap,
+      alreadyUsedInr: used.amountInr,
+      alreadyUsedQty: used.qty,
+      thisPoInr: 0,
+      thisPoQty: 0,
+      availableInr,
+      newTotalUsedInr: used.amountInr,
+      varianceInr,
+      variancePct,
+      status:
+        cap.fixedBudgetInr > 0 && used.amountInr > cap.fixedBudgetInr + 1
+          ? ('over' as const)
+          : used.amountInr > 0
+            ? ('within' as const)
+            : ('unused' as const),
+    };
+  });
 
   return {
     hasFixedCost: true,
+    costingStatus: fixed.status,
+    costingVersionLabel,
     order: orderRow,
     trimsApprovals: orderTrims,
     costingId: fixed.id,
@@ -2267,18 +2369,15 @@ async function getOrderCostBudget(
     versionNo: fixed.versionNo,
     currency: fixed.currency,
     orderQty: qty,
-    isLocked: fixed.isLocked || fixed.status === 'Approved',
+    isLocked,
     approvedBy: fixed.approvedBy,
     approvedAt: fixed.approvedAt,
     budgets,
-    committedPos: {
-      fabric: Number(committedPos.fabric.toFixed(2)),
-      trims: Number(committedPos.trims.toFixed(2)),
-      printing: Number(committedPos.printing.toFixed(2)),
-      mfg: Number(committedPos.mfg.toFixed(2)),
-      other: Number(committedPos.other.toFixed(2)),
-      total: Number(committedPos.total.toFixed(2)),
-    },
+    committedPos: roundedCommitted,
+    committedByLine,
+    lineCaps,
+    lineRollup,
+    pendingApprovalPos,
     billedFinanceInr: Number(billedFinanceInr.toFixed(2)),
     remainingForPo,
     remainingTotalBillInr: Number(Math.max(0, budgets.total - billedFinanceInr).toFixed(2)),
@@ -2810,7 +2909,15 @@ app.get('/api/supplier-portal/overview', requireAuth, async (req: AuthRequest, r
       };
     });
 
-    const formattedPos = supplierPos.map((po) => {
+    const formattedPos = supplierPos
+      .filter(
+        (po) =>
+          po.status !== 'Pending Cost Approval' &&
+          po.status !== 'Cost Rejected' &&
+          po.costApprovalStatus !== 'Pending Approval' &&
+          po.costApprovalStatus !== 'Rejected',
+      )
+      .map((po) => {
       const ord = po.orderId ? orderMap.get(po.orderId) : undefined;
       const buyer = ord ? buyerMap.get(ord.buyerId) : undefined;
       const sup = supplierMap.get(po.supplierId);
@@ -4332,17 +4439,36 @@ app.delete('/api/samples/:id', requireAuth, async (req: AuthRequest, res) => {
 app.get('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
-    const [pos, allSuppliers, allOrders] = await Promise.all([
+    const [pos, allSuppliers, allOrders, allCostings] = await Promise.all([
       db.select().from(purchaseOrders).orderBy(desc(purchaseOrders.id)),
       db.select().from(suppliers),
       db.select().from(orders),
+      db
+        .select({
+          id: costingSheets.id,
+          orderId: costingSheets.orderId,
+          versionNo: costingSheets.versionNo,
+          status: costingSheets.status,
+          isLocked: costingSheets.isLocked,
+        })
+        .from(costingSheets)
+        .orderBy(desc(costingSheets.versionNo), desc(costingSheets.id)),
     ]);
     const sMap = new Map(allSuppliers.map((s) => [s.id, s]));
     const oMap = new Map(allOrders.map((o) => [o.id, o]));
+    const costingByOrder = new Map<number, { versionNo: number; status: string; isLocked: boolean }>();
+    for (const c of allCostings) {
+      if (!c.orderId) continue;
+      const existing = costingByOrder.get(c.orderId);
+      if (!existing || ((c.isLocked || c.status === 'Approved') && !(existing.isLocked || existing.status === 'Approved'))) {
+        costingByOrder.set(c.orderId, { versionNo: c.versionNo, status: c.status, isLocked: c.isLocked });
+      }
+    }
     res.json(
       pos.map((p) => {
         const sup = sMap.get(p.supplierId);
         const ord = p.orderId ? oMap.get(p.orderId) : undefined;
+        const costMeta = p.orderId ? costingByOrder.get(p.orderId) : undefined;
         return {
           ...p,
           supplierName: sup?.companyName ?? '—',
@@ -4355,6 +4481,9 @@ app.get('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
           supplierPaymentTerms: sup?.paymentTerms ?? '',
           orderNo: ord?.orderNo ?? 'General',
           styleNumber: ord?.styleNumber ?? '',
+          hasSavedCosting: Boolean(costMeta),
+          costingVersionNo: costMeta?.versionNo ?? null,
+          costingSheetStatus: costMeta?.status ?? '',
         };
       }),
     );
@@ -4367,43 +4496,98 @@ app.post('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
   if (!(await checkPermission(req, res, 'purchasing', 'canCreate'))) return;
   try {
     const p = req.body ?? {};
-    const items = Array.isArray(p.items) ? p.items : [];
-    const subtotal =
-      Number(p.subtotal) ||
-      items.reduce(
-        (s: number, i: { qty?: number; rate?: number }) => s + Number(i.qty ?? 0) * Number(i.rate ?? 0),
-        0,
-      );
-    const taxPct = Number(p.taxPct ?? 5);
-    const taxAmount = (subtotal * taxPct) / 100;
-    const totalAmount = subtotal + taxAmount;
+    const rawItems: PoLineItem[] = Array.isArray(p.items) ? p.items : [];
     const currency = String(p.currency ?? 'INR');
     const orderIdNum = p.orderId ? Number(p.orderId) : null;
     const dept = String(p.department ?? 'Fabric');
     const category = String(p.category ?? 'Raw Fabric');
-    const status = String(p.status ?? 'Requisition');
+    const isAdmin = req.erpUser?.role === 'Managing Director';
+    const requestCostApproval = Boolean(p.requestCostApproval);
+    const adminCostOverride = isAdmin && Boolean(p.adminCostOverride);
+    const costApprovalReason = String(p.costApprovalReason ?? '').trim();
 
-    // Enforce Fixed Costing Cap (Yarn to Dispatch)
-    if (orderIdNum && status !== 'Cancelled') {
+    let status = String(p.status ?? 'Requisition');
+    let resolvedItems: PoLineItem[] = rawItems.map((it) => ({
+      ...it,
+      qty: Number(it.qty ?? 0),
+      rate: Number(it.rate ?? 0),
+      amount: Number((Number(it.qty ?? 0) * Number(it.rate ?? 0)).toFixed(2)),
+    }));
+    const subtotal =
+      resolvedItems.reduce((s, i) => s + Number(i.qty ?? 0) * Number(i.rate ?? 0), 0) ||
+      Number(p.subtotal || 0);
+    const taxPct = Number(p.taxPct ?? 5);
+    const taxAmount = (subtotal * taxPct) / 100;
+    const totalAmount = subtotal + taxAmount;
+
+    let costApprovalStatus = '';
+    let costApprovedBy = '';
+    let costApprovedAt = '';
+    let costVarianceJson = '[]';
+
+    // Strict per-line & per-process costing cap check for the exact same order
+    if (orderIdNum && status !== 'Cancelled' && status !== 'Cost Rejected') {
       const budget = await getOrderCostBudget(orderIdNum);
       if (budget.hasFixedCost) {
-        const poInr = toInr(subtotal, currency);
-        const bucket = mapToCostBucket(dept, category);
-        const bucketLimit = budget.budgets[bucket];
-        const bucketUsed = budget.committedPos[bucket];
-        if (bucketLimit > 0 && bucketUsed + poInr > bucketLimit + 1) {
-          const overBy = Math.round(bucketUsed + poInr - bucketLimit);
-          res.status(400).json({
-            error: `Blocked: PO exceeds fixed ${BUCKET_LABELS[bucket]} budget (Rev ${budget.versionNo}). Fixed: ₹${Math.round(bucketLimit).toLocaleString('en-IN')}, Already Committed: ₹${Math.round(bucketUsed).toLocaleString('en-IN')}, This PO: ₹${Math.round(poInr).toLocaleString('en-IN')}, Over by: ₹${overBy.toLocaleString('en-IN')}.`,
-          });
-          return;
-        }
-        if (budget.committedPos.total + poInr > budget.budgets.total + 1) {
-          const overBy = Math.round(budget.committedPos.total + poInr - budget.budgets.total);
-          res.status(400).json({
-            error: `Blocked: PO exceeds total fixed costing budget (Rev ${budget.versionNo}). Fixed Total: ₹${Math.round(budget.budgets.total).toLocaleString('en-IN')}, Already Committed: ₹${Math.round(budget.committedPos.total).toLocaleString('en-IN')}, This PO: ₹${Math.round(poInr).toLocaleString('en-IN')}, Over by: ₹${overBy.toLocaleString('en-IN')}.`,
-          });
-          return;
+        // Persist auto-mapped costingLineKey / label on every PO line
+        const defaultBucket = normalizeCostBucket(dept, category);
+        const capMap = new Map(budget.lineCaps.map((c) => [c.key, c]));
+        resolvedItems = resolvedItems.map((it) => {
+          const key =
+            it.costingLineKey && capMap.has(it.costingLineKey)
+              ? it.costingLineKey
+              : suggestCostingLineKey(String(it.item || ''), budget.lineCaps, defaultBucket);
+          const cap = key ? capMap.get(key) : undefined;
+          return {
+            ...it,
+            costingLineKey: cap?.key ?? '',
+            costingLineLabel: cap?.label ?? '',
+          };
+        });
+
+        const evaluation = evaluatePoAgainstCosting({
+          hasCosting: true,
+          costingVersionLabel: budget.costingVersionLabel,
+          lineCaps: budget.lineCaps,
+          budgets: budget.budgets,
+          committedByBucket: budget.committedPos,
+          committedByLine: budget.committedByLine,
+          poDepartment: dept,
+          poCategory: category,
+          poCurrency: currency,
+          poItems: resolvedItems,
+          poFxToInr: toInr(1, currency),
+        });
+
+        if (!evaluation.withinLimit) {
+          costVarianceJson = JSON.stringify(evaluation.violations);
+          if (adminCostOverride) {
+            costApprovalStatus = 'Approved';
+            costApprovedBy = req.erpUser?.fullName || req.erpUser?.username || req.erpUser?.email || 'Managing Director';
+            costApprovedAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
+          } else if (requestCostApproval) {
+            if (costApprovalReason.length < 3) {
+              res.status(400).json({
+                error: 'Please enter a short reason explaining why Admin Manager approval is needed for the higher cost.',
+                requiresAdminApproval: true,
+                violations: evaluation.violations,
+                evaluation,
+              });
+              return;
+            }
+            status = 'Pending Cost Approval';
+            costApprovalStatus = 'Pending Approval';
+          } else {
+            res.status(400).json({
+              error: `Blocked: PO exceeds saved costing (${budget.costingVersionLabel}). ${evaluation.violations[0]?.message || 'Higher value requires Admin Manager approval.'}`,
+              requiresAdminApproval: true,
+              violations: evaluation.violations,
+              evaluation,
+            });
+            return;
+          }
+        } else {
+          costApprovalStatus = 'Within Cost';
         }
       }
     }
@@ -4419,7 +4603,7 @@ app.post('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
         orderId: orderIdNum,
         supplierId: Number(p.supplierId),
         category,
-        itemsJson: JSON.stringify(items),
+        itemsJson: JSON.stringify(resolvedItems),
         quotationsJson: JSON.stringify(Array.isArray(p.quotations) ? p.quotations : []),
         subtotal: Number(subtotal.toFixed(2)),
         taxPct,
@@ -4430,10 +4614,23 @@ app.post('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
         expectedDelivery: String(p.expectedDelivery ?? ''),
         grnNumber: String(p.grnNumber ?? ''),
         invoiceNumber: String(p.invoiceNumber ?? ''),
+        approvedBy: costApprovedBy,
+        costApprovalStatus,
+        costApprovalReason: costApprovalStatus === 'Within Cost' ? '' : costApprovalReason,
+        costApprovedBy,
+        costApprovedAt,
+        costVarianceJson,
         notes: String(p.notes ?? ''),
       })
       .returning();
-    await logActivity(req, 'purchasing', 'CREATE', 'po', inserted[0].id, inserted[0].poNumber);
+    await logActivity(
+      req,
+      'purchasing',
+      costApprovalStatus === 'Pending Approval' ? 'REQUEST_COST_APPROVAL' : 'CREATE',
+      'po',
+      inserted[0].id,
+      `${inserted[0].poNumber}${costApprovalStatus ? ` [${costApprovalStatus}]` : ''}`,
+    );
     res.status(201).json(inserted[0]);
   } catch (err) {
     sendError(res, err, 'Failed to create purchase order.');
@@ -4452,12 +4649,44 @@ app.put('/api/purchasing/:id', requireAuth, async (req: AuthRequest, res) => {
     }
 
     const p = req.body ?? {};
+    const isAdmin = req.erpUser?.role === 'Managing Director';
     const nextOrderId = p.orderId !== undefined ? (p.orderId ? Number(p.orderId) : null) : existingPo.orderId;
     const nextDept = p.department !== undefined ? String(p.department) : existingPo.department;
     const nextCategory = p.category !== undefined ? String(p.category) : existingPo.category;
     const nextCurrency = p.currency !== undefined ? String(p.currency) : existingPo.currency;
-    const nextStatus = p.status !== undefined ? String(p.status) : existingPo.status;
-    let nextSubtotal = existingPo.subtotal;
+    let nextStatus = p.status !== undefined ? String(p.status) : existingPo.status;
+    const requestCostApproval = Boolean(p.requestCostApproval);
+    const adminCostOverride = isAdmin && Boolean(p.adminCostOverride);
+    const costApprovalReason =
+      p.costApprovalReason !== undefined ? String(p.costApprovalReason).trim() : existingPo.costApprovalReason;
+
+    // Non-Admins cannot advance an unapproved/rejected over-cost PO into active purchasing statuses
+    const wasBlockedStatus =
+      existingPo.status === 'Pending Cost Approval' ||
+      existingPo.status === 'Cost Rejected' ||
+      existingPo.costApprovalStatus === 'Pending Approval' ||
+      existingPo.costApprovalStatus === 'Rejected';
+    const activeStatuses = new Set(['Approved', 'Issued', 'GRN Received', 'Invoiced', 'Paid']);
+    if (!isAdmin && wasBlockedStatus && activeStatuses.has(nextStatus)) {
+      res.status(403).json({
+        error: 'This PO exceeds fixed costing and cannot be Approved or Issued until the Admin Manager (Managing Director) approves it.',
+        requiresAdminApproval: true,
+      });
+      return;
+    }
+
+    const rawItems: PoLineItem[] = Array.isArray(p.items)
+      ? p.items
+      : safeJsonParse<PoLineItem[]>(existingPo.itemsJson, []);
+    let resolvedItems: PoLineItem[] = rawItems.map((it) => ({
+      ...it,
+      qty: Number(it.qty ?? 0),
+      rate: Number(it.rate ?? 0),
+      amount: Number((Number(it.qty ?? 0) * Number(it.rate ?? 0)).toFixed(2)),
+    }));
+    const nextSubtotal = Array.isArray(p.items)
+      ? resolvedItems.reduce((s, i) => s + Number(i.qty ?? 0) * Number(i.rate ?? 0), 0)
+      : existingPo.subtotal;
 
     const updatePayload: Record<string, unknown> = {
       status: nextStatus,
@@ -4471,47 +4700,115 @@ app.put('/api/purchasing/:id', requireAuth, async (req: AuthRequest, res) => {
     if (p.category !== undefined) updatePayload.category = nextCategory;
     if (p.currency !== undefined) updatePayload.currency = nextCurrency;
     if (p.expectedDelivery !== undefined) updatePayload.expectedDelivery = String(p.expectedDelivery);
-    if (Array.isArray(p.items)) {
-      const subtotal = p.items.reduce(
-        (s: number, i: { qty?: number; rate?: number }) => s + Number(i.qty ?? 0) * Number(i.rate ?? 0),
-        0,
-      );
-      const taxPct = Number(p.taxPct ?? existingPo.taxPct ?? 5);
-      const taxAmount = (subtotal * taxPct) / 100;
-      nextSubtotal = subtotal;
-      updatePayload.itemsJson = JSON.stringify(p.items);
-      updatePayload.subtotal = Number(subtotal.toFixed(2));
-      updatePayload.taxPct = taxPct;
-      updatePayload.taxAmount = Number(taxAmount.toFixed(2));
-      updatePayload.totalAmount = Number((subtotal + taxAmount).toFixed(2));
-    }
 
-    // Enforce Fixed Costing Cap on update
-    if (nextOrderId && nextStatus !== 'Cancelled') {
+    // Check whether commercial figures changed (if unchanged and Admin already approved, allow status advance like GRN/Issued)
+    const itemsChanged = Array.isArray(p.items);
+    const sameOrderAndAmount =
+      existingPo.orderId === nextOrderId &&
+      existingPo.currency === nextCurrency &&
+      Math.abs(nextSubtotal - existingPo.subtotal) <= 0.05 &&
+      !itemsChanged;
+
+    if (nextOrderId && nextStatus !== 'Cancelled' && nextStatus !== 'Cost Rejected') {
       const budget = await getOrderCostBudget(nextOrderId, id);
       if (budget.hasFixedCost) {
-        const poInr = toInr(nextSubtotal, nextCurrency);
-        const bucket = mapToCostBucket(nextDept, nextCategory);
-        const bucketLimit = budget.budgets[bucket];
-        const bucketUsed = budget.committedPos[bucket];
-        if (bucketLimit > 0 && bucketUsed + poInr > bucketLimit + 1) {
-          const overBy = Math.round(bucketUsed + poInr - bucketLimit);
-          res.status(400).json({
-            error: `Blocked: PO update exceeds fixed ${BUCKET_LABELS[bucket]} budget (Rev ${budget.versionNo}) by ₹${overBy.toLocaleString('en-IN')}.`,
+        const defaultBucket = normalizeCostBucket(nextDept, nextCategory);
+        const capMap = new Map(budget.lineCaps.map((c) => [c.key, c]));
+        if (itemsChanged) {
+          resolvedItems = resolvedItems.map((it) => {
+            const key =
+              it.costingLineKey && capMap.has(it.costingLineKey)
+                ? it.costingLineKey
+                : suggestCostingLineKey(String(it.item || ''), budget.lineCaps, defaultBucket);
+            const cap = key ? capMap.get(key) : undefined;
+            return {
+              ...it,
+              costingLineKey: cap?.key ?? '',
+              costingLineLabel: cap?.label ?? '',
+            };
           });
-          return;
         }
-        if (budget.committedPos.total + poInr > budget.budgets.total + 1) {
-          const overBy = Math.round(budget.committedPos.total + poInr - budget.budgets.total);
-          res.status(400).json({
-            error: `Blocked: PO update exceeds total fixed costing budget (Rev ${budget.versionNo}) by ₹${overBy.toLocaleString('en-IN')}.`,
+
+        const alreadyAdminApproved =
+          existingPo.costApprovalStatus === 'Approved' && Boolean(existingPo.costApprovedBy);
+
+        if (!(alreadyAdminApproved && sameOrderAndAmount)) {
+          const evaluation = evaluatePoAgainstCosting({
+            hasCosting: true,
+            costingVersionLabel: budget.costingVersionLabel,
+            lineCaps: budget.lineCaps,
+            budgets: budget.budgets,
+            committedByBucket: budget.committedPos,
+            committedByLine: budget.committedByLine,
+            poDepartment: nextDept,
+            poCategory: nextCategory,
+            poCurrency: nextCurrency,
+            poItems: resolvedItems,
+            poFxToInr: toInr(1, nextCurrency),
           });
-          return;
+
+          if (!evaluation.withinLimit) {
+            if (alreadyAdminApproved && Math.abs(nextSubtotal - existingPo.subtotal) <= 0.05 && existingPo.orderId === nextOrderId) {
+              // Keep prior Admin approval if the user did not raise the PO cost
+              updatePayload.costVarianceJson = JSON.stringify(evaluation.violations);
+            } else if (adminCostOverride) {
+              const approver = req.erpUser?.fullName || req.erpUser?.username || req.erpUser?.email || 'Managing Director';
+              updatePayload.costApprovalStatus = 'Approved';
+              updatePayload.costApprovalReason = costApprovalReason || 'Approved by Managing Director';
+              updatePayload.costApprovedBy = approver;
+              updatePayload.costApprovedAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
+              updatePayload.approvedBy = approver;
+              updatePayload.costVarianceJson = JSON.stringify(evaluation.violations);
+            } else if (requestCostApproval) {
+              if (costApprovalReason.length < 3) {
+                res.status(400).json({
+                  error: 'Please enter a short reason explaining why Admin Manager approval is needed for the higher cost.',
+                  requiresAdminApproval: true,
+                  violations: evaluation.violations,
+                  evaluation,
+                });
+                return;
+              }
+              nextStatus = 'Pending Cost Approval';
+              updatePayload.status = nextStatus;
+              updatePayload.costApprovalStatus = 'Pending Approval';
+              updatePayload.costApprovalReason = costApprovalReason;
+              updatePayload.costApprovedBy = '';
+              updatePayload.costApprovedAt = '';
+              updatePayload.costVarianceJson = JSON.stringify(evaluation.violations);
+            } else {
+              res.status(400).json({
+                error: `Blocked: PO exceeds saved costing (${budget.costingVersionLabel}). ${evaluation.violations[0]?.message || 'Higher value requires Admin Manager approval.'}`,
+                requiresAdminApproval: true,
+                violations: evaluation.violations,
+                evaluation,
+              });
+              return;
+            }
+          } else {
+            updatePayload.costApprovalStatus = 'Within Cost';
+            updatePayload.costApprovalReason = '';
+            updatePayload.costVarianceJson = '[]';
+            if (existingPo.status === 'Pending Cost Approval' && p.status === undefined) {
+              nextStatus = 'Requisition';
+              updatePayload.status = nextStatus;
+            }
+          }
         }
       }
     }
 
-    if (nextStatus === 'Approved') {
+    if (itemsChanged) {
+      const taxPct = Number(p.taxPct ?? existingPo.taxPct ?? 5);
+      const taxAmount = (nextSubtotal * taxPct) / 100;
+      updatePayload.itemsJson = JSON.stringify(resolvedItems);
+      updatePayload.subtotal = Number(nextSubtotal.toFixed(2));
+      updatePayload.taxPct = taxPct;
+      updatePayload.taxAmount = Number(taxAmount.toFixed(2));
+      updatePayload.totalAmount = Number((nextSubtotal + taxAmount).toFixed(2));
+    }
+
+    if (nextStatus === 'Approved' && !updatePayload.approvedBy) {
       updatePayload.approvedBy = req.erpUser?.fullName || req.erpUser?.username || req.erpUser?.email || 'Manager';
     }
     const updated = await db
@@ -4523,6 +4820,69 @@ app.put('/api/purchasing/:id', requireAuth, async (req: AuthRequest, res) => {
     res.json(updated[0]);
   } catch (err) {
     sendError(res, err, 'Failed to update purchase order.');
+  }
+});
+
+// Admin Manager (Managing Director) approval/rejection for over-cost POs
+app.post('/api/purchasing/:id/cost-approval', requireAuth, async (req: AuthRequest, res) => {
+  if (req.erpUser?.role !== 'Managing Director') {
+    res.status(403).json({
+      error: 'Only the Admin Manager (Managing Director) can approve or reject over-cost Purchase Orders.',
+    });
+    return;
+  }
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid purchase order ID.' });
+      return;
+    }
+    const [existing] = await db.select().from(purchaseOrders).where(eq(purchaseOrders.id, id)).limit(1);
+    if (!existing) {
+      res.status(404).json({ error: 'Purchase order not found.' });
+      return;
+    }
+    const decision = String(req.body?.decision ?? '').toLowerCase();
+    if (decision !== 'approve' && decision !== 'reject') {
+      res.status(400).json({ error: 'Decision must be "approve" or "reject".' });
+      return;
+    }
+    const reason = String(req.body?.reason ?? '').trim() || existing.costApprovalReason || '';
+    const approver = req.erpUser.fullName || req.erpUser.username || req.erpUser.email || 'Managing Director';
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+
+    const isApprove = decision === 'approve';
+    const nextStatus = isApprove
+      ? existing.status === 'Pending Cost Approval' || existing.status === 'Cost Rejected'
+        ? 'Approved'
+        : existing.status
+      : 'Cost Rejected';
+
+    const [updated] = await db
+      .update(purchaseOrders)
+      .set({
+        status: nextStatus,
+        approvedBy: isApprove ? approver : existing.approvedBy,
+        costApprovalStatus: isApprove ? 'Approved' : 'Rejected',
+        costApprovalReason: reason,
+        costApprovedBy: approver,
+        costApprovedAt: stamp,
+      })
+      .where(eq(purchaseOrders.id, id))
+      .returning();
+
+    await logActivity(
+      req,
+      'purchasing',
+      isApprove ? 'APPROVE_OVER_COST_PO' : 'REJECT_OVER_COST_PO',
+      'po',
+      id,
+      `${existing.poNumber} ${isApprove ? 'approved' : 'rejected'} by ${approver}${reason ? `: ${reason}` : ''}`,
+    );
+
+    res.json(updated);
+  } catch (err) {
+    sendError(res, err, 'Failed to process over-cost PO approval.');
   }
 });
 

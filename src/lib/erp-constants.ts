@@ -170,6 +170,8 @@ export const INVENTORY_CATEGORIES = [
 
 export const PURCHASE_STATUSES = [
   'Requisition',
+  'Pending Cost Approval',
+  'Cost Rejected',
   'Enquiry',
   'Quotation',
   'Approved',

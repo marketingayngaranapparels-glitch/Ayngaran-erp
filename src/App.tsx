@@ -164,7 +164,13 @@ export default function App() {
         <SamplingView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
       )}
       {activeModule === 'purchasing' && (
-        <PurchasingView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
+        <PurchasingView
+          canCreate={p.canCreate}
+          canEdit={p.canEdit}
+          canApprove={p.canApprove}
+          canDelete={p.canDelete}
+          isAdmin={erpUser.role === 'Managing Director'}
+        />
       )}
       {activeModule === 'production' && (
         <ProductionView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />

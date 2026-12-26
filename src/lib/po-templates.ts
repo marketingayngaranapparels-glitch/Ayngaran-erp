@@ -7,6 +7,8 @@ export interface PoLineItem {
   unit: string;
   rate: number;
   amount: number;
+  costingLineKey?: string;
+  costingLineLabel?: string;
 }
 
 export interface PoTemplate {

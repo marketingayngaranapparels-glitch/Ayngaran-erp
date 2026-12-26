@@ -32,6 +32,7 @@ import {
   parseCostingTemplateJson,
 } from '../../lib/costing-template.ts';
 import { CostingTemplateSheet } from './CostingTemplateSheet.tsx';
+import { PoCostMappingPanel, type OrderBudgetApiResponse } from './PoCostMappingPanel.tsx';
 import { isPdfDataUrl } from '../../lib/pdf-renderer.ts';
 import {
   deleteDraftAttachment,
@@ -135,19 +136,7 @@ interface CostingSheet {
   };
 }
 
-interface OrderBudgetDetail {
-  hasFixedCost: boolean;
-  versionNo: number | null;
-  currency: string;
-  orderQty: number;
-  approvedBy: string;
-  approvedAt: string;
-  budgets: { fabric: number; trims: number; printing: number; mfg: number; other: number; total: number };
-  committedPos: { fabric: number; trims: number; printing: number; mfg: number; other: number; total: number };
-  billedFinanceInr: number;
-  remainingForPo: { fabric: number; trims: number; printing: number; mfg: number; other: number; total: number };
-  remainingTotalBillInr: number;
-}
+type OrderBudgetDetail = OrderBudgetApiResponse;
 
 interface ExtractionBanner {
   fileName: string;
@@ -2276,34 +2265,53 @@ export function CostingView({
                 );
               })()}
 
-              {/* Live Yarn-to-Dispatch Fixed Cost Cap Tracker */}
+              {/* Live Yarn-to-Dispatch Fixed Cost Cap Tracker & Line-by-Line PO Calculating Mapping */}
               {viewBudget && viewBudget.hasFixedCost && (
-                <div className="p-4 rounded-lg bg-[#0F223D] text-white space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs font-semibold flex items-center gap-1.5">
-                      <Lock className="w-3.5 h-3.5 text-teal-300" />
-                      Fixed Costing Cap Active (Rev {viewBudget.versionNo}) — Supplier POs &amp; Bills Blocked Above Budget
-                    </div>
-                    <span className="font-mono text-xs text-teal-300">
-                      Fixed Total: {formatCurrency(viewBudget.budgets.total, 'INR')}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-[11px]">
-                    {[
-                      { label: 'Fabric / Yarn', fix: viewBudget.budgets.fabric, used: viewBudget.committedPos.fabric },
-                      { label: 'Trims & Pack', fix: viewBudget.budgets.trims, used: viewBudget.committedPos.trims },
-                      { label: 'Print / Emb', fix: viewBudget.budgets.printing, used: viewBudget.committedPos.printing },
-                      { label: 'CM / Job Work', fix: viewBudget.budgets.mfg, used: viewBudget.committedPos.mfg },
-                      { label: 'Other', fix: viewBudget.budgets.other, used: viewBudget.committedPos.other },
-                      { label: 'Bills Booked', fix: viewBudget.budgets.total, used: viewBudget.billedFinanceInr },
-                    ].map((b) => (
-                      <div key={b.label} className="p-2 rounded bg-white/10">
-                        <div className="text-slate-300">{b.label}</div>
-                        <div className="font-mono font-semibold mt-0.5">{formatCurrency(b.used, 'INR')}</div>
-                        <div className="text-[10px] text-slate-400">of {formatCurrency(b.fix, 'INR')}</div>
+                <div className="space-y-3">
+                  <div className="p-4 rounded-lg bg-[#0F223D] text-white space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs font-semibold flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 text-teal-300" />
+                        Saved Costing Cap Active ({viewBudget.costingVersionLabel || `Rev ${viewBudget.versionNo}`}) — POs Above Cost Need Admin Approval
                       </div>
-                    ))}
+                      <span className="font-mono text-xs text-teal-300">
+                        Fixed Total: {formatCurrency(viewBudget.budgets.total, 'INR')}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-[11px]">
+                      {[
+                        { label: 'Fabric / Yarn', fix: viewBudget.budgets.fabric, used: viewBudget.committedPos.fabric },
+                        { label: 'Trims & Pack', fix: viewBudget.budgets.trims, used: viewBudget.committedPos.trims },
+                        { label: 'Print / Emb', fix: viewBudget.budgets.printing, used: viewBudget.committedPos.printing },
+                        { label: 'CM / Job Work', fix: viewBudget.budgets.mfg, used: viewBudget.committedPos.mfg },
+                        { label: 'Other', fix: viewBudget.budgets.other, used: viewBudget.committedPos.other },
+                        { label: 'Bills Booked', fix: viewBudget.budgets.total, used: viewBudget.billedFinanceInr },
+                      ].map((b) => (
+                        <div key={b.label} className="p-2 rounded bg-white/10">
+                          <div className="text-slate-300">{b.label}</div>
+                          <div className="font-mono font-semibold mt-0.5">{formatCurrency(b.used, 'INR')}</div>
+                          <div className="text-[10px] text-slate-400">of {formatCurrency(b.fix, 'INR')}</div>
+                        </div>
+                      ))}
+                    </div>
+                    {viewBudget.pendingApprovalPos && viewBudget.pendingApprovalPos.length > 0 && (
+                      <div className="p-2.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-100 text-[11px]">
+                        <strong>{viewBudget.pendingApprovalPos.length}</strong> over-cost PO(s) waiting for Admin Manager approval:{' '}
+                        {viewBudget.pendingApprovalPos.map((p) => p.poNumber).join(', ')}.
+                      </div>
+                    )}
                   </div>
+
+                  {viewBudget.lineRollup && viewBudget.lineRollup.length > 0 && (
+                    <PoCostMappingPanel
+                      title="Order PO Cost Calculating Mapping (Trims & Processes)"
+                      versionLabel={viewBudget.costingVersionLabel}
+                      orderQty={viewBudget.orderQty}
+                      rows={viewBudget.lineRollup}
+                      defaultExpanded={true}
+                      compact={true}
+                    />
+                  )}
                 </div>
               )}
 

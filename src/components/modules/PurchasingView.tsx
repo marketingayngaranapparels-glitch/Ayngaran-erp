@@ -10,6 +10,11 @@ import {
   Tag,
   Package,
   Palette,
+  ShieldAlert,
+  CheckCircle2,
+  XCircle,
+  Lock,
+  Sparkles,
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import {
@@ -19,9 +24,17 @@ import {
   PURCHASE_STATUSES,
   safeJsonParse,
 } from '../../lib/erp-constants.ts';
+import {
+  evaluatePoAgainstCosting,
+  normalizeCostBucket,
+  suggestCostingLineKey,
+  type PoCostViolation,
+} from '../../lib/costing-po-mapping.ts';
 import { PO_TEMPLATES, PO_UNITS, type PoLineItem, type PoTemplate } from '../../lib/po-templates.ts';
 import { exportPurchaseOrderPdf } from '../../lib/export-utils.ts';
+import { PoCostMappingPanel, type OrderBudgetApiResponse } from './PoCostMappingPanel.tsx';
 import {
+  btnDanger,
   btnPrimary,
   btnSecondary,
   btnTeal,
@@ -64,6 +77,14 @@ interface PoRow {
   grnNumber: string;
   invoiceNumber: string;
   approvedBy?: string;
+  costApprovalStatus?: string;
+  costApprovalReason?: string;
+  costApprovedBy?: string;
+  costApprovedAt?: string;
+  costVarianceJson?: string;
+  hasSavedCosting?: boolean;
+  costingVersionNo?: number | null;
+  costingSheetStatus?: string;
   notes: string;
   createdAt?: string;
 }
@@ -95,10 +116,13 @@ export function PurchasingView({
   canCreate,
   canEdit,
   canDelete,
+  isAdmin = false,
 }: {
   canCreate: boolean;
   canEdit: boolean;
+  canApprove?: boolean;
   canDelete: boolean;
+  isAdmin?: boolean;
 }) {
   const [pos, setPos] = useState<PoRow[]>([]);
   const [suppliers, setSuppliers] = useState<Array<{ id: number; companyName: string; category: string }>>([]);
@@ -106,13 +130,26 @@ export function PurchasingView({
   const [inventory, setInventory] = useState<InventoryOption[]>([]);
 
   const [tplGroup, setTplGroup] = useState<'All' | PoTemplate['group']>('All');
+  const [registerFilter, setRegisterFilter] = useState<'ALL' | 'PENDING_COST' | 'WITHIN_COST' | 'APPROVED_OVER'>('ALL');
   const [modalOpen, setModalOpen] = useState(false);
   const [previewPo, setPreviewPo] = useState<PoRow | null>(null);
   const [editingPoId, setEditingPoId] = useState<number | null>(null);
   const [activeTemplateId, setActiveTemplateId] = useState<string>('');
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<PoRow | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  // Live order-specific costing budget & calculating mapping
+  const [orderBudget, setOrderBudget] = useState<OrderBudgetApiResponse | null>(null);
+  const [budgetLoading, setBudgetLoading] = useState(false);
+  const [costApprovalReason, setCostApprovalReason] = useState('');
+  const [adminOverrideChecked, setAdminOverrideChecked] = useState(false);
+
+  // Admin Manager approval review modal
+  const [reviewPo, setReviewPo] = useState<PoRow | null>(null);
+  const [reviewReason, setReviewReason] = useState('');
+  const [reviewBusy, setReviewBusy] = useState(false);
 
   const [form, setForm] = useState({
     department: 'Fabric',
@@ -149,6 +186,43 @@ export function PurchasingView({
     void load();
   }, []);
 
+  // Load saved costing caps strictly for the selected order
+  useEffect(() => {
+    if (!modalOpen || !form.orderId) {
+      setOrderBudget(null);
+      return;
+    }
+    let cancelled = false;
+    setBudgetLoading(true);
+    const qs = editingPoId ? `?excludePoId=${editingPoId}` : '';
+    authFetch(`/api/costing/order-budget/${form.orderId}${qs}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json: OrderBudgetApiResponse | null) => {
+        if (cancelled) return;
+        setOrderBudget(json);
+        if (json?.hasFixedCost && json.lineCaps && json.lineCaps.length > 0) {
+          const defaultBucket = normalizeCostBucket(form.department, form.category);
+          setLineItems((prev) =>
+            prev.map((row) => {
+              if (row.costingLineKey && json.lineCaps?.some((c) => c.key === row.costingLineKey)) return row;
+              const autoKey = suggestCostingLineKey(row.item, json.lineCaps ?? [], defaultBucket);
+              const cap = json.lineCaps?.find((c) => c.key === autoKey);
+              return cap ? { ...row, costingLineKey: cap.key, costingLineLabel: cap.label } : row;
+            }),
+          );
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setOrderBudget(null);
+      })
+      .finally(() => {
+        if (!cancelled) setBudgetLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [modalOpen, form.orderId, editingPoId]);
+
   function applyTemplate(tpl: PoTemplate) {
     setActiveTemplateId(tpl.id);
     const matchingSupplier = suppliers.find(
@@ -170,6 +244,9 @@ export function PurchasingView({
   function openNewWithTemplate(tpl?: PoTemplate) {
     setEditingPoId(null);
     setError('');
+    setCostApprovalReason('');
+    setAdminOverrideChecked(false);
+    setOrderBudget(null);
     setForm({
       department: tpl?.department ?? 'Fabric',
       category: tpl?.category ?? 'Raw Fabric',
@@ -205,6 +282,9 @@ export function PurchasingView({
     setEditingPoId(duplicate ? null : po.id);
     setActiveTemplateId('');
     setError('');
+    setCostApprovalReason(duplicate ? '' : po.costApprovalReason || '');
+    setAdminOverrideChecked(false);
+    setOrderBudget(null);
     setForm({
       department: po.department,
       category: po.category,
@@ -230,6 +310,8 @@ export function PurchasingView({
             unit: it.unit || 'pcs',
             rate: Number(it.rate || 0),
             amount: Number(it.amount || Number(it.qty || 0) * Number(it.rate || 0)),
+            costingLineKey: it.costingLineKey || '',
+            costingLineLabel: it.costingLineLabel || '',
           }))
         : [emptyRow(po.department === 'Fabric' ? 'kg' : 'pcs')],
     );
@@ -242,8 +324,45 @@ export function PurchasingView({
         if (i !== idx) return row;
         const next = { ...row, ...patch };
         next.amount = Number((Number(next.qty || 0) * Number(next.rate || 0)).toFixed(2));
+        if (
+          patch.item !== undefined &&
+          !patch.costingLineKey &&
+          !row.costingLineKey &&
+          orderBudget?.hasFixedCost &&
+          orderBudget.lineCaps?.length
+        ) {
+          const defaultBucket = normalizeCostBucket(form.department, form.category);
+          const autoKey = suggestCostingLineKey(next.item, orderBudget.lineCaps, defaultBucket);
+          const cap = orderBudget.lineCaps.find((c) => c.key === autoKey);
+          if (cap) {
+            next.costingLineKey = cap.key;
+            next.costingLineLabel = cap.label;
+          }
+        }
         return next;
       }),
+    );
+  }
+
+  function loadLinesFromOrderCosting(bucketFilter?: 'fabric' | 'trims' | 'printing' | 'mfg' | 'other') {
+    if (!orderBudget?.hasFixedCost || !orderBudget.lineCaps?.length) return;
+    const pool = bucketFilter
+      ? orderBudget.lineCaps.filter((c) => c.bucket === bucketFilter)
+      : orderBudget.lineCaps.filter((c) => c.bucket === normalizeCostBucket(form.department, form.category));
+    const chosen = pool.length > 0 ? pool : orderBudget.lineCaps;
+    setLineItems(
+      chosen.map((c) => ({
+        item: c.label,
+        spec: c.rateNote,
+        colour: '',
+        hsn: c.bucket === 'fabric' ? '6006' : c.bucket === 'trims' ? '5807' : '9988',
+        qty: c.fixedQty,
+        unit: c.unit === 'kg' ? 'kg' : 'pcs',
+        rate: c.fixedRate,
+        amount: Number((c.fixedQty * c.fixedRate).toFixed(2)),
+        costingLineKey: c.key,
+        costingLineLabel: c.label,
+      })),
     );
   }
 
@@ -270,9 +389,27 @@ export function PurchasingView({
   const taxAmount = (subtotal * Number(form.taxPct || 0)) / 100;
   const grandTotal = subtotal + taxAmount;
 
-  async function handleSave(e: React.FormEvent) {
-    e.preventDefault();
+  const liveEvaluation =
+    form.orderId && orderBudget?.hasFixedCost && orderBudget.lineCaps
+      ? evaluatePoAgainstCosting({
+          hasCosting: true,
+          costingVersionLabel: orderBudget.costingVersionLabel,
+          lineCaps: orderBudget.lineCaps,
+          budgets: orderBudget.budgets,
+          committedByBucket: orderBudget.committedPos,
+          committedByLine: orderBudget.committedByLine ?? {},
+          poDepartment: form.department,
+          poCategory: form.category,
+          poCurrency: form.currency,
+          poItems: lineItems.filter((it) => it.item.trim() !== '' || Number(it.qty) * Number(it.rate) > 0),
+        })
+      : null;
+
+  const isOverCost = Boolean(liveEvaluation && !liveEvaluation.withinLimit);
+
+  async function savePo(opts?: { requestCostApproval?: boolean; adminCostOverride?: boolean }) {
     setError('');
+    setNotice('');
     if (!form.supplierId) {
       setError('Please select a supplier.');
       return;
@@ -280,6 +417,10 @@ export function PurchasingView({
     const validItems = lineItems.filter((it) => it.item.trim() !== '');
     if (!validItems.length) {
       setError('Please add at least one line item.');
+      return;
+    }
+    if (opts?.requestCostApproval && costApprovalReason.trim().length < 3) {
+      setError('Please enter a short reason before submitting for Admin Manager approval.');
       return;
     }
     const payload = {
@@ -290,10 +431,13 @@ export function PurchasingView({
       currency: form.currency,
       taxPct: Number(form.taxPct),
       expectedDelivery: form.expectedDelivery,
-      status: form.status,
+      status: opts?.requestCostApproval ? 'Pending Cost Approval' : form.status,
       grnNumber: form.grnNumber,
       invoiceNumber: form.invoiceNumber,
       notes: form.notes,
+      requestCostApproval: Boolean(opts?.requestCostApproval),
+      adminCostOverride: Boolean(opts?.adminCostOverride),
+      costApprovalReason: costApprovalReason.trim(),
       items: validItems.map((it) => ({
         ...it,
         qty: Number(it.qty || 0),
@@ -305,21 +449,76 @@ export function PurchasingView({
       method: editingPoId ? 'PUT' : 'POST',
       body: JSON.stringify(payload),
     });
-    const json = await res.json();
+    const json = await res.json().catch(() => ({}));
     if (!res.ok) {
       setError(json.error || 'Failed to save purchase order.');
       return;
     }
     setModalOpen(false);
+    setNotice(
+      opts?.requestCostApproval
+        ? `PO ${json.poNumber || ''} submitted as Pending Cost Approval. Admin Manager must approve it before issuing.`
+        : opts?.adminCostOverride
+          ? `PO ${json.poNumber || ''} saved with Admin Manager over-cost approval.`
+          : `PO ${json.poNumber || ''} saved successfully.`,
+    );
     await load();
   }
 
+  async function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    if (isOverCost) {
+      if (isAdmin && adminOverrideChecked) {
+        await savePo({ adminCostOverride: true });
+      } else {
+        await savePo({ requestCostApproval: true });
+      }
+      return;
+    }
+    await savePo();
+  }
+
   async function advanceStatus(po: PoRow, nextStatus: string) {
-    await authFetch(`/api/purchasing/${po.id}`, {
+    setError('');
+    setNotice('');
+    const res = await authFetch(`/api/purchasing/${po.id}`, {
       method: 'PUT',
       body: JSON.stringify({ ...po, status: nextStatus }),
     });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setError(json.error || 'Unable to change PO status.');
+      return;
+    }
     await load();
+  }
+
+  async function handleAdminCostDecision(decision: 'approve' | 'reject') {
+    if (!reviewPo) return;
+    setReviewBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await authFetch(`/api/purchasing/${reviewPo.id}/cost-approval`, {
+        method: 'POST',
+        body: JSON.stringify({ decision, reason: reviewReason.trim() }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(json.error || 'Failed to record Admin Manager decision.');
+        return;
+      }
+      setNotice(
+        decision === 'approve'
+          ? `Over-cost PO ${reviewPo.poNumber} approved by Admin Manager. It can now be issued.`
+          : `Over-cost PO ${reviewPo.poNumber} rejected.`,
+      );
+      setReviewPo(null);
+      setReviewReason('');
+      await load();
+    } finally {
+      setReviewBusy(false);
+    }
   }
 
   async function confirmDelete() {
@@ -377,6 +576,43 @@ export function PurchasingView({
           </button>
         </div>
       )}
+
+      {notice && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm px-4 py-2.5 rounded-lg flex items-center justify-between gap-3">
+          <span>{notice}</span>
+          <button
+            type="button"
+            onClick={() => setNotice('')}
+            className="text-xs font-medium underline cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {(() => {
+        const pendingCostCount = pos.filter(
+          (p) => p.status === 'Pending Cost Approval' || p.costApprovalStatus === 'Pending Approval',
+        ).length;
+        if (pendingCostCount === 0) return null;
+        return (
+          <div className="bg-amber-50 border border-amber-300 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
+            <div className="flex items-center gap-2 font-medium">
+              <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                <strong>{pendingCostCount}</strong> Purchase Order(s) exceed fixed costing and are locked awaiting Admin Manager approval.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRegisterFilter('PENDING_COST')}
+              className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+            >
+              View Pending Approvals
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Ready-to-Use Fabric & Trims PO Templates */}
       <div className="space-y-3">
@@ -444,11 +680,44 @@ export function PurchasingView({
 
       {/* Purchase Orders Register */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <h2 className="font-display text-sm font-semibold text-[#0F223D]">
             Purchase Order Register
           </h2>
-          <span className="text-xs text-slate-500">{pos.length} orders</span>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            {(
+              [
+                ['ALL', `All (${pos.length})`],
+                [
+                  'PENDING_COST',
+                  `Pending Cost Approval (${pos.filter((p) => p.status === 'Pending Cost Approval' || p.costApprovalStatus === 'Pending Approval').length})`,
+                ],
+                [
+                  'WITHIN_COST',
+                  `Within Cost (${pos.filter((p) => p.costApprovalStatus === 'Within Cost').length})`,
+                ],
+                [
+                  'APPROVED_OVER',
+                  `Admin Approved Over-Cost (${pos.filter((p) => p.costApprovalStatus === 'Approved').length})`,
+                ],
+              ] as const
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setRegisterFilter(k)}
+                className={`px-2.5 py-1 rounded border font-medium cursor-pointer ${
+                  registerFilter === k
+                    ? k === 'PENDING_COST'
+                      ? 'bg-amber-600 text-white border-amber-600'
+                      : 'bg-[#0F223D] text-white border-[#0F223D]'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -457,110 +726,160 @@ export function PurchasingView({
                 <th className="px-4 py-2.5 text-left">PO / PR</th>
                 <th className="px-4 py-2.5 text-left">Supplier</th>
                 <th className="px-4 py-2.5 text-left">Dept / Order</th>
+                <th className="px-4 py-2.5 text-left">Cost Check</th>
                 <th className="px-4 py-2.5 text-right">Subtotal</th>
-                <th className="px-4 py-2.5 text-right">GST</th>
                 <th className="px-4 py-2.5 text-right">Total</th>
                 <th className="px-4 py-2.5 text-left">Status</th>
                 <th className="px-4 py-2.5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {pos.map((p) => (
-                <tr key={p.id} className="hover:bg-slate-50/70">
-                  <td className="px-4 py-3">
-                    <div className="font-mono text-xs font-semibold text-[#0F223D]">{p.poNumber}</div>
-                    <div className="font-mono text-xs text-slate-500">{p.prNumber}</div>
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="font-medium text-slate-900">{p.supplierName}</div>
-                    <div className="text-xs text-slate-500">
-                      {safeJsonParse<PoLineItem[]>(p.itemsJson, []).length} line item(s)
-                      {p.grnNumber ? ` · GRN ${p.grnNumber}` : ''}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-600">
-                    <div>{p.department} · {p.category}</div>
-                    <div className="font-mono text-slate-400">{p.orderNo}</div>
-                  </td>
-                  <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
-                    {formatCurrency(p.subtotal, p.currency)}
-                  </td>
-                  <td className="px-4 py-3 text-right font-mono text-xs text-slate-500">
-                    {p.taxPct}%
-                  </td>
-                  <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-[#0F223D] tabular-nums">
-                    {formatCurrency(p.totalAmount, p.currency)}
-                  </td>
-                  <td className="px-4 py-3">
-                    {canEdit ? (
-                      <select
-                        value={p.status}
-                        onChange={(e) => advanceStatus(p, e.target.value)}
-                        className="text-xs font-medium bg-slate-50 border border-slate-200 rounded px-2 py-1"
-                      >
-                        {PURCHASE_STATUSES.map((s) => <option key={s}>{s}</option>)}
-                      </select>
-                    ) : (
-                      <StatusText status={p.status} />
-                    )}
-                  </td>
-                  <td className="px-4 py-3 text-right whitespace-nowrap">
-                    <div className="inline-flex items-center justify-end gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setPreviewPo(p)}
-                        className="p-1.5 rounded-md border border-slate-200 text-[#0F766E] hover:bg-teal-50 hover:border-teal-300 transition-colors cursor-pointer"
-                        title="View & Print PO"
-                        aria-label={`View ${p.poNumber}`}
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => downloadPoPdf(p)}
-                        className="p-1.5 rounded-md border border-slate-200 text-slate-600 hover:bg-slate-100 hover:border-slate-300 transition-colors cursor-pointer"
-                        title="Download PDF"
-                        aria-label={`Download PDF for ${p.poNumber}`}
-                      >
-                        <FileDown className="w-3.5 h-3.5" />
-                      </button>
-                      {canEdit && (
-                        <button
-                          type="button"
-                          onClick={() => openEditPo(p, false)}
-                          className="p-1.5 rounded-md border border-slate-200 text-[#0F223D] hover:bg-slate-100 hover:border-slate-300 transition-colors cursor-pointer"
-                          title="Edit PO"
-                          aria-label={`Edit ${p.poNumber}`}
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {canCreate && (
-                        <button
-                          type="button"
-                          onClick={() => openEditPo(p, true)}
-                          className="p-1.5 rounded-md border border-slate-200 text-slate-500 hover:bg-slate-100 hover:border-slate-300 transition-colors cursor-pointer"
-                          title="Duplicate PO"
-                          aria-label={`Duplicate ${p.poNumber}`}
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {canDelete && (
-                        <button
-                          type="button"
-                          onClick={() => setDeleteTarget(p)}
-                          className="p-1.5 rounded-md border border-slate-200 text-rose-600 hover:bg-rose-50 hover:border-rose-300 transition-colors cursor-pointer"
-                          title="Delete PO"
-                          aria-label={`Delete ${p.poNumber}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
+              {pos
+                .filter((p) => {
+                  if (registerFilter === 'PENDING_COST') {
+                    return p.status === 'Pending Cost Approval' || p.costApprovalStatus === 'Pending Approval';
+                  }
+                  if (registerFilter === 'WITHIN_COST') return p.costApprovalStatus === 'Within Cost';
+                  if (registerFilter === 'APPROVED_OVER') return p.costApprovalStatus === 'Approved';
+                  return true;
+                })
+                .map((p) => {
+                  const isPendingCost =
+                    p.status === 'Pending Cost Approval' || p.costApprovalStatus === 'Pending Approval';
+                  const isRejectedCost = p.status === 'Cost Rejected' || p.costApprovalStatus === 'Rejected';
+                  return (
+                    <tr key={p.id} className={`hover:bg-slate-50/70 ${isPendingCost ? 'bg-amber-50/40' : ''}`}>
+                      <td className="px-4 py-3">
+                        <div className="font-mono text-xs font-semibold text-[#0F223D]">{p.poNumber}</div>
+                        <div className="font-mono text-xs text-slate-500">{p.prNumber}</div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-slate-900">{p.supplierName}</div>
+                        <div className="text-xs text-slate-500">
+                          {safeJsonParse<PoLineItem[]>(p.itemsJson, []).length} line item(s)
+                          {p.grnNumber ? ` · GRN ${p.grnNumber}` : ''}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-600">
+                        <div>{p.department} · {p.category}</div>
+                        <div className="font-mono text-slate-500">
+                          {p.orderNo}
+                          {p.hasSavedCosting && p.costingVersionNo ? ` · Cost Rev ${p.costingVersionNo}` : ''}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-[11px] whitespace-nowrap">
+                        {isPendingCost ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 font-semibold">
+                            <ShieldAlert className="w-3 h-3" /> Needs Admin Approval
+                          </span>
+                        ) : isRejectedCost ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200 font-semibold">
+                            <XCircle className="w-3 h-3" /> Rejected Over-Cost
+                          </span>
+                        ) : p.costApprovalStatus === 'Approved' ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-100 text-sky-800 border border-sky-200 font-semibold">
+                            <CheckCircle2 className="w-3 h-3" /> Admin Override OK
+                          </span>
+                        ) : p.costApprovalStatus === 'Within Cost' ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
+                            <Lock className="w-3 h-3" /> Within Costing
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">No costing link</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
+                        {formatCurrency(p.subtotal, p.currency)}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-[#0F223D] tabular-nums">
+                        {formatCurrency(p.totalAmount, p.currency)}
+                      </td>
+                      <td className="px-4 py-3">
+                        {canEdit && (isAdmin || (!isPendingCost && !isRejectedCost)) ? (
+                          <select
+                            value={p.status}
+                            onChange={(e) => advanceStatus(p, e.target.value)}
+                            className="text-xs font-medium bg-slate-50 border border-slate-200 rounded px-2 py-1"
+                          >
+                            {PURCHASE_STATUSES.map((s) => (
+                              <option key={s}>{s}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <StatusText status={p.status} />
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {isAdmin && isPendingCost && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReviewPo(p);
+                                setReviewReason(p.costApprovalReason || '');
+                              }}
+                              className="px-2 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
+                              title="Admin Manager: Approve or Reject over-cost PO"
+                            >
+                              <ShieldAlert className="w-3 h-3" /> Review
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setPreviewPo(p)}
+                            className="p-1.5 rounded-md border border-slate-200 text-[#0F766E] hover:bg-teal-50 hover:border-teal-300 transition-colors cursor-pointer"
+                            title="View & Print PO"
+                            aria-label={`View ${p.poNumber}`}
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => downloadPoPdf(p)}
+                            className="p-1.5 rounded-md border border-slate-200 text-slate-600 hover:bg-slate-100 hover:border-slate-300 transition-colors cursor-pointer"
+                            title="Download PDF"
+                            aria-label={`Download PDF for ${p.poNumber}`}
+                          >
+                            <FileDown className="w-3.5 h-3.5" />
+                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => openEditPo(p, false)}
+                              className="p-1.5 rounded-md border border-slate-200 text-[#0F223D] hover:bg-slate-100 hover:border-slate-300 transition-colors cursor-pointer"
+                              title="Edit PO"
+                              aria-label={`Edit ${p.poNumber}`}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canCreate && (
+                            <button
+                              type="button"
+                              onClick={() => openEditPo(p, true)}
+                              className="p-1.5 rounded-md border border-slate-200 text-slate-500 hover:bg-slate-100 hover:border-slate-300 transition-colors cursor-pointer"
+                              title="Duplicate PO"
+                              aria-label={`Duplicate ${p.poNumber}`}
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(p)}
+                              className="p-1.5 rounded-md border border-slate-200 text-rose-600 hover:bg-rose-50 hover:border-rose-300 transition-colors cursor-pointer"
+                              title="Delete PO"
+                              aria-label={`Delete ${p.poNumber}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
             </tbody>
           </table>
         </div>
@@ -658,6 +977,29 @@ export function PurchasingView({
             </FormField>
           </div>
 
+          {/* Live Order-Specific Costing Mapping Panel */}
+          {form.orderId && (
+            budgetLoading ? (
+              <div className="p-3 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-500">
+                Loading saved costing sheet &amp; calculating line-by-line mapping for this order…
+              </div>
+            ) : orderBudget?.hasFixedCost ? (
+              <PoCostMappingPanel
+                title="Same-Order Saved Costing Calculating Mapping (Trims & Processes)"
+                versionLabel={orderBudget.costingVersionLabel}
+                orderQty={orderBudget.orderQty}
+                rows={liveEvaluation?.costingLineRollup ?? orderBudget.lineRollup ?? []}
+                evaluation={liveEvaluation}
+                defaultExpanded={true}
+                compact={true}
+              />
+            ) : (
+              <div className="p-3 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                No saved costing sheet exists for this order yet. Once a costing sheet is saved for this order, every trim and process cap will automatically reflect and restrict here.
+              </div>
+            )
+          )}
+
           {/* Line Items Builder */}
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -665,6 +1007,16 @@ export function PurchasingView({
                 PO Line Items ({lineItems.length})
               </span>
               <div className="flex flex-wrap items-center gap-2">
+                {orderBudget?.hasFixedCost && orderBudget.lineCaps && orderBudget.lineCaps.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => loadLinesFromOrderCosting()}
+                    className={`${btnSecondary} h-8 px-2.5 text-xs border-[#0F766E]/40 text-[#0F766E] hover:bg-teal-50`}
+                    title="Auto-fill PO lines from this order's saved costing"
+                  >
+                    <Sparkles className="w-3 h-3" /> Load Costing Lines
+                  </button>
+                )}
                 {inventory.length > 0 && (
                   <select
                     defaultValue=""
@@ -693,99 +1045,137 @@ export function PurchasingView({
             </div>
 
             <div className="border border-slate-200 rounded-md overflow-x-auto">
-              <table className="w-full text-xs min-w-[780px]">
+              <table className="w-full text-xs min-w-[920px]">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-medium">
                   <tr>
-                    <th className="px-2 py-2 text-left w-[24%]">Item Description</th>
-                    <th className="px-2 py-2 text-left w-[18%]">Spec (GSM/Dia/Size)</th>
-                    <th className="px-2 py-2 text-left w-[14%]">Colour / Shade</th>
-                    <th className="px-2 py-2 text-left w-[8%]">HSN</th>
-                    <th className="px-2 py-2 text-right w-[9%]">Qty</th>
-                    <th className="px-2 py-2 text-left w-[9%]">Unit</th>
-                    <th className="px-2 py-2 text-right w-[9%]">Rate</th>
+                    <th className="px-2 py-2 text-left w-[18%]">Item Description</th>
+                    {orderBudget?.hasFixedCost && (
+                      <th className="px-2 py-2 text-left w-[18%]">Map to Costing Line</th>
+                    )}
+                    <th className="px-2 py-2 text-left w-[14%]">Spec (GSM/Size)</th>
+                    <th className="px-2 py-2 text-left w-[10%]">Colour</th>
+                    <th className="px-2 py-2 text-left w-[6%]">HSN</th>
+                    <th className="px-2 py-2 text-right w-[8%]">Qty</th>
+                    <th className="px-2 py-2 text-left w-[8%]">Unit</th>
+                    <th className="px-2 py-2 text-right w-[8%]">Rate</th>
                     <th className="px-2 py-2 text-right w-[9%]">Amount</th>
                     <th className="px-1 py-2 w-8"></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {lineItems.map((row, idx) => (
-                    <tr key={idx}>
-                      <td className="p-1.5">
-                        <input
-                          className={`${inputClass} h-8 text-xs`}
-                          placeholder="e.g. Single Jersey / Main Label"
-                          value={row.item}
-                          onChange={(e) => updateRow(idx, { item: e.target.value })}
-                        />
-                      </td>
-                      <td className="p-1.5">
-                        <input
-                          className={`${inputClass} h-8 text-xs`}
-                          placeholder="180 GSM / 60x20 mm"
-                          value={row.spec}
-                          onChange={(e) => updateRow(idx, { spec: e.target.value })}
-                        />
-                      </td>
-                      <td className="p-1.5">
-                        <input
-                          className={`${inputClass} h-8 text-xs`}
-                          placeholder="DTM / Navy"
-                          value={row.colour}
-                          onChange={(e) => updateRow(idx, { colour: e.target.value })}
-                        />
-                      </td>
-                      <td className="p-1.5">
-                        <input
-                          className={`${inputClass} h-8 text-xs font-mono`}
-                          placeholder="6006"
-                          value={row.hsn}
-                          onChange={(e) => updateRow(idx, { hsn: e.target.value })}
-                        />
-                      </td>
-                      <td className="p-1.5">
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          className={`${inputClass} h-8 text-xs text-right font-mono`}
-                          value={row.qty}
-                          onChange={(e) => updateRow(idx, { qty: Number(e.target.value) })}
-                        />
-                      </td>
-                      <td className="p-1.5">
-                        <select
-                          className={`${selectClass} h-8 text-xs px-1.5`}
-                          value={row.unit}
-                          onChange={(e) => updateRow(idx, { unit: e.target.value })}
-                        >
-                          {PO_UNITS.map((u) => <option key={u}>{u}</option>)}
-                        </select>
-                      </td>
-                      <td className="p-1.5">
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          className={`${inputClass} h-8 text-xs text-right font-mono`}
-                          value={row.rate}
-                          onChange={(e) => updateRow(idx, { rate: Number(e.target.value) })}
-                        />
-                      </td>
-                      <td className="p-2 text-right font-mono font-semibold text-[#0F223D] whitespace-nowrap">
-                        {formatNumber(Number(row.qty || 0) * Number(row.rate || 0), 2)}
-                      </td>
-                      <td className="p-1 text-center">
-                        <button
-                          type="button"
-                          onClick={() => setLineItems((prev) => prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev)}
-                          className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                          aria-label="Remove item"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {lineItems.map((row, idx) => {
+                    const lineEval = liveEvaluation?.lineResults.find((lr) => lr.rowIndex === idx);
+                    const rowOver = Boolean(lineEval && (lineEval.rateExceeded || lineEval.budgetExceeded));
+                    return (
+                      <tr key={idx} className={rowOver ? 'bg-rose-50/70' : ''}>
+                        <td className="p-1.5">
+                          <input
+                            className={`${inputClass} h-8 text-xs`}
+                            placeholder="e.g. Dyeing / Poly / WCL"
+                            value={row.item}
+                            onChange={(e) => updateRow(idx, { item: e.target.value })}
+                          />
+                        </td>
+                        {orderBudget?.hasFixedCost && (
+                          <td className="p-1.5">
+                            <select
+                              className={`${selectClass} h-8 text-[11px] px-1.5 ${
+                                rowOver ? 'border-rose-400 bg-rose-50 text-rose-900' : ''
+                              }`}
+                              value={row.costingLineKey || ''}
+                              onChange={(e) => {
+                                const cap = orderBudget.lineCaps?.find((c) => c.key === e.target.value);
+                                updateRow(idx, {
+                                  costingLineKey: cap?.key ?? '',
+                                  costingLineLabel: cap?.label ?? '',
+                                });
+                              }}
+                            >
+                              <option value="">Auto / Bucket cap</option>
+                              {(orderBudget.lineCaps ?? []).map((c) => (
+                                <option key={c.key} value={c.key}>
+                                  {c.group}: {c.label} (₹{c.fixedRate}/{c.unit})
+                                </option>
+                              ))}
+                            </select>
+                            {lineEval && lineEval.fixedRate > 0 && (
+                              <div className={`text-[10px] mt-0.5 font-mono ${rowOver ? 'text-rose-700 font-semibold' : 'text-emerald-700'}`}>
+                                Fix: ₹{lineEval.fixedRate}/{lineEval.unit} · {rowOver ? 'OVER' : 'OK'}
+                              </div>
+                            )}
+                          </td>
+                        )}
+                        <td className="p-1.5">
+                          <input
+                            className={`${inputClass} h-8 text-xs`}
+                            placeholder="180 GSM / 60x20 mm"
+                            value={row.spec}
+                            onChange={(e) => updateRow(idx, { spec: e.target.value })}
+                          />
+                        </td>
+                        <td className="p-1.5">
+                          <input
+                            className={`${inputClass} h-8 text-xs`}
+                            placeholder="DTM / Navy"
+                            value={row.colour}
+                            onChange={(e) => updateRow(idx, { colour: e.target.value })}
+                          />
+                        </td>
+                        <td className="p-1.5">
+                          <input
+                            className={`${inputClass} h-8 text-xs font-mono`}
+                            placeholder="6006"
+                            value={row.hsn}
+                            onChange={(e) => updateRow(idx, { hsn: e.target.value })}
+                          />
+                        </td>
+                        <td className="p-1.5">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            className={`${inputClass} h-8 text-xs text-right font-mono`}
+                            value={row.qty}
+                            onChange={(e) => updateRow(idx, { qty: Number(e.target.value) })}
+                          />
+                        </td>
+                        <td className="p-1.5">
+                          <select
+                            className={`${selectClass} h-8 text-xs px-1.5`}
+                            value={row.unit}
+                            onChange={(e) => updateRow(idx, { unit: e.target.value })}
+                          >
+                            {PO_UNITS.map((u) => <option key={u}>{u}</option>)}
+                          </select>
+                        </td>
+                        <td className="p-1.5">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            className={`${inputClass} h-8 text-xs text-right font-mono ${
+                              lineEval?.rateExceeded ? 'border-rose-500 text-rose-800 font-semibold' : ''
+                            }`}
+                            value={row.rate}
+                            onChange={(e) => updateRow(idx, { rate: Number(e.target.value) })}
+                          />
+                        </td>
+                        <td className={`p-2 text-right font-mono font-semibold whitespace-nowrap ${rowOver ? 'text-rose-700' : 'text-[#0F223D]'}`}>
+                          {formatNumber(Number(row.qty || 0) * Number(row.rate || 0), 2)}
+                        </td>
+                        <td className="p-1 text-center">
+                          <button
+                            type="button"
+                            onClick={() => setLineItems((prev) => prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev)}
+                            className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                            aria-label="Remove item"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -830,13 +1220,63 @@ export function PurchasingView({
             </div>
           </div>
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+          {/* Over-Cost Admin Manager Approval Gate */}
+          {isOverCost && (
+            <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-300 space-y-2.5 text-xs text-amber-950">
+              <div className="font-semibold flex items-center gap-1.5 text-amber-900">
+                <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+                Higher than Fixed Costing — Admin Manager Approval Required
+              </div>
+              <p className="text-[11px] text-amber-900">
+                This PO exceeds the saved costing on one or more trims, processes, rates, or order budget.
+                {isAdmin
+                  ? ' As Admin Manager (Managing Director), you may enter a reason and approve the override to create this PO directly, or save it as Pending Cost Approval.'
+                  : ' You cannot issue this PO directly. Enter the reason below to send it to the Admin Manager for approval.'}
+              </p>
+              <FormField label="Reason for higher value" required>
+                <input
+                  className={`${inputClass} h-8 text-xs`}
+                  value={costApprovalReason}
+                  onChange={(e) => setCostApprovalReason(e.target.value)}
+                  placeholder="e.g. Urgent dyeing mill surcharge / revised yarn rate approved verbally"
+                />
+              </FormField>
+              {isAdmin && (
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-[#0F223D] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={adminOverrideChecked}
+                    onChange={(e) => setAdminOverrideChecked(e.target.checked)}
+                    className="accent-[#0F766E] w-4 h-4"
+                  />
+                  Approve Override now as Admin Manager (Managing Director)
+                </label>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-200">
             <button type="button" onClick={() => setModalOpen(false)} className={btnSecondary}>
               Cancel
             </button>
-            <button type="submit" className={btnTeal}>
-              {editingPoId ? 'Update Purchase Order' : 'Save Purchase Order'}
-            </button>
+            {isOverCost ? (
+              isAdmin && adminOverrideChecked ? (
+                <button type="submit" className={btnPrimary}>
+                  <CheckCircle2 className="w-3.5 h-3.5" /> Approve &amp; Save Over-Cost PO
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-1.5 h-9 px-4 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-md transition-colors cursor-pointer"
+                >
+                  <ShieldAlert className="w-3.5 h-3.5" /> Submit for Admin Approval
+                </button>
+              )
+            ) : (
+              <button type="submit" className={btnTeal}>
+                {editingPoId ? 'Update Purchase Order' : 'Save Purchase Order'}
+              </button>
+            )}
           </div>
         </form>
       </Modal>
@@ -972,6 +1412,78 @@ export function PurchasingView({
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* Admin Manager Over-Cost Approval Review Modal */}
+      <Modal
+        open={Boolean(reviewPo)}
+        title={`Admin Manager Approval — ${reviewPo?.poNumber ?? ''}`}
+        onClose={() => setReviewPo(null)}
+        maxWidth="max-w-2xl"
+      >
+        {reviewPo && (() => {
+          const violations = safeJsonParse<PoCostViolation[]>(reviewPo.costVarianceJson, []);
+          return (
+            <div className="space-y-4 text-xs">
+              <div className="p-3 rounded-md bg-amber-50 border border-amber-200 text-amber-950 space-y-1">
+                <div className="font-semibold">
+                  Order {reviewPo.orderNo} · Supplier: {reviewPo.supplierName} · Total:{' '}
+                  {formatCurrency(reviewPo.totalAmount, reviewPo.currency)}
+                </div>
+                {reviewPo.costApprovalReason && (
+                  <div>
+                    <span className="font-medium">Requester Reason:</span> {reviewPo.costApprovalReason}
+                  </div>
+                )}
+              </div>
+
+              {violations.length > 0 && (
+                <div className="border border-rose-200 rounded-md overflow-hidden">
+                  <div className="bg-rose-50 px-3 py-2 font-semibold text-rose-900 border-b border-rose-200">
+                    Fixed Costing Variances Exceeded ({violations.length})
+                  </div>
+                  <ul className="divide-y divide-rose-100 p-3 space-y-1.5 text-rose-900 bg-white">
+                    {violations.map((v, idx) => (
+                      <li key={idx} className="pt-1.5 first:pt-0">{v.message}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <FormField label="Admin Manager Decision Note (optional)">
+                <textarea
+                  rows={2}
+                  className={`${textareaClass} text-xs`}
+                  value={reviewReason}
+                  onChange={(e) => setReviewReason(e.target.value)}
+                  placeholder="Approval note or rejection instruction..."
+                />
+              </FormField>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                <button type="button" onClick={() => setReviewPo(null)} className={btnSecondary}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={reviewBusy}
+                  onClick={() => void handleAdminCostDecision('reject')}
+                  className={btnDanger}
+                >
+                  <XCircle className="w-3.5 h-3.5" /> Reject PO
+                </button>
+                <button
+                  type="button"
+                  disabled={reviewBusy}
+                  onClick={() => void handleAdminCostDecision('approve')}
+                  className={btnTeal}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" /> Approve Over-Cost PO
+                </button>
+              </div>
+            </div>
+          );
+        })()}
       </Modal>
 
       <ConfirmDeleteModal
