@@ -33,6 +33,7 @@ import {
 } from './src/db/schema.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { seedInitialErpDataIfEmpty, ensureRolePermissionsSeeded } from './src/server/seed.ts';
+import { parseCostingTemplateJson, templateToLegacyItems } from './src/lib/costing-template.ts';
 import {
   clearFailedLogins,
   checkLoginRateLimit,
@@ -2620,38 +2621,56 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
         ? Math.max(...existingVersions.map((v) => v.versionNo)) + 1
         : 1);
 
-    const fabricItems = Array.isArray(c.fabricItems) ? c.fabricItems : [];
-    const trimsItems = Array.isArray(c.trimsItems) ? c.trimsItems : [];
-    const printingItems = Array.isArray(c.printingItems) ? c.printingItems : [];
-    const mfgItems = Array.isArray(c.manufacturingItems) ? c.manufacturingItems : [];
-    const otherItems = Array.isArray(c.otherCosts) ? c.otherCosts : [];
+    const parsedTemplate = parseCostingTemplateJson(
+      typeof c.templateJson === 'string' ? c.templateJson : c.templateJson ? JSON.stringify(c.templateJson) : '',
+    );
+    const syncedFromTpl = parsedTemplate ? templateToLegacyItems(parsedTemplate) : null;
 
-    const fabricTotal = fabricItems.reduce(
-      (s: number, i: { consumption?: number; wastagePct?: number; rate?: number }) =>
-        s + Number(i.consumption ?? 0) * (1 + Number(i.wastagePct ?? 0) / 100) * Number(i.rate ?? 0),
-      0,
-    );
-    const trimsTotal = trimsItems.reduce(
-      (s: number, i: { qty?: number; rate?: number }) => s + Number(i.qty ?? 1) * Number(i.rate ?? 0),
-      0,
-    );
+    const fabricItems = syncedFromTpl ? syncedFromTpl.fabricItems : Array.isArray(c.fabricItems) ? c.fabricItems : [];
+    const trimsItems = syncedFromTpl ? syncedFromTpl.trimsItems : Array.isArray(c.trimsItems) ? c.trimsItems : [];
+    const printingItems = syncedFromTpl ? syncedFromTpl.printingItems : Array.isArray(c.printingItems) ? c.printingItems : [];
+    const mfgItems = syncedFromTpl ? syncedFromTpl.manufacturingItems : Array.isArray(c.manufacturingItems) ? c.manufacturingItems : [];
+    const otherItems = syncedFromTpl ? syncedFromTpl.otherCosts : Array.isArray(c.otherCosts) ? c.otherCosts : [];
+
+    const fabricTotal = syncedFromTpl
+      ? syncedFromTpl.calculated.fabTotal
+      : fabricItems.reduce(
+          (s: number, i: { consumption?: number; wastagePct?: number; rate?: number }) =>
+            s + Number(i.consumption ?? 0) * (1 + Number(i.wastagePct ?? 0) / 100) * Number(i.rate ?? 0),
+          0,
+        );
+    const trimsTotal = syncedFromTpl
+      ? syncedFromTpl.calculated.trimsTotal
+      : trimsItems.reduce(
+          (s: number, i: { qty?: number; rate?: number }) => s + Number(i.qty ?? 1) * Number(i.rate ?? 0),
+          0,
+        );
     const printingTotal = printingItems.reduce(
       (s: number, i: { qty?: number; rate?: number }) => s + Number(i.qty ?? 1) * Number(i.rate ?? 0),
       0,
     );
-    const mfgTotal = mfgItems.reduce(
-      (s: number, i: { rate?: number }) => s + Number(i.rate ?? 0),
-      0,
-    );
+    const mfgTotal = syncedFromTpl
+      ? syncedFromTpl.calculated.cmtTotal
+      : mfgItems.reduce(
+          (s: number, i: { rate?: number }) => s + Number(i.rate ?? 0),
+          0,
+        );
     const otherTotal = otherItems.reduce(
       (s: number, i: { rate?: number }) => s + Number(i.rate ?? 0),
       0,
     );
-    const totalProd = fabricTotal + trimsTotal + printingTotal + mfgTotal + otherTotal;
-    const marginPct = Number(c.profitMarginPct ?? 18);
-    const sellingPrice = totalProd * (1 + marginPct / 100);
+    const totalProd = syncedFromTpl
+      ? syncedFromTpl.calculated.baseTotal
+      : fabricTotal + trimsTotal + printingTotal + mfgTotal + otherTotal;
+    const marginPct = syncedFromTpl ? syncedFromTpl.profitMarginPct : Number(c.profitMarginPct ?? 18);
+    const sellingPrice = syncedFromTpl ? syncedFromTpl.calculated.rateInr : totalProd * (1 + marginPct / 100);
     const orderQty = Number(c.orderQty ?? 1000);
-    const fobPrice = Number(c.fobPrice) > 0 ? Number(c.fobPrice) : sellingPrice;
+    const fobPrice = syncedFromTpl
+      ? syncedFromTpl.calculated.rateInr
+      : Number(c.fobPrice) > 0
+        ? Number(c.fobPrice)
+        : sellingPrice;
+    const serializedTemplateJson = parsedTemplate ? JSON.stringify(parsedTemplate) : '{}';
 
     const allowedCadMimes = ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
     const cad1Check = validateAttachmentDataUrl(c.cadImageDataUrl, allowedCadMimes, 'CAD 1');
@@ -2746,6 +2765,7 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
         techpackSizeBytes: linkedTechId ? linkedTechSize : 0,
         techpackMimeType: linkedTechId ? linkedTechMime : '',
         notes: String(c.notes ?? ''),
+        templateJson: serializedTemplateJson,
       })
       .returning();
 
@@ -2918,38 +2938,62 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
       }
     }
 
-    const fabricItems = Array.isArray(c.fabricItems) ? c.fabricItems : [];
-    const trimsItems = Array.isArray(c.trimsItems) ? c.trimsItems : [];
-    const printingItems = Array.isArray(c.printingItems) ? c.printingItems : [];
-    const mfgItems = Array.isArray(c.manufacturingItems) ? c.manufacturingItems : [];
-    const otherItems = Array.isArray(c.otherCosts) ? c.otherCosts : [];
+    const rawTplInput =
+      c.templateJson !== undefined
+        ? typeof c.templateJson === 'string'
+          ? c.templateJson
+          : c.templateJson
+            ? JSON.stringify(c.templateJson)
+            : ''
+        : existingSheet.templateJson;
+    const parsedTemplate = parseCostingTemplateJson(rawTplInput);
+    const syncedFromTpl = parsedTemplate ? templateToLegacyItems(parsedTemplate) : null;
 
-    const fabricTotal = fabricItems.reduce(
-      (s: number, i: { consumption?: number; wastagePct?: number; rate?: number }) =>
-        s + Number(i.consumption ?? 0) * (1 + Number(i.wastagePct ?? 0) / 100) * Number(i.rate ?? 0),
-      0,
-    );
-    const trimsTotal = trimsItems.reduce(
-      (s: number, i: { qty?: number; rate?: number }) => s + Number(i.qty ?? 1) * Number(i.rate ?? 0),
-      0,
-    );
+    const fabricItems = syncedFromTpl ? syncedFromTpl.fabricItems : Array.isArray(c.fabricItems) ? c.fabricItems : [];
+    const trimsItems = syncedFromTpl ? syncedFromTpl.trimsItems : Array.isArray(c.trimsItems) ? c.trimsItems : [];
+    const printingItems = syncedFromTpl ? syncedFromTpl.printingItems : Array.isArray(c.printingItems) ? c.printingItems : [];
+    const mfgItems = syncedFromTpl ? syncedFromTpl.manufacturingItems : Array.isArray(c.manufacturingItems) ? c.manufacturingItems : [];
+    const otherItems = syncedFromTpl ? syncedFromTpl.otherCosts : Array.isArray(c.otherCosts) ? c.otherCosts : [];
+
+    const fabricTotal = syncedFromTpl
+      ? syncedFromTpl.calculated.fabTotal
+      : fabricItems.reduce(
+          (s: number, i: { consumption?: number; wastagePct?: number; rate?: number }) =>
+            s + Number(i.consumption ?? 0) * (1 + Number(i.wastagePct ?? 0) / 100) * Number(i.rate ?? 0),
+          0,
+        );
+    const trimsTotal = syncedFromTpl
+      ? syncedFromTpl.calculated.trimsTotal
+      : trimsItems.reduce(
+          (s: number, i: { qty?: number; rate?: number }) => s + Number(i.qty ?? 1) * Number(i.rate ?? 0),
+          0,
+        );
     const printingTotal = printingItems.reduce(
       (s: number, i: { qty?: number; rate?: number }) => s + Number(i.qty ?? 1) * Number(i.rate ?? 0),
       0,
     );
-    const mfgTotal = mfgItems.reduce(
-      (s: number, i: { rate?: number }) => s + Number(i.rate ?? 0),
-      0,
-    );
+    const mfgTotal = syncedFromTpl
+      ? syncedFromTpl.calculated.cmtTotal
+      : mfgItems.reduce(
+          (s: number, i: { rate?: number }) => s + Number(i.rate ?? 0),
+          0,
+        );
     const otherTotal = otherItems.reduce(
       (s: number, i: { rate?: number }) => s + Number(i.rate ?? 0),
       0,
     );
-    const totalProd = fabricTotal + trimsTotal + printingTotal + mfgTotal + otherTotal;
-    const marginPct = Number(c.profitMarginPct ?? 18);
-    const sellingPrice = totalProd * (1 + marginPct / 100);
+    const totalProd = syncedFromTpl
+      ? syncedFromTpl.calculated.baseTotal
+      : fabricTotal + trimsTotal + printingTotal + mfgTotal + otherTotal;
+    const marginPct = syncedFromTpl ? syncedFromTpl.profitMarginPct : Number(c.profitMarginPct ?? 18);
+    const sellingPrice = syncedFromTpl ? syncedFromTpl.calculated.rateInr : totalProd * (1 + marginPct / 100);
     const orderQty = Number(c.orderQty ?? 1000);
-    const fobPrice = Number(c.fobPrice) > 0 ? Number(c.fobPrice) : sellingPrice;
+    const fobPrice = syncedFromTpl
+      ? syncedFromTpl.calculated.rateInr
+      : Number(c.fobPrice) > 0
+        ? Number(c.fobPrice)
+        : sellingPrice;
+    const serializedTemplateJson = parsedTemplate ? JSON.stringify(parsedTemplate) : '{}';
 
     const updated = await db
       .update(costingSheets)
@@ -2996,6 +3040,7 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
         techpackSizeBytes: linkedTechId ? linkedTechSize : 0,
         techpackMimeType: linkedTechId ? linkedTechMime : '',
         notes: String(c.notes ?? ''),
+        templateJson: serializedTemplateJson,
       })
       .where(eq(costingSheets.id, id))
       .returning();

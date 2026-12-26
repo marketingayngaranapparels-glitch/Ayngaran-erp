@@ -1,6 +1,7 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { renderPdfFirstPageToDataUrl } from './pdf-renderer.ts';
+import { computeCostingTemplate, CostingTemplateData } from './costing-template.ts';
 
 const LOGO_URL = '/assets/aistudio/ayngaran_logo_1bf2023c.jpeg';
 let cachedLogoDataUrl: string | null | undefined = undefined;
@@ -702,5 +703,422 @@ export async function exportCostingSheetPdf(sheet: {
 
   doc.save(`Costing_${sheet.styleNumber}_Rev${sheet.versionNo}.pdf`);
 }
+
+export async function exportCostingTemplatePdf(params: {
+  styleNumber: string;
+  versionNo: number;
+  status: string;
+  orderNo?: string;
+  approvedBy?: string;
+  notes?: string;
+  template: CostingTemplateData;
+  cadImages?: Array<{ label: string; dataUrl: string; name?: string }>;
+  techpackName?: string;
+}) {
+  const { template: t } = params;
+  const calc = computeCostingTemplate(t);
+  const logoDataUrl = await loadCircularLogoDataUrl();
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth(); // 297mm
+
+  drawPdfHeader(
+    doc,
+    24,
+    'GARMENT COSTING SHEET (STANDARD FORMAT) · TIRUPPUR, TAMIL NADU',
+    12,
+    logoDataUrl,
+  );
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(10);
+  doc.text(`STYLE: ${params.styleNumber}`, pageWidth - 14, 11, { align: 'right' });
+  doc.setFontSize(8);
+  doc.text(`Rev ${params.versionNo} · ${params.status}${params.orderNo ? ` · ${params.orderNo}` : ''}`, pageWidth - 14, 17, { align: 'right' });
+
+  // Excel Top Title Row
+  doc.setFontSize(9.5);
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.text(t.sheetDate || '', 14, 31);
+  doc.setTextColor(255, 0, 170);
+  doc.text(t.styleLabel || 'Style', 46, 31);
+  doc.setTextColor(0, 0, 204);
+  doc.text((t.description || '').toUpperCase(), 66, 31);
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'normal');
+  doc.text(t.fabricSpec || '', 116, 31);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(0, 0, 204);
+  doc.text(t.sizeRange || '', pageWidth - 14, 31, { align: 'right' });
+
+  const startY = 35;
+  const colGap = 4;
+  const totalW = pageWidth - 28; // 269mm
+  const colW = (totalW - colGap * 3) / 4; // ~64.25mm
+  const x1 = 14;
+  const x2 = x1 + colW + colGap;
+  const x3 = x2 + colW + colGap;
+  const x4 = x3 + colW + colGap;
+
+  const yellow: [number, number, number] = [255, 255, 0];
+  const cyan: [number, number, number] = [204, 255, 255];
+  const greenTint: [number, number, number] = [217, 234, 211];
+  const blueTxt: [number, number, number] = [0, 0, 204];
+  const pinkTxt: [number, number, number] = [255, 0, 170];
+  const fmtSmart = (v: number) => (Number.isInteger(Number(v || 0)) ? String(v || 0) : String(Number(Number(v || 0).toFixed(2))));
+
+  // Block 1: Summary / US$ / RATE
+  autoTable(doc, {
+    startY,
+    margin: { left: x1, right: pageWidth - (x1 + colW) },
+    tableWidth: colW,
+    theme: 'grid',
+    styles: { fontSize: 7.5, cellPadding: 1.5, lineColor: [203, 213, 225], lineWidth: 0.15, textColor: [15, 23, 42] },
+    columnStyles: {
+      0: { cellWidth: colW * 0.46 },
+      1: { cellWidth: colW * 0.24, halign: 'right' },
+      2: { cellWidth: colW * 0.30, halign: 'right', fontStyle: 'bold' },
+    },
+    body: [
+      [
+        { content: 'US$', styles: { fillColor: yellow, textColor: [255, 0, 102], fontStyle: 'bold' } },
+        { content: fmtSmart(t.exchangeRate), styles: { fillColor: yellow, textColor: blueTxt, fontStyle: 'bold' } },
+        { content: calc.fobUsd.toFixed(2), styles: { fillColor: yellow, textColor: blueTxt, fontStyle: 'bold', lineColor: [15, 23, 42], lineWidth: 0.4 } },
+      ],
+      [
+        { content: 'RATE', styles: { fillColor: cyan, textColor: blueTxt, fontStyle: 'bold' } },
+        { content: '', styles: { fillColor: cyan } },
+        { content: String(calc.rateInr), styles: { fillColor: yellow, textColor: blueTxt, fontStyle: 'bold' } },
+      ],
+      [
+        { content: 'comm2+1', styles: { fillColor: greenTint } },
+        { content: `${fmtSmart(t.commPct)}%`, styles: { fillColor: greenTint } },
+        { content: String(calc.commAmt), styles: { fillColor: yellow } },
+      ],
+      [
+        { content: 'Margin', styles: { fillColor: greenTint } },
+        { content: `${fmtSmart(t.marginPct)}%`, styles: { fillColor: greenTint } },
+        { content: String(calc.marginAmt), styles: { fillColor: yellow } },
+      ],
+      [
+        { content: 'O/H exp', styles: { fillColor: greenTint } },
+        { content: `${fmtSmart(t.ohPct)}%`, styles: { fillColor: greenTint } },
+        { content: String(calc.ohAmt), styles: { fillColor: yellow } },
+      ],
+      [
+        { content: 'Rej+Sample', styles: { fillColor: greenTint } },
+        { content: `${fmtSmart(t.rejSamplePct)}%`, styles: { fillColor: greenTint } },
+        { content: String(calc.rejSampleAmt), styles: { fillColor: yellow } },
+      ],
+      [
+        { content: 'total', styles: { fillColor: greenTint, fontStyle: 'bold' } },
+        { content: '', styles: { fillColor: greenTint } },
+        { content: String(calc.baseTotal), styles: { fillColor: yellow, fontStyle: 'bold' } },
+      ],
+      [
+        { content: 'FAB', styles: { fillColor: cyan } },
+        { content: '', styles: { fillColor: cyan } },
+        { content: String(calc.fabTotal), styles: { fillColor: yellow } },
+      ],
+      [
+        { content: 'CMT', styles: { fillColor: cyan } },
+        { content: '', styles: { fillColor: cyan } },
+        { content: String(Math.round(calc.cmtTotal)), styles: { fillColor: yellow } },
+      ],
+      [
+        { content: 'TRIMS', styles: { fillColor: cyan } },
+        { content: '', styles: { fillColor: cyan } },
+        { content: fmtSmart(calc.trimsTotal), styles: { fillColor: yellow } },
+      ],
+      [
+        { content: 'fob', styles: { fillColor: cyan } },
+        { content: Number(t.fobPct || 0).toFixed(2), styles: { fillColor: cyan } },
+        { content: fmtSmart(t.fobAmount), styles: { fillColor: cyan, fontStyle: 'normal' } },
+      ],
+      [
+        { content: 'TESTING', styles: { fillColor: cyan } },
+        { content: Number(t.testingPct || 0).toFixed(2), styles: { fillColor: cyan } },
+        { content: fmtSmart(t.testingAmount), styles: { fillColor: cyan, fontStyle: 'normal' } },
+      ],
+      [
+        { content: t.printLabel || 'PRINT x2', colSpan: 2, styles: { fillColor: cyan } },
+        { content: fmtSmart(t.printAmount), styles: { fillColor: cyan, fontStyle: 'normal' } },
+      ],
+      [
+        { content: t.embLabel || 'emb', colSpan: 2, styles: { fillColor: cyan } },
+        { content: fmtSmart(t.embAmount), styles: { fillColor: cyan, fontStyle: 'normal' } },
+      ],
+      [
+        { content: t.extra1Label || 'x', colSpan: 2, styles: { fillColor: cyan } },
+        { content: t.extra1Amount ? fmtSmart(t.extra1Amount) : '', styles: { fillColor: cyan, fontStyle: 'normal' } },
+      ],
+      [
+        { content: t.extra2Label || 'x', colSpan: 2, styles: { fillColor: cyan } },
+        { content: t.extra2Amount ? fmtSmart(t.extra2Amount) : '', styles: { fillColor: cyan, fontStyle: 'normal' } },
+      ],
+    ],
+  });
+  const b1End = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 120;
+  autoTable(doc, {
+    startY: b1End + 6,
+    margin: { left: x1, right: pageWidth - (x1 + colW) },
+    tableWidth: colW,
+    theme: 'plain',
+    styles: { fontSize: 7.8, cellPadding: 1.4 },
+    columnStyles: { 0: { halign: 'right', cellWidth: colW * 0.5 }, 1: { halign: 'right', fontStyle: 'bold' } },
+    body: [
+      ['diff', { content: calc.diffUsd.toFixed(2), styles: { textColor: calc.diffUsd < 0 ? [185, 28, 28] : [4, 120, 87] } }],
+      ['target', Number(t.targetUsd || 0).toFixed(2)],
+    ],
+  });
+
+  // Block 2: Fabric Process + Yarn Blend
+  autoTable(doc, {
+    startY,
+    margin: { left: x2, right: pageWidth - (x2 + colW) },
+    tableWidth: colW,
+    theme: 'grid',
+    styles: { fontSize: 7.2, cellPadding: 1.3, lineColor: [226, 232, 240], lineWidth: 0.12, textColor: [15, 23, 42] },
+    columnStyles: {
+      0: { cellWidth: colW * 0.44 },
+      1: { cellWidth: colW * 0.28, halign: 'right' },
+      2: { cellWidth: colW * 0.28, halign: 'right' },
+    },
+    head: [
+      [
+        '',
+        { content: 'Top', styles: { halign: 'right', textColor: blueTxt, fillColor: [255, 255, 255] } },
+        { content: 'bottom', styles: { halign: 'right', textColor: blueTxt, fillColor: [255, 255, 255] } },
+      ],
+    ],
+    body: [
+      ['', '', { content: String(calc.fabTotal), styles: { fillColor: yellow, textColor: blueTxt, fontStyle: 'bold' } }],
+      [
+        { content: 'cost/pc', styles: { fillColor: yellow, textColor: blueTxt, fontStyle: 'bold' } },
+        { content: String(calc.topCostPerPc), styles: { fillColor: yellow, textColor: blueTxt, fontStyle: 'bold' } },
+        { content: String(calc.bottomCostPerPc), styles: { fillColor: yellow, textColor: blueTxt, fontStyle: 'bold' } },
+      ],
+      [
+        { content: 'consumption', styles: { fillColor: yellow, textColor: pinkTxt, fontSize: 6.5 } },
+        { content: String(calc.topConsumption), styles: { fillColor: yellow, textColor: pinkTxt, fontStyle: 'bold' } },
+        { content: String(calc.bottomConsumption), styles: { fillColor: yellow, textColor: pinkTxt, fontStyle: 'bold' } },
+      ],
+      [
+        { content: 'fab cost', styles: { fillColor: yellow, textColor: blueTxt, fontStyle: 'bold' } },
+        { content: String(calc.topFabCost), styles: { fillColor: yellow, textColor: blueTxt, fontStyle: 'bold' } },
+        { content: String(calc.bottomFabCost), styles: { fillColor: yellow, textColor: blueTxt, fontStyle: 'bold' } },
+      ],
+      ['loss', `${fmtSmart(t.topLossPct)}%`, `${fmtSmart(t.bottomLossPct)}%`],
+      [
+        { content: 'tot', styles: { fillColor: yellow, fontStyle: 'bold' } },
+        { content: String(calc.topTot), styles: { fillColor: yellow, fontStyle: 'bold' } },
+        { content: String(calc.bottomTot), styles: { fillColor: yellow, fontStyle: 'bold' } },
+      ],
+      [t.yarnLabel || '34s', fmtSmart(t.yarnTop), fmtSmart(t.yarnBottom)],
+      ...(t.processRows || []).map((r) => [r.label, fmtSmart(r.top), fmtSmart(r.bottom)]),
+    ],
+  });
+  const b2End = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 120;
+  autoTable(doc, {
+    startY: b2End + 4,
+    margin: { left: x2, right: pageWidth - (x2 + colW) },
+    tableWidth: colW,
+    theme: 'plain',
+    styles: { fontSize: 7.2, cellPadding: 1.2 },
+    columnStyles: { 1: { halign: 'right' }, 2: { halign: 'right' }, 3: { halign: 'right', fontStyle: 'bold' } },
+    body: [
+      ...calc.blendLines.map((b) => [b.count, `${fmtSmart(b.pct)}%`, fmtSmart(b.rate), b.contribution.toFixed(1)]),
+      ['', '', 'Total', calc.blendTotalRate.toFixed(1)],
+    ],
+  });
+
+  // Block 3: Measurements, Consumption & Weight in Kgs
+  autoTable(doc, {
+    startY,
+    margin: { left: x3, right: pageWidth - (x3 + colW) },
+    tableWidth: colW,
+    theme: 'grid',
+    styles: { fontSize: 7.2, cellPadding: 1.3, lineColor: [226, 232, 240], lineWidth: 0.12, textColor: [15, 23, 42] },
+    columnStyles: {
+      0: { cellWidth: colW * 0.40 },
+      1: { cellWidth: colW * 0.20, halign: 'right' },
+      2: { cellWidth: colW * 0.20, halign: 'right' },
+      3: { cellWidth: colW * 0.20, halign: 'right' },
+    },
+    head: [
+      [
+        '',
+        { content: 'Top', styles: { halign: 'right', textColor: blueTxt, fillColor: [255, 255, 255] } },
+        { content: 'bottom', styles: { halign: 'right', textColor: blueTxt, fillColor: [255, 255, 255] } },
+        { content: '', styles: { fillColor: [255, 255, 255] } },
+      ],
+    ],
+    body: [
+      ...(t.measureRows || []).map((m) => [m.label, fmtSmart(m.top), fmtSmart(m.bottom), '']),
+      [
+        { content: 'GSM', styles: { fillColor: yellow, textColor: pinkTxt, fontStyle: 'bold' } },
+        { content: fmtSmart(t.topGsm), styles: { fillColor: yellow, textColor: pinkTxt } },
+        { content: fmtSmart(t.bottomGsm), styles: { fillColor: yellow, textColor: pinkTxt } },
+        { content: '', styles: { fillColor: yellow } },
+      ],
+      [{ content: 'consumption', colSpan: 4, styles: { textColor: blueTxt, fontStyle: 'bold' } }],
+      [
+        { content: 'consumption', styles: { fillColor: yellow, textColor: blueTxt, fontStyle: 'bold', fontSize: 6.2 } },
+        { content: String(calc.topConsumption), styles: { fillColor: yellow, textColor: blueTxt, fontStyle: 'bold' } },
+        { content: String(calc.bottomConsumption), styles: { fillColor: yellow, textColor: blueTxt, fontStyle: 'bold' } },
+        { content: String(calc.totalConsumption), styles: { fillColor: yellow, textColor: blueTxt, fontStyle: 'bold' } },
+      ],
+      ...(t.consumptionRows || []).map((c) => [
+        c.label,
+        { content: c.highlightYellow || c.top ? fmtSmart(c.top) : '', styles: c.highlightYellow ? { fillColor: yellow } : {} },
+        { content: c.highlightYellow || c.bottom ? fmtSmart(c.bottom) : '', styles: c.highlightYellow ? { fillColor: yellow } : {} },
+        '',
+      ]),
+      ['Qty-pcs', String(t.qtyTop), String(t.qtyBottom), ''],
+      ['excess', `${fmtSmart(t.excessTopPct)}%`, `${fmtSmart(t.excessBottomPct)}%`, ''],
+      ['kgs', String(calc.qtyKgsTop), String(calc.qtyKgsBottom), { content: String(calc.qtyKgsTotal), styles: { fontStyle: 'bold' } }],
+      ['loss', `${fmtSmart(t.topLossPct)}%`, `${fmtSmart(t.bottomLossPct)}%`, ''],
+      ['loss', String(calc.lossKgsTop), String(calc.lossKgsBottom), ''],
+      [
+        { content: 'Wt. kgs', styles: { fontStyle: 'bold' } },
+        { content: String(calc.wtKgsTop), styles: { textColor: pinkTxt, fontStyle: 'bold' } },
+        { content: String(calc.wtKgsBottom), styles: { textColor: pinkTxt, fontStyle: 'bold' } },
+        { content: String(calc.wtKgsTotal), styles: { textColor: pinkTxt, fontStyle: 'bold' } },
+      ],
+    ],
+  });
+
+  // Block 4A: Trims + Block 4B: CMT
+  autoTable(doc, {
+    startY,
+    margin: { left: x4, right: 14 },
+    tableWidth: colW,
+    theme: 'grid',
+    styles: { fontSize: 7.0, cellPadding: 1.15, lineColor: [226, 232, 240], lineWidth: 0.12, textColor: [15, 23, 42] },
+    columnStyles: { 0: { cellWidth: colW * 0.65 }, 1: { cellWidth: colW * 0.35, halign: 'right' } },
+    head: [
+      [
+        { content: 'trims', styles: { fillColor: yellow, textColor: blueTxt, fontStyle: 'bold' } },
+        { content: fmtSmart(calc.trimsTotal), styles: { fillColor: yellow, textColor: blueTxt, fontStyle: 'bold', halign: 'right' } },
+      ],
+    ],
+    body: (t.trimsRows || []).map((tr) => [tr.label, fmtSmart(tr.rate)]),
+  });
+  const b4aEnd = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 100;
+  autoTable(doc, {
+    startY: b4aEnd + 4,
+    margin: { left: x4, right: 14 },
+    tableWidth: colW,
+    theme: 'grid',
+    styles: { fontSize: 7.0, cellPadding: 1.15, lineColor: [226, 232, 240], lineWidth: 0.12, textColor: [15, 23, 42] },
+    columnStyles: {
+      0: { cellWidth: colW * 0.46 },
+      1: { cellWidth: colW * 0.27, halign: 'right' },
+      2: { cellWidth: colW * 0.27, halign: 'right' },
+    },
+    head: [
+      [
+        '',
+        { content: 'Top', styles: { halign: 'right', textColor: blueTxt, fillColor: [255, 255, 255] } },
+        { content: 'bottom', styles: { halign: 'right', textColor: blueTxt, fillColor: [255, 255, 255] } },
+      ],
+    ],
+    body: [
+      ...(t.cmtRows || []).map((cm) => [cm.label, fmtSmart(cm.top), fmtSmart(cm.bottom)]),
+      [
+        { content: '', styles: { fillColor: yellow } },
+        { content: fmtSmart(calc.cmtTopTotal), styles: { fillColor: yellow, fontStyle: 'bold' } },
+        { content: fmtSmart(calc.cmtBottomTotal), styles: { fillColor: yellow, fontStyle: 'bold' } },
+      ],
+      [{ content: fmtSmart(calc.cmtTotal), colSpan: 3, styles: { fillColor: yellow, halign: 'center', fontStyle: 'bold' } }],
+    ],
+  });
+
+  // Optional CAD Strip (up to 3 sketches / PDF page-1 renders) at bottom
+  const cadList = (params.cadImages || []).filter((c) => Boolean(c?.dataUrl)).slice(0, 3);
+  if (cadList.length > 0) {
+    const stripY = 148;
+    const boxH = 42;
+    const gap = 4;
+    const boxW = (totalW - gap * (cadList.length - 1)) / cadList.length;
+    for (let i = 0; i < cadList.length; i += 1) {
+      const c = cadList[i];
+      const bx = 14 + i * (boxW + gap);
+      doc.setDrawColor(203, 213, 225);
+      doc.setFillColor(248, 250, 252);
+      doc.roundedRect(bx, stripY, boxW, boxH, 1.5, 1.5, 'FD');
+      doc.setFontSize(6.5);
+      doc.setTextColor(71, 85, 105);
+      doc.text(c.label.toUpperCase(), bx + boxW / 2, stripY + 4, { align: 'center' });
+
+      let imgDataUrl: string | null = null;
+      let fmt: 'PNG' | 'JPEG' = 'PNG';
+      let natW = 1;
+      let natH = 1;
+      if (c.dataUrl.startsWith('data:image/')) {
+        const res = await new Promise<{ dataUrl: string; format: 'PNG' | 'JPEG'; w: number; h: number } | null>((resolve) => {
+          const img = new Image();
+          img.onload = () => {
+            const isJpg = c.dataUrl.startsWith('data:image/jpeg') || c.dataUrl.startsWith('data:image/jpg');
+            const isPng = c.dataUrl.startsWith('data:image/png');
+            if (isJpg || isPng) {
+              resolve({ dataUrl: c.dataUrl, format: isJpg ? 'JPEG' : 'PNG', w: img.naturalWidth || 1, h: img.naturalHeight || 1 });
+              return;
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = img.naturalWidth || 600;
+            canvas.height = img.naturalHeight || 600;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return resolve(null);
+            ctx.fillStyle = '#fff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0);
+            resolve({ dataUrl: canvas.toDataURL('image/png'), format: 'PNG', w: canvas.width, h: canvas.height });
+          };
+          img.onerror = () => resolve(null);
+          img.src = c.dataUrl;
+        });
+        if (res) {
+          imgDataUrl = res.dataUrl;
+          fmt = res.format;
+          natW = res.w;
+          natH = res.h;
+        }
+      } else if (c.dataUrl.startsWith('data:application/pdf')) {
+        const rendered = await renderPdfFirstPageToDataUrl(c.dataUrl, 900);
+        if (rendered) {
+          imgDataUrl = rendered.dataUrl;
+          fmt = 'PNG';
+          natW = rendered.width;
+          natH = rendered.height;
+        }
+      }
+      if (imgDataUrl) {
+        const maxW = boxW - 4;
+        const maxH = boxH - 8;
+        const ratio = Math.min(maxW / natW, maxH / natH);
+        const dw = natW * ratio;
+        const dh = natH * ratio;
+        try {
+          doc.addImage(imgDataUrl, fmt, bx + (boxW - dw) / 2, stripY + 6 + (maxH - dh) / 2, dw, dh);
+        } catch {
+          // ignore invalid image
+        }
+      }
+    }
+  }
+
+  // Footer
+  doc.setFontSize(7);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    `Techpack: ${params.techpackName || 'Not attached'}   |   ${params.approvedBy ? `Approved by: ${params.approvedBy}` : 'Pending approval'}${params.notes ? `   |   Notes: ${params.notes}` : ''}`,
+    14,
+    199,
+    { maxWidth: pageWidth - 28 },
+  );
+
+  doc.save(`Costing_${params.styleNumber}_Rev${params.versionNo}_Template.pdf`);
+}
+
 
 

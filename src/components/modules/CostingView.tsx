@@ -23,7 +23,14 @@ import {
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { formatCurrency, formatNumber, safeJsonParse } from '../../lib/erp-constants.ts';
-import { exportCostingSheetPdf } from '../../lib/export-utils.ts';
+import { exportCostingSheetPdf, exportCostingTemplatePdf } from '../../lib/export-utils.ts';
+import {
+  computeCostingTemplate,
+  CostingTemplateData,
+  createBlankCostingTemplate,
+  parseCostingTemplateJson,
+} from '../../lib/costing-template.ts';
+import { CostingTemplateSheet } from './CostingTemplateSheet.tsx';
 import { isPdfDataUrl } from '../../lib/pdf-renderer.ts';
 import {
   deleteDraftAttachment,
@@ -109,6 +116,7 @@ interface CostingSheet {
   approvedBy: string;
   approvedAt: string;
   notes: string;
+  templateJson?: string;
   budgetUsage?: {
     totalBudgetInr: number;
     committedPoInr: number;
@@ -409,6 +417,8 @@ export function CostingView({
   const [printingRows, setPrintingRows] = useState<QtyRateItem[]>(DEFAULT_PRINTING.map((x) => ({ ...x })));
   const [mfgRows, setMfgRows] = useState<StageRateItem[]>(DEFAULT_MFG.map((x) => ({ ...x })));
   const [otherRows, setOtherRows] = useState<StageRateItem[]>(DEFAULT_OTHER.map((x) => ({ ...x })));
+  const [editorMode, setEditorMode] = useState<'template' | 'list'>('template');
+  const [templateData, setTemplateData] = useState<CostingTemplateData>(() => createBlankCostingTemplate(500));
 
   async function load() {
     const [cRes, oRes] = await Promise.all([authFetch('/api/costing'), authFetch('/api/orders')]);
@@ -458,14 +468,25 @@ export function CostingView({
     setPreviewPayload(payload);
   }
 
-  const fabricTotal = fabricRows.reduce((s, r) => s + calcFabricLine(r), 0);
-  const trimsTotal = trimsRows.reduce((s, r) => s + Number(r.qty || 1) * Number(r.rate || 0), 0);
-  const printingTotal = printingRows.reduce((s, r) => s + Number(r.qty || 1) * Number(r.rate || 0), 0);
-  const mfgTotal = mfgRows.reduce((s, r) => s + Number(r.rate || 0), 0);
-  const otherTotal = otherRows.reduce((s, r) => s + Number(r.rate || 0), 0);
-  const totalProd = fabricTotal + trimsTotal + printingTotal + mfgTotal + otherTotal;
-  const sellingPrice = totalProd * (1 + Number(marginPct || 0) / 100);
-  const effectiveFob = Number(fobOverride) > 0 ? Number(fobOverride) : sellingPrice;
+  const tplCalc = editorMode === 'template' ? computeCostingTemplate(templateData) : null;
+  const fabricTotal = tplCalc ? tplCalc.fabTotal : fabricRows.reduce((s, r) => s + calcFabricLine(r), 0);
+  const trimsTotal = tplCalc ? tplCalc.trimsTotal : trimsRows.reduce((s, r) => s + Number(r.qty || 1) * Number(r.rate || 0), 0);
+  const printingTotal = tplCalc
+    ? Number(templateData.printAmount || 0) + Number(templateData.embAmount || 0)
+    : printingRows.reduce((s, r) => s + Number(r.qty || 1) * Number(r.rate || 0), 0);
+  const mfgTotal = tplCalc ? tplCalc.cmtTotal : mfgRows.reduce((s, r) => s + Number(r.rate || 0), 0);
+  const otherTotal = tplCalc
+    ? Number(templateData.fobAmount || 0) +
+      Number(templateData.testingAmount || 0) +
+      Number(templateData.extra1Amount || 0) +
+      Number(templateData.extra2Amount || 0) +
+      tplCalc.rejSampleAmt +
+      tplCalc.ohAmt +
+      tplCalc.commAmt
+    : otherRows.reduce((s, r) => s + Number(r.rate || 0), 0);
+  const totalProd = tplCalc ? tplCalc.baseTotal : fabricTotal + trimsTotal + printingTotal + mfgTotal + otherTotal;
+  const sellingPrice = tplCalc ? tplCalc.rateInr : totalProd * (1 + Number(marginPct || 0) / 100);
+  const effectiveFob = tplCalc ? tplCalc.rateInr : Number(fobOverride) > 0 ? Number(fobOverride) : sellingPrice;
   const totalOrderValue = sellingPrice * Number(orderQty || 0);
 
   function getOrderLabel(id: number | null) {
@@ -503,11 +524,21 @@ export function CostingView({
       const json = await res.json();
       const ord = json.order;
       if (ord) {
+        const ordQtyNum = Number(ord.orderQty || 1000);
         setStyleNumber(ord.styleNumber || '');
-        setOrderQty(Number(ord.orderQty || 1000));
+        setOrderQty(ordQtyNum);
         if (ord.currency && (CURRENCIES as readonly string[]).includes(ord.currency)) {
           setCurrency(ord.currency);
         }
+        setTemplateData((prev) => ({
+          ...prev,
+          enabled: true,
+          description: prev.description || ord.styleNumber || '',
+          fabricSpec: prev.fabricSpec || [ord.gsm ? `${ord.gsm} GSM` : '', ord.fabricComposition || ''].filter(Boolean).join(', '),
+          topGsm: prev.topGsm || Number(ord.gsm || 0),
+          qtyTop: ordQtyNum,
+          qtyBottom: ordQtyNum,
+        }));
         // Populate Body / Rib / Contrast / Trim Fabric while preserving any existing user rates
         setFabricRows((prev) => {
           const hasRates = prev.some((r) => r.rate > 0 || r.consumption > 0);
@@ -637,6 +668,8 @@ export function CostingView({
     setPrintingRows(DEFAULT_PRINTING.map((x) => ({ ...x })));
     setMfgRows(DEFAULT_MFG.map((x) => ({ ...x })));
     setOtherRows(DEFAULT_OTHER.map((x) => ({ ...x })));
+    setEditorMode('template');
+    setTemplateData(createBlankCostingTemplate(500));
   }
 
   function openNew() {
@@ -711,6 +744,14 @@ export function CostingView({
         ? other.map((o) => ({ stage: o.stage || '', rate: Number(o.rate || 0) }))
         : DEFAULT_OTHER.map((x) => ({ ...x })),
     );
+    const parsedTpl = parseCostingTemplateJson(s.templateJson);
+    if (parsedTpl) {
+      setEditorMode('template');
+      setTemplateData(parsedTpl);
+    } else {
+      setEditorMode('list');
+      setTemplateData(createBlankCostingTemplate(s.orderQty || 500));
+    }
     setModalOpen(true);
   }
 
@@ -864,6 +905,7 @@ export function CostingView({
           techpackDataUrl,
           techpackAttachmentId,
           notes,
+          templateJson: editorMode === 'template' ? JSON.stringify({ ...templateData, enabled: true }) : '{}',
         }),
       });
       if (!res.ok) {
@@ -935,6 +977,22 @@ export function CostingView({
   }
 
   function downloadCostingPdf(sheet: CostingSheet) {
+    const parsedTpl = parseCostingTemplateJson(sheet.templateJson);
+    const cadsForPdf = buildCadListFromSheet(sheet).map((c) => ({ label: c.label, dataUrl: c.dataUrl, name: c.name }));
+    if (parsedTpl) {
+      void exportCostingTemplatePdf({
+        styleNumber: sheet.styleNumber,
+        versionNo: sheet.versionNo,
+        status: sheet.status,
+        orderNo: sheet.orderId ? getOrderLabel(sheet.orderId) : undefined,
+        approvedBy: sheet.approvedBy,
+        notes: sheet.notes,
+        template: parsedTpl,
+        cadImages: cadsForPdf,
+        techpackName: sheet.techpackName,
+      });
+      return;
+    }
     void exportCostingSheetPdf({
       styleNumber: sheet.styleNumber,
       versionNo: sheet.versionNo,
@@ -962,7 +1020,7 @@ export function CostingView({
       notes: sheet.notes,
       cadImageDataUrl: sheet.cadImageDataUrl,
       cadImageName: sheet.cadImageName,
-      cadImages: buildCadListFromSheet(sheet).map((c) => ({ label: c.label, dataUrl: c.dataUrl, name: c.name })),
+      cadImages: cadsForPdf,
       techpackName: sheet.techpackName,
     });
   }
@@ -1254,7 +1312,7 @@ export function CostingView({
           setEditingId(null);
           setExtractionBanner(null);
         }}
-        maxWidth="max-w-5xl"
+        maxWidth={editorMode === 'template' ? 'max-w-[96vw]' : 'max-w-5xl'}
       >
         <form onSubmit={handleSave} className="space-y-5">
           {error && (
@@ -1647,6 +1705,39 @@ export function CostingView({
             </div>
           </div>
 
+          {/* Editor Format Switcher */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+            <div className="inline-flex rounded-md border border-slate-200 bg-slate-100 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setEditorMode('template')}
+                className={`px-3 py-1 rounded font-medium cursor-pointer transition-colors ${
+                  editorMode === 'template' ? 'bg-[#0F223D] text-white' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Standard Sheet (Excel Format)
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditorMode('list')}
+                className={`px-3 py-1 rounded font-medium cursor-pointer transition-colors ${
+                  editorMode === 'list' ? 'bg-[#0F223D] text-white' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Itemized List View
+              </button>
+            </div>
+            {editorMode === 'template' && (
+              <span className="text-[11px] text-slate-500">
+                All totals sync automatically to Fixed Cost caps, POs &amp; Supplier Bills.
+              </span>
+            )}
+          </div>
+
+          {editorMode === 'template' ? (
+            <CostingTemplateSheet data={templateData} onChange={setTemplateData} />
+          ) : (
+          <>
           {/* A. Fabric (Body, Rib, Contrast, Trim Fabric) */}
           <div>
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
@@ -1925,6 +2016,8 @@ export function CostingView({
               ))}
             </div>
           </div>
+          </>
+          )}
 
           {/* Live Summary Strip */}
           <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 grid grid-cols-2 sm:grid-cols-6 gap-3 text-xs">
@@ -1964,7 +2057,7 @@ export function CostingView({
         open={Boolean(viewingSheet)}
         title={viewingSheet ? `Costing Sheet — ${viewingSheet.styleNumber} (Rev ${viewingSheet.versionNo})` : 'Costing Sheet'}
         onClose={() => setViewingSheet(null)}
-        maxWidth="max-w-4xl"
+        maxWidth={viewingSheet && parseCostingTemplateJson(viewingSheet.templateJson) ? 'max-w-[96vw]' : 'max-w-4xl'}
       >
         {viewingSheet && (() => {
           const fab = safeJsonParse<FabricCostItem[]>(viewingSheet.fabricItemsJson, []);
@@ -1973,6 +2066,7 @@ export function CostingView({
           const mfg = safeJsonParse<StageRateItem[]>(viewingSheet.manufacturingItemsJson, []);
           const other = safeJsonParse<StageRateItem[]>(viewingSheet.otherCostsJson, []);
           const cur = viewingSheet.currency || 'INR';
+          const viewTemplate = parseCostingTemplateJson(viewingSheet.templateJson);
 
           return (
             <div className="space-y-5">
@@ -2185,7 +2279,11 @@ export function CostingView({
                 ]}
               />
 
-              {/* Itemized Breakdown */}
+              {/* Exact Excel Costing Template View (when saved in Standard Format) */}
+              {viewTemplate ? (
+                <CostingTemplateSheet data={viewTemplate} readonly />
+              ) : (
+              /* Itemized Breakdown */
               <div className="space-y-4">
                 <div>
                   <div className="flex justify-between text-xs font-semibold text-[#0F223D] mb-1.5">
@@ -2337,6 +2435,7 @@ export function CostingView({
                   </div>
                 </div>
               </div>
+              )}
 
               <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-200">
                 <button type="button" onClick={() => downloadCostingPdf(viewingSheet)} className={btnSecondary}>

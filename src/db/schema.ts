@@ -166,6 +166,7 @@ export const costingSheets = pgTable('costing_sheets', {
   approvedBy: text('approved_by').notNull().default(''),
   approvedAt: text('approved_at').notNull().default(''),
   notes: text('notes').notNull().default(''),
+  templateJson: text('template_json').notNull().default('{}'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
