@@ -1730,6 +1730,7 @@ export function BudgetFixingView({
                           </div>
                           <span className="font-mono font-bold text-[#0F223D]">
                             Total Wt: {(topWtKg + bottomWtKg).toFixed(1)} kg
+                            <span className="ml-1.5 font-sans font-normal text-amber-800">(total order kg)</span>
                           </span>
                         </div>
 

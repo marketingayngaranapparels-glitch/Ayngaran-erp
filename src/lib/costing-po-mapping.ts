@@ -194,8 +194,8 @@ export function buildCostingLineCaps(
   fallbackOrderQty = 0,
   fxToInr = 1,
 ): CostingLineCap[] {
-  const factor = fxToInr > 0 ? fxToInr : toInrFactor(sheet.currency);
   const parsedTpl = parseCostingTemplateJson(sheet.templateJson);
+  const factor = parsedTpl ? 1 : fxToInr > 0 ? fxToInr : toInrFactor(sheet.currency);
   const tpl: CostingTemplateData =
     parsedTpl ??
     legacySheetToTemplate({
@@ -631,8 +631,8 @@ export function buildBudgetSheetRefLines(
     return { lines, topWtKg: 0, bottomWtKg: 0, orderQty };
   }
 
-  const factor = fxToInr > 0 ? fxToInr : toInrFactor(sheet.currency);
   const parsedTpl = parseCostingTemplateJson(sheet.templateJson);
+  const factor = parsedTpl ? 1 : fxToInr > 0 ? fxToInr : toInrFactor(sheet.currency);
   const tpl: CostingTemplateData =
     parsedTpl ??
     legacySheetToTemplate({

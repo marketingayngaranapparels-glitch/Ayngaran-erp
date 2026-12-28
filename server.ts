@@ -655,6 +655,13 @@ function toInr(amount: number, currency = 'INR', explicitRate?: number): number 
   return amount * rate;
 }
 
+function costingToInrFactor(costingRow: { currency?: string | null; templateJson?: string | null } | null | undefined): number {
+  if (!costingRow) return 1;
+  // Template-based costing sheets store all component rates & totals in INR even when the buyer currency is USD/EUR.
+  if (parseCostingTemplateJson(costingRow.templateJson || '')) return 1;
+  return toInr(1, costingRow.currency || 'INR');
+}
+
 // ================= DASHBOARD =================
 app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
   if (denySupplier(req, res)) return;
@@ -3281,7 +3288,7 @@ async function syncDraftBudgetFromCosting(
   if (existing && (existing.isLocked || existing.status === 'Fixed')) return;
   if (existing && !overwriteUnlockedDraft) return;
 
-  const fx = toInr(1, costingRow.currency);
+  const fx = costingToInrFactor(costingRow);
   const refData = buildBudgetSheetRefLines(costingRow, ord.orderQty || 0, fx);
   if (!refData.lines.length) return;
   const totalBudgetInr = Number(refData.lines.reduce((s, l) => s + l.fixedBudgetInr, 0).toFixed(2));
@@ -3340,7 +3347,7 @@ async function getOrderCostBudget(
   const committedPos = zeroBuckets();
   const committedByLine: Record<string, { amountInr: number; qty: number }> = {};
 
-  const fxCosting = fixed ? toInr(1, fixed.currency) : 1;
+  const fxCosting = fixed ? costingToInrFactor(fixed) : 1;
   const qty = fixed ? Math.max(fixed.orderQty || orderRow?.orderQty || 0, 1) : Math.max(orderRow?.orderQty || 0, 0);
   const lineCaps = useCustomBudgetSheet
     ? customLines.map((l) => ({
@@ -3467,12 +3474,12 @@ async function getOrderCostBudget(
     budgets.other = Number(budgets.other.toFixed(2));
     budgets.total = Number(budgets.total.toFixed(2));
   } else {
-    budgets.fabric = Number(toInr(fixed!.fabricTotal * qty, fixed!.currency).toFixed(2));
-    budgets.trims = Number(toInr(fixed!.trimsTotal * qty, fixed!.currency).toFixed(2));
-    budgets.printing = Number(toInr(fixed!.printingTotal * qty, fixed!.currency).toFixed(2));
-    budgets.mfg = Number(toInr(fixed!.manufacturingTotal * qty, fixed!.currency).toFixed(2));
-    budgets.other = Number(toInr(fixed!.otherTotal * qty, fixed!.currency).toFixed(2));
-    budgets.total = Number(toInr(fixed!.totalProductionCost * qty, fixed!.currency).toFixed(2));
+    budgets.fabric = Number((fixed!.fabricTotal * qty * fxCosting).toFixed(2));
+    budgets.trims = Number((fixed!.trimsTotal * qty * fxCosting).toFixed(2));
+    budgets.printing = Number((fixed!.printingTotal * qty * fxCosting).toFixed(2));
+    budgets.mfg = Number((fixed!.manufacturingTotal * qty * fxCosting).toFixed(2));
+    budgets.other = Number((fixed!.otherTotal * qty * fxCosting).toFixed(2));
+    budgets.total = Number((fixed!.totalProductionCost * qty * fxCosting).toFixed(2));
   }
 
   // Ensure line-level direct cost budgets don't silently exceed summary total when template differs slightly
@@ -3528,7 +3535,7 @@ async function getOrderCostBudget(
     costingId: fixed?.id ?? null,
     styleNumber: fixed?.styleNumber ?? orderRow?.styleNumber ?? '',
     versionNo: fixed?.versionNo ?? null,
-    currency: useCustomBudgetSheet ? 'INR' : fixed!.currency,
+    currency: useCustomBudgetSheet || parseCostingTemplateJson(fixed!.templateJson || '') ? 'INR' : fixed!.currency,
     orderQty: qty,
     isLocked,
     approvedBy: useCustomBudgetSheet ? budgetSheet!.fixedBy : fixed!.approvedBy,
@@ -3674,7 +3681,7 @@ app.get('/api/budget-sheets/:orderId', requireAuth, async (req: AuthRequest, res
     }
     const costingMatch = await findCostingForOrder(ord);
     const lockedCost = costingMatch.costing;
-    const fx = lockedCost ? toInr(1, lockedCost.currency) : 1;
+    const fx = lockedCost ? costingToInrFactor(lockedCost) : 1;
     const refData = buildBudgetSheetRefLines(lockedCost, ord.orderQty || 0, fx);
     const costingRefTotalInr = Number(refData.lines.reduce((s, l) => s + l.costingAmountInr, 0).toFixed(2));
 
@@ -4546,7 +4553,7 @@ app.get('/api/costing', requireAuth, async (req: AuthRequest, res) => {
       const ord = r.orderId ? orderMap.get(r.orderId) : undefined;
       const resolvedBuyerId = r.buyerId ?? ord?.buyerId ?? null;
       const buyer = resolvedBuyerId ? buyerMap.get(resolvedBuyerId) : undefined;
-      const totalBudgetInr = Number(toInr(r.totalProductionCost * Math.max(r.orderQty, 1), r.currency).toFixed(0));
+      const totalBudgetInr = Number((r.totalProductionCost * Math.max(r.orderQty, 1) * costingToInrFactor(r)).toFixed(0));
       const committedPoInr = r.orderId ? Number((poSumByOrder.get(r.orderId) ?? 0).toFixed(0)) : 0;
       const billedInr = r.orderId ? Number((billSumByOrder.get(r.orderId) ?? 0).toFixed(0)) : 0;
       return {
@@ -9908,6 +9915,7 @@ async function computeOrderPnlList() {
         totalProductionCost: costingSheets.totalProductionCost,
         orderQty: costingSheets.orderQty,
         currency: costingSheets.currency,
+        templateJson: costingSheets.templateJson,
       })
       .from(costingSheets)
       .orderBy(desc(costingSheets.id)),
@@ -9932,7 +9940,7 @@ async function computeOrderPnlList() {
     const shippedRevenueInr = Number(toInr(shippedQty * ord.unitPrice, ord.currency).toFixed(0));
 
     const budgetInr = activeCosting
-      ? Number(toInr(activeCosting.totalProductionCost * Math.max(activeCosting.orderQty || ord.orderQty, 1), activeCosting.currency).toFixed(0))
+      ? Number((activeCosting.totalProductionCost * Math.max(activeCosting.orderQty || ord.orderQty, 1) * costingToInrFactor(activeCosting)).toFixed(0))
       : 0;
 
     const ordPos = allPos.filter((p) => p.orderId === ord.id && p.status !== 'Cancelled' && p.status !== 'Cost Rejected');
