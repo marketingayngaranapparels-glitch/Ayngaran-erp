@@ -694,6 +694,7 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
       allFinance,
       allCostings,
       allQuality,
+      allTna,
     ] = await Promise.all([
       db.select().from(buyers),
       db.select().from(suppliers),
@@ -712,6 +713,18 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
         })
         .from(costingSheets),
       db.select().from(qualityInspections),
+      db
+        .select({
+          id: tnaTasks.id,
+          orderId: tnaTasks.orderId,
+          milestone: tnaTasks.milestone,
+          plannedEnd: tnaTasks.plannedEnd,
+          status: tnaTasks.status,
+          supplierId: tnaTasks.supplierId,
+          poId: tnaTasks.poId,
+          sortOrder: tnaTasks.sortOrder,
+        })
+        .from(tnaTasks),
     ]);
 
     const allBuyers =
@@ -836,8 +849,18 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
         ? filteredProd.reduce((s, p) => s + p.efficiencyPct, 0) / filteredProd.length
         : 0;
 
-    // Order-wise profitability (cost/margin redacted for Buyer logins)
+    // Order-wise profitability & Buyer→Order→PO→Style→T&A mapping (cost/margin redacted for Buyer logins)
+    const todayIso = new Date().toISOString().slice(0, 10);
     const buyerMap = new Map(allBuyers.map((b) => [b.id, b.companyName]));
+    const buyerCodeMap = new Map(allBuyers.map((b) => [b.id, b.buyerCode]));
+    const supNameMap = new Map(allSuppliers.map((s) => [s.id, s.companyName]));
+
+    const scopedTna = allTna.filter((t) => !hasOrderScope || orderIdSet.has(t.orderId));
+    const tnaTotal = scopedTna.length;
+    const tnaCompleted = scopedTna.filter((t) => t.status === 'Completed').length;
+    const tnaOverdue = scopedTna.filter((t) => t.status !== 'Completed' && Boolean(t.plannedEnd) && t.plannedEnd < todayIso).length;
+    const tnaCompletionPct = tnaTotal > 0 ? Math.round((tnaCompleted / tnaTotal) * 100) : 0;
+
     const orderProfitability = filteredOrders.map((o) => {
       const revenueInr = toInr(o.orderQty * o.unitPrice, o.currency);
       const costing = allCostings.find((c) => c.orderId === o.id);
@@ -846,17 +869,43 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
         : revenueInr * 0.78;
       const profitInr = revenueInr - estimatedCostInr;
       const marginPct = revenueInr > 0 ? (profitInr / revenueInr) * 100 : 0;
+      const oTna = allTna
+        .filter((t) => t.orderId === o.id)
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
+      const oDone = oTna.filter((t) => t.status === 'Completed').length;
+      const oLate = oTna.filter((t) => t.status !== 'Completed' && Boolean(t.plannedEnd) && t.plannedEnd < todayIso).length;
+      const oNext = oTna.find((t) => t.status !== 'Completed');
+      const oPos = allPos.filter((p) => p.orderId === o.id);
+      const oSupIds = new Set<number>();
+      for (const p of oPos) if (p.supplierId) oSupIds.add(p.supplierId);
+      for (const t of oTna) if (t.supplierId) oSupIds.add(t.supplierId);
+      const oTodayOut = allProdLogs
+        .filter((l) => l.orderId === o.id && l.logDate === todayIso)
+        .reduce((s, l) => s + Number(l.goodQty || 0), 0);
       return {
         orderId: o.id,
+        buyerId: o.buyerId,
+        buyerCode: buyerCodeMap.get(o.buyerId) ?? '',
+        buyerPoNumber: o.buyerPoNumber ?? '',
         orderNo: o.orderNo,
         styleNumber: o.styleNumber,
         buyerName: buyerMap.get(o.buyerId) ?? '—',
         status: o.status,
         orderQty: o.orderQty,
+        deliveryDate: o.deliveryDate || o.shipmentDate || '',
         revenueInr: Math.round(revenueInr),
         costInr: isBuyerScoped ? 0 : Math.round(estimatedCostInr),
         profitInr: isBuyerScoped ? 0 : Math.round(profitInr),
         marginPct: isBuyerScoped ? 0 : Number(marginPct.toFixed(1)),
+        tnaTotal: oTna.length,
+        tnaCompleted: oDone,
+        tnaOverdue: oLate,
+        tnaProgressPct: oTna.length > 0 ? Math.round((oDone / oTna.length) * 100) : 0,
+        nextMilestone: oNext ? `${oNext.milestone}${oNext.plannedEnd ? ` (${oNext.plannedEnd})` : ''}` : oTna.length > 0 ? 'All completed' : 'No T&A yet',
+        poCount: oPos.length,
+        poNumbers: oPos.slice(0, 3).map((p) => p.poNumber),
+        supplierNames: Array.from(oSupIds).map((sid) => supNameMap.get(sid) ?? '').filter(Boolean),
+        todayOutputQty: oTodayOut,
       };
     });
 
@@ -883,6 +932,26 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
       .filter((q) => !hasOrderScope || (q.orderId !== null && orderIdSet.has(q.orderId)))
       .filter((q) => q.status === 'Open CAP' || q.status === 'Fail');
 
+    const buyerSummaryStats = visibleBuyersList.map((b) => {
+      const bOrds = allOrders.filter((o) => o.buyerId === b.id);
+      const bOrdIds = new Set(bOrds.map((o) => o.id));
+      const bTna = allTna.filter((t) => bOrdIds.has(t.orderId));
+      const bDone = bTna.filter((t) => t.status === 'Completed').length;
+      const bLate = bTna.filter((t) => t.status !== 'Completed' && Boolean(t.plannedEnd) && t.plannedEnd < todayIso).length;
+      const bPos = allPos.filter((p) => p.orderId !== null && bOrdIds.has(p.orderId)).length;
+      return {
+        id: b.id,
+        buyerCode: b.buyerCode,
+        companyName: b.companyName,
+        ordersCount: bOrds.length,
+        poCount: bPos,
+        tnaTotal: bTna.length,
+        tnaCompleted: bDone,
+        tnaOverdue: bLate,
+        tnaProgressPct: bTna.length > 0 ? Math.round((bDone / bTna.length) * 100) : 0,
+      };
+    });
+
     res.json({
       kpis: {
         activeBuyers: visibleBuyersList.filter((b) => b.isActive).length,
@@ -903,15 +972,20 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
         monthlySalesInr: Math.round(monthlySales),
         monthlyPurchaseInr: Math.round(monthlyPurchase),
         productionEfficiencyPct: Number(avgEfficiency.toFixed(1)),
+        tnaTotal,
+        tnaCompleted,
+        tnaOverdue,
+        tnaCompletionPct,
       },
       lowStockAlerts: lowStockAlerts.slice(0, 6),
       openQualityCaps,
       stageProgress,
       orderProfitability,
-      buyers: visibleBuyersList.map((b) => ({ id: b.id, companyName: b.companyName })),
+      buyers: buyerSummaryStats,
       orders: buyerScopedOrders.map((o) => ({
         id: o.id,
         buyerId: o.buyerId,
+        buyerPoNumber: o.buyerPoNumber ?? '',
         orderNo: o.orderNo,
         styleNumber: o.styleNumber,
       })),

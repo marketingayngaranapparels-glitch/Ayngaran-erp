@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Sparkles, RefreshCw, AlertTriangle, Loader2, FileText, Download, Activity } from 'lucide-react';
+import { Sparkles, RefreshCw, AlertTriangle, Loader2, FileText, Download, Activity, CalendarClock } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { formatCurrency, formatNumber, PRODUCTION_STAGES } from '../../lib/erp-constants.ts';
 import {
@@ -44,6 +44,10 @@ interface DashboardData {
     monthlySalesInr: number;
     monthlyPurchaseInr: number;
     productionEfficiencyPct: number;
+    tnaTotal?: number;
+    tnaCompleted?: number;
+    tnaOverdue?: number;
+    tnaCompletionPct?: number;
   };
   lowStockAlerts: Array<{
     id: number;
@@ -68,18 +72,41 @@ interface DashboardData {
   }>;
   orderProfitability: Array<{
     orderId: number;
+    buyerId?: number;
+    buyerCode?: string;
+    buyerPoNumber?: string;
     orderNo: string;
     styleNumber: string;
     buyerName: string;
     status: string;
     orderQty: number;
+    deliveryDate?: string;
     revenueInr: number;
     costInr: number;
     profitInr: number;
     marginPct: number;
+    tnaTotal?: number;
+    tnaCompleted?: number;
+    tnaOverdue?: number;
+    tnaProgressPct?: number;
+    nextMilestone?: string;
+    poCount?: number;
+    poNumbers?: string[];
+    supplierNames?: string[];
+    todayOutputQty?: number;
   }>;
-  buyers: Array<{ id: number; companyName: string }>;
-  orders: Array<{ id: number; buyerId?: number; orderNo: string; styleNumber: string }>;
+  buyers: Array<{
+    id: number;
+    buyerCode?: string;
+    companyName: string;
+    ordersCount?: number;
+    poCount?: number;
+    tnaTotal?: number;
+    tnaCompleted?: number;
+    tnaOverdue?: number;
+    tnaProgressPct?: number;
+  }>;
+  orders: Array<{ id: number; buyerId?: number; buyerPoNumber?: string; orderNo: string; styleNumber: string }>;
 }
 
 export function DashboardView({
@@ -190,6 +217,21 @@ export function DashboardView({
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            {!isBuyer && (
+              <button type="button" onClick={() => onNavigate('tna')} className={btnSecondary}>
+                <CalendarClock className="w-3.5 h-3.5 text-[#0F766E]" />
+                T&amp;A Status
+                {k && (k.tnaOverdue ?? 0) > 0 ? (
+                  <span className="ml-0.5 px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-mono text-[10px] font-bold">
+                    {k.tnaOverdue} late
+                  </span>
+                ) : k && (k.tnaTotal ?? 0) > 0 ? (
+                  <span className="ml-0.5 px-1.5 py-0.5 rounded bg-teal-50 text-[#0F766E] font-mono text-[10px] font-bold">
+                    {k.tnaCompletionPct ?? 0}%
+                  </span>
+                ) : null}
+              </button>
+            )}
             <button type="button" onClick={() => onNavigate('onhand')} className={btnTeal}>
               <Activity className="w-3.5 h-3.5" />
               {isBuyer
@@ -212,20 +254,48 @@ export function DashboardView({
 
       {/* Buyer Quick-Select Strip — click one buyer to check ALL their details */}
       {!isBuyer && !activeBuyerId && (data?.buyers ?? []).length > 0 && (
-        <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2">
-          <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
-            Click a Buyer to View All Details (POs, Orders, Costing, Budget Fixing &amp; Status)
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
+              All Buyers — Click a Buyer to Open Full Mapping (T&amp;A, POs, Orders, Styles, Costing &amp; Budget)
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('tna')}
+              className="text-[11px] font-semibold text-[#0F766E] hover:underline inline-flex items-center gap-1 cursor-pointer"
+            >
+              <CalendarClock className="w-3.5 h-3.5" /> Open Full T&amp;A Calendar →
+            </button>
           </div>
           <div className="flex flex-wrap gap-2">
             {(data?.buyers ?? []).map((b) => (
-              <button
+              <div
                 key={b.id}
-                type="button"
-                onClick={() => onSelectActiveBuyer?.(b.id, 'onhand')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-teal-50 text-[#0F766E] border border-teal-200 hover:bg-[#0F766E] hover:text-white transition-colors cursor-pointer"
+                className="inline-flex items-center rounded-md border border-teal-200 bg-teal-50/70 overflow-hidden"
               >
-                {b.companyName} →
-              </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectActiveBuyer?.(b.id, 'onhand')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0F766E] hover:bg-[#0F766E] hover:text-white transition-colors cursor-pointer"
+                >
+                  <span>{b.companyName}</span>
+                  <span className="text-[10px] opacity-80 font-mono">
+                    {b.ordersCount ?? 0} ord · {b.poCount ?? 0} PO
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectActiveBuyer?.(b.id, 'tna')}
+                  className={`px-2 py-1.5 text-[10px] font-mono font-bold border-l border-teal-200 transition-colors cursor-pointer ${
+                    (b.tnaOverdue ?? 0) > 0
+                      ? 'bg-rose-50 text-rose-700 hover:bg-rose-600 hover:text-white'
+                      : 'bg-white text-slate-600 hover:bg-[#0F223D] hover:text-white'
+                  }`}
+                  title={`Open T&A Calendar for ${b.companyName}`}
+                >
+                  T&amp;A {(b.tnaOverdue ?? 0) > 0 ? `${b.tnaOverdue}!` : `${b.tnaProgressPct ?? 0}%`}
+                </button>
+              </div>
             ))}
           </div>
         </div>
@@ -243,10 +313,12 @@ export function DashboardView({
             {(
               [
                 ['onhand', 'Full Order Status'],
+                ['tna', 'T&A Calendar'],
                 ['orders', 'PO / Orders'],
                 ['costing', 'Costing'],
                 ['budget', 'Budget Fixing'],
                 ['purchasing', 'Purchase Orders'],
+                ['production', 'Production'],
                 ['suppliers', 'Suppliers'],
                 ['jobwork', 'Job Work'],
                 ['buyers', 'Buyer Profile'],
@@ -540,6 +612,181 @@ export function DashboardView({
           </div>
         )}
       </div>
+
+      {/* All Buyers — Live T&A, PO, Style & Production Mapping */}
+      {!isBuyer && (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-sm font-semibold text-[#0F223D] flex items-center gap-2">
+                <CalendarClock className="w-4 h-4 text-[#0F766E]" />
+                T&amp;A Status &amp; Buyer → PO → Style Mapping
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                Click any Buyer, PO, Style, or action button to jump directly to its linked module.
+              </p>
+            </div>
+            <div className="flex items-center gap-3 text-xs">
+              <span className="font-mono text-slate-600">
+                T&amp;A Done: <strong className="text-[#0F766E]">{k?.tnaCompleted ?? 0}/{k?.tnaTotal ?? 0}</strong> ({k?.tnaCompletionPct ?? 0}%)
+              </span>
+              {(k?.tnaOverdue ?? 0) > 0 && (
+                <span className="font-mono font-semibold text-rose-700">
+                  {k?.tnaOverdue} Overdue
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate('tna')}
+                className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
+              >
+                Open T&amp;A Calendar →
+              </button>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                <tr>
+                  <th className="px-4 py-2.5 text-left font-semibold">Buyer</th>
+                  <th className="px-4 py-2.5 text-left font-semibold">Order / Buyer PO #</th>
+                  <th className="px-4 py-2.5 text-left font-semibold">Style / Delivery</th>
+                  <th className="px-4 py-2.5 text-left font-semibold min-w-[175px]">T&amp;A Progress</th>
+                  <th className="px-4 py-2.5 text-left font-semibold">Linked POs / Vendors</th>
+                  <th className="px-4 py-2.5 text-right font-semibold">Today Prod</th>
+                  <th className="px-4 py-2.5 text-right font-semibold">Direct Links</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {(data?.orderProfitability ?? []).length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-6 text-center text-slate-500">
+                      No orders found for the selected filter.
+                    </td>
+                  </tr>
+                )}
+                {(data?.orderProfitability ?? []).map((row) => {
+                  const bId = resolveBuyerIdForRow(row);
+                  const openForBuyer = (mod: string) => {
+                    if (bId && onSelectActiveBuyer) onSelectActiveBuyer(bId, mod);
+                    else onNavigate(mod);
+                  };
+                  return (
+                    <tr key={`map-${row.orderId}`} className={(row.tnaOverdue ?? 0) > 0 ? 'bg-rose-50/40 hover:bg-rose-50' : 'hover:bg-slate-50/70'}>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openForBuyer('onhand')}
+                          className="font-semibold text-[#0F223D] hover:text-[#0F766E] hover:underline text-left cursor-pointer"
+                        >
+                          {row.buyerName}
+                        </button>
+                        {row.buyerCode && <div className="text-[10px] font-mono text-slate-400">{row.buyerCode}</div>}
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openForBuyer('orders')}
+                          className="font-mono font-semibold text-[#0F223D] hover:text-[#0F766E] hover:underline cursor-pointer"
+                        >
+                          {row.orderNo}
+                        </button>
+                        {row.buyerPoNumber && (
+                          <div className="text-[11px] font-mono text-[#0F766E]">PO: {row.buyerPoNumber}</div>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openForBuyer('costing')}
+                          className="font-semibold text-slate-800 hover:text-[#0F766E] hover:underline cursor-pointer"
+                        >
+                          {row.styleNumber}
+                        </button>
+                        <div className="text-[10px] font-mono text-slate-500">
+                          {formatNumber(row.orderQty)} pcs · {row.deliveryDate || 'TBD'}
+                        </div>
+                      </td>
+                      <td className="px-4 py-2.5">
+                        {(row.tnaTotal ?? 0) > 0 ? (
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="font-semibold text-slate-800">
+                                {row.tnaCompleted}/{row.tnaTotal} ({row.tnaProgressPct}%)
+                              </span>
+                              {(row.tnaOverdue ?? 0) > 0 && (
+                                <span className="text-rose-700 font-semibold">{row.tnaOverdue} late</span>
+                              )}
+                            </div>
+                            <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                              <div className="h-full bg-[#0F766E] rounded-full" style={{ width: `${row.tnaProgressPct ?? 0}%` }} />
+                            </div>
+                            {row.nextMilestone && (
+                              <div className="text-[10px] text-slate-500 truncate max-w-[190px]" title={row.nextMilestone}>
+                                {row.nextMilestone}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => openForBuyer('tna')}
+                            className="text-[11px] font-medium text-amber-700 hover:underline cursor-pointer"
+                          >
+                            Setup T&amp;A →
+                          </button>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        {(row.poCount ?? 0) > 0 ? (
+                          <div className="text-[11px] font-mono text-sky-800">
+                            {row.poCount} PO{(row.poCount ?? 0) > 1 ? 's' : ''}: {(row.poNumbers ?? []).join(', ')}
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">No POs yet</span>
+                        )}
+                        {(row.supplierNames ?? []).length > 0 && (
+                          <div className="text-[10px] text-slate-500 truncate max-w-[180px]">
+                            {(row.supplierNames ?? []).join(', ')}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-mono whitespace-nowrap">
+                        <span className={(row.todayOutputQty ?? 0) > 0 ? 'font-semibold text-emerald-700' : 'text-slate-400'}>
+                          {formatNumber(row.todayOutputQty ?? 0)} pcs
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          {(
+                            [
+                              ['tna', 'T&A'],
+                              ['orders', 'Order'],
+                              ['costing', 'Cost'],
+                              ['budget', 'Budget'],
+                              ['purchasing', 'PO'],
+                              ['production', 'Prod'],
+                            ] as const
+                          ).map(([mod, label]) => (
+                            <button
+                              key={mod}
+                              type="button"
+                              onClick={() => openForBuyer(mod)}
+                              className="px-1.5 py-0.5 text-[10px] font-semibold rounded border border-slate-200 bg-white text-[#0F223D] hover:bg-[#0F766E] hover:text-white hover:border-[#0F766E] transition-colors cursor-pointer"
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Order Summary / Profitability Table */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">

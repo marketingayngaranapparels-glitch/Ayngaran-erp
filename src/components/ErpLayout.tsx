@@ -132,15 +132,18 @@ export function ErpLayout({
   const quickBuyerTabDefs: Array<{ key: NavModuleKey; label: string }> = [
     { key: 'onhand', label: 'Status' },
     { key: 'orders', label: 'PO / Orders' },
+    { key: 'tna', label: 'T&A' },
     { key: 'costing', label: 'Costing' },
     { key: 'budget', label: 'Budget Fixing' },
     { key: 'purchasing', label: 'Purchase Orders' },
+    { key: 'production', label: 'Production' },
     { key: 'suppliers', label: 'Suppliers' },
     { key: 'buyers', label: 'Buyer Profile' },
   ];
   const quickBuyerTabs = quickBuyerTabDefs.filter(
     (t) => user.role === 'Managing Director' || allowedModules.has(t.key),
   );
+  const canOpenTna = user.role === 'Managing Director' || allowedModules.has('tna');
 
   const renderSidebarContent = () => (
     <div className="flex flex-col h-full bg-[#0F223D] text-slate-200">
@@ -262,6 +265,22 @@ export function ErpLayout({
             </div>
           </div>
           <div className="flex items-center gap-3 text-xs text-slate-500 shrink-0">
+            {canOpenTna && user.role !== 'Buyer' && user.role !== 'Supplier' && (
+              <button
+                type="button"
+                onClick={() => onSelectModule('tna')}
+                className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  activeModule === 'tna'
+                    ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                    : 'bg-teal-50/70 text-[#0F766E] border-teal-200 hover:bg-[#0F766E] hover:text-white'
+                }`}
+                title="Open T&A Calendar Status"
+              >
+                <CalendarClock className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">T&amp;A Status</span>
+                <span className="sm:hidden">T&amp;A</span>
+              </button>
+            )}
             {canSwitchBuyer && (
               <div className="flex items-center gap-1.5">
                 <span className="hidden md:inline text-[11px] font-medium text-slate-500 whitespace-nowrap">
