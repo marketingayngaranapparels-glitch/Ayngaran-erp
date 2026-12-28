@@ -39,10 +39,12 @@ export function SamplingView({
   canCreate,
   canEdit,
   canDelete,
+  activeBuyerId = null,
 }: {
   canCreate: boolean;
   canEdit: boolean;
   canDelete: boolean;
+  activeBuyerId?: number | null;
 }) {
   const [samples, setSamples] = useState<SampleRow[]>([]);
   const [buyers, setBuyers] = useState<Array<{ id: number; companyName: string }>>([]);
@@ -75,7 +77,7 @@ export function SamplingView({
     setEditingId(null);
     setError('');
     setForm({
-      buyerId: '',
+      buyerId: activeBuyerId ? String(activeBuyerId) : '',
       styleNumber: '',
       sampleType: 'Proto',
       fabricStatus: 'Pending',
@@ -154,6 +156,8 @@ export function SamplingView({
   }
 
   const today = new Date().toISOString().slice(0, 10);
+  const visibleSamples = activeBuyerId ? samples.filter((s) => s.buyerId === activeBuyerId) : samples;
+  const visibleBuyers = activeBuyerId ? buyers.filter((b) => b.id === activeBuyerId) : buyers;
 
   return (
     <div className="space-y-5">
@@ -184,7 +188,7 @@ export function SamplingView({
           <div className="text-white">
             <div className="text-xs font-medium text-teal-300">Sample Room Status</div>
             <div className="mt-1 font-display text-lg font-semibold">
-              {samples.filter((s) => !['Approved', 'Rejected'].includes(s.approvalStatus)).length} pending approvals
+              {visibleSamples.filter((s) => !['Approved', 'Rejected'].includes(s.approvalStatus)).length} pending approvals
             </div>
           </div>
         </div>
@@ -205,7 +209,7 @@ export function SamplingView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {samples.map((s) => {
+              {visibleSamples.map((s) => {
                 const isOverdue = s.dueDate && s.dueDate < today && !['Approved', 'Rejected'].includes(s.approvalStatus);
                 return (
                   <tr key={s.id} className="hover:bg-slate-50/70">
@@ -266,7 +270,7 @@ export function SamplingView({
           <FormField label="Buyer" required>
             <select className={selectClass} required value={form.buyerId ?? ''} onChange={(e) => setForm({ ...form, buyerId: e.target.value })}>
               <option value="">Select buyer</option>
-              {buyers.map((b) => <option key={b.id} value={b.id}>{b.companyName}</option>)}
+              {visibleBuyers.map((b) => <option key={b.id} value={b.id}>{b.companyName}</option>)}
             </select>
           </FormField>
           <FormField label="Style Number" required>

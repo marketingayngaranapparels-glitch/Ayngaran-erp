@@ -36,6 +36,7 @@ interface ChecklistItem {
 interface OrderPnlRow {
   orderId: number;
   orderNo: string;
+  buyerId?: number;
   buyerPoNumber: string;
   buyerName: string;
   styleNumber: string;
@@ -76,10 +77,12 @@ export function OrderPnlView({
   canApprove,
   isAdmin,
   userRole,
+  activeBuyerId = null,
 }: {
   canApprove: boolean;
   isAdmin: boolean;
   userRole: string;
+  activeBuyerId?: number | null;
 }) {
   const [rows, setRows] = useState<OrderPnlRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -123,6 +126,7 @@ export function OrderPnlView({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return rows.filter((r) => {
+      if (activeBuyerId && r.buyerId && r.buyerId !== activeBuyerId) return false;
       if (filterMode === 'open' && r.status === 'Closed') return false;
       if (filterMode === 'ready' && (r.status === 'Closed' || !r.readyToClose)) return false;
       if (filterMode === 'closed' && r.status !== 'Closed') return false;
@@ -132,7 +136,7 @@ export function OrderPnlView({
       }
       return true;
     });
-  }, [rows, filterMode, search]);
+  }, [rows, activeBuyerId, filterMode, search]);
 
   const kpis = useMemo(() => {
     const totalRevenue = filtered.reduce((s, r) => s + (r.shippedRevenueInr > 0 ? r.shippedRevenueInr : r.confirmedRevenueInr), 0);

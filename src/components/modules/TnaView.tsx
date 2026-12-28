@@ -29,6 +29,7 @@ import {
 
 interface OrderOption {
   id: number;
+  buyerId?: number;
   orderNo: string;
   styleNumber: string;
   buyerPoNumber?: string;
@@ -40,6 +41,7 @@ interface OrderOption {
 interface TnaTask {
   id: number;
   orderId: number;
+  buyerId?: number | null;
   orderNo: string;
   buyerName: string;
   styleNumber: string;
@@ -64,10 +66,12 @@ export function TnaView({
   canCreate,
   canEdit,
   canDelete,
+  activeBuyerId,
 }: {
   canCreate: boolean;
   canEdit: boolean;
   canDelete: boolean;
+  activeBuyerId?: number | null;
 }) {
   const [tasks, setTasks] = useState<TnaTask[]>([]);
   const [orders, setOrders] = useState<OrderOption[]>([]);
@@ -140,24 +144,48 @@ export function TnaView({
     void loadAll();
   }, []);
 
+  const visibleOrders = useMemo(() => {
+    if (!activeBuyerId) return orders;
+    return orders.filter((o) => Number(o.buyerId) === activeBuyerId);
+  }, [orders, activeBuyerId]);
+
+  const visibleOrderIds = useMemo(() => new Set(visibleOrders.map((o) => o.id)), [visibleOrders]);
+
+  useEffect(() => {
+    if (activeBuyerId) {
+      setFilterOrderId((cur) => (cur && visibleOrderIds.has(Number(cur)) ? cur : ''));
+      setGenOrderId((cur) => {
+        if (cur && visibleOrderIds.has(Number(cur))) return cur;
+        return visibleOrders[0] ? String(visibleOrders[0].id) : '';
+      });
+    } else if (!genOrderId && orders.length > 0) {
+      setGenOrderId(String(orders[0].id));
+    }
+  }, [activeBuyerId, visibleOrders, visibleOrderIds, orders, genOrderId]);
+
+  const scopedTasks = useMemo(() => {
+    if (!activeBuyerId) return tasks;
+    return tasks.filter((t) => Number(t.buyerId) === activeBuyerId || visibleOrderIds.has(t.orderId));
+  }, [tasks, activeBuyerId, visibleOrderIds]);
+
   const filtered = useMemo(() => {
-    return tasks.filter((t) => {
+    return scopedTasks.filter((t) => {
       if (filterOrderId && String(t.orderId) !== filterOrderId) return false;
       if (filterDept && t.department !== filterDept) return false;
       if (filterStatus && t.status !== filterStatus) return false;
       if (overdueOnly && !t.isOverdue) return false;
       return true;
     });
-  }, [tasks, filterOrderId, filterDept, filterStatus, overdueOnly]);
+  }, [scopedTasks, filterOrderId, filterDept, filterStatus, overdueOnly]);
 
   const kpis = useMemo(() => {
-    const scope = filterOrderId ? tasks.filter((t) => String(t.orderId) === filterOrderId) : tasks;
+    const scope = filterOrderId ? scopedTasks.filter((t) => String(t.orderId) === filterOrderId) : scopedTasks;
     const total = scope.length;
     const completed = scope.filter((t) => t.status === 'Completed').length;
     const inProgress = scope.filter((t) => t.status === 'In Progress').length;
     const overdue = scope.filter((t) => t.isOverdue).length;
     return { total, completed, inProgress, overdue };
-  }, [tasks, filterOrderId]);
+  }, [scopedTasks, filterOrderId]);
 
   async function handleGenerate(orderIdNum: number, replace = false) {
     setGenerating(true);
@@ -215,7 +243,7 @@ export function TnaView({
   }
 
   function openAddModal() {
-    const preOrder = orders.find((o) => String(o.id) === (filterOrderId || genOrderId)) || orders[0];
+    const preOrder = visibleOrders.find((o) => String(o.id) === (filterOrderId || genOrderId)) || visibleOrders[0];
     setEditing(null);
     setForm({
       orderId: preOrder ? String(preOrder.id) : '',
@@ -362,7 +390,7 @@ export function TnaView({
                 className={selectClass}
               >
                 <option value="">Choose an order...</option>
-                {orders.map((o) => (
+                {visibleOrders.map((o) => (
                   <option key={o.id} value={o.id}>
                     {o.orderNo} · {o.styleNumber}{o.buyerName ? ` (${o.buyerName})` : ''}
                   </option>
@@ -384,7 +412,7 @@ export function TnaView({
         <div className="flex flex-wrap items-center gap-3">
           <select value={filterOrderId} onChange={(e) => setFilterOrderId(e.target.value)} className={`${selectClass} w-auto min-w-[200px]`}>
             <option value="">All Orders</option>
-            {orders.map((o) => (
+            {visibleOrders.map((o) => (
               <option key={o.id} value={o.id}>
                 {o.orderNo} · {o.styleNumber}
               </option>
@@ -557,7 +585,7 @@ export function TnaView({
                 className={selectClass}
               >
                 <option value="">Select order...</option>
-                {orders.map((o) => (
+                {visibleOrders.map((o) => (
                   <option key={o.id} value={o.id}>{o.orderNo} · {o.styleNumber}</option>
                 ))}
               </select>

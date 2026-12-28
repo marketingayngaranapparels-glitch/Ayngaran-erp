@@ -247,6 +247,8 @@ export function DashboardView({
                 ['costing', 'Costing'],
                 ['budget', 'Budget Fixing'],
                 ['purchasing', 'Purchase Orders'],
+                ['suppliers', 'Suppliers'],
+                ['jobwork', 'Job Work'],
                 ['buyers', 'Buyer Profile'],
               ] as const
             ).map(([mod, label]) => (

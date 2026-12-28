@@ -704,7 +704,13 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
       db.select().from(productionLogs),
       db.select().from(shipments),
       db.select().from(financeTransactions),
-      db.select().from(costingSheets),
+      db
+        .select({
+          id: costingSheets.id,
+          orderId: costingSheets.orderId,
+          costPerGarment: costingSheets.costPerGarment,
+        })
+        .from(costingSheets),
       db.select().from(qualityInspections),
     ]);
 
@@ -968,7 +974,15 @@ app.get('/api/onhand-buyer-status', requireAuth, async (req: AuthRequest, res) =
     ] = await Promise.all([
       db.select().from(buyers).orderBy(buyers.companyName),
       db.select().from(orders).orderBy(desc(orders.createdAt)),
-      db.select().from(costingSheets),
+      db
+        .select({
+          id: costingSheets.id,
+          orderId: costingSheets.orderId,
+          versionNo: costingSheets.versionNo,
+          status: costingSheets.status,
+          profitMarginPct: costingSheets.profitMarginPct,
+        })
+        .from(costingSheets),
       db.select().from(samples),
       db.select().from(trimsApprovals),
       db.select().from(inventoryTransactions),
@@ -1782,7 +1796,12 @@ app.get('/api/suppliers', requireAuth, async (req: AuthRequest, res) => {
   try {
     const canBank = canAccessSupplierBank(req.erpUser?.role);
     const categoryQuery = typeof req.query.category === 'string' ? req.query.category.trim() : '';
-    const [rows, supplierDocs] = await Promise.all([
+    const buyerIdParam = req.query.buyerId ? Number(req.query.buyerId) : null;
+    const requestedBuyerId =
+      buyerIdParam && Number.isInteger(buyerIdParam) && buyerIdParam > 0 ? buyerIdParam : null;
+    const scopedBuyerIds = getScopedBuyerIds(req);
+
+    const [rows, supplierDocs, allPos, allJw, allOrds, allBuyers] = await Promise.all([
       categoryQuery && categoryQuery !== 'All'
         ? db.select().from(suppliers).where(eq(suppliers.category, categoryQuery)).orderBy(desc(suppliers.id))
         : db.select().from(suppliers).orderBy(desc(suppliers.id)),
@@ -1798,7 +1817,50 @@ app.get('/api/suppliers', requireAuth, async (req: AuthRequest, res) => {
         .from(ocrDocuments)
         .where(eq(ocrDocuments.postedModule, 'suppliers'))
         .orderBy(desc(ocrDocuments.id)),
+      db
+        .select({
+          id: purchaseOrders.id,
+          supplierId: purchaseOrders.supplierId,
+          orderId: purchaseOrders.orderId,
+          totalAmount: purchaseOrders.totalAmount,
+          currency: purchaseOrders.currency,
+          status: purchaseOrders.status,
+        })
+        .from(purchaseOrders),
+      db
+        .select({
+          id: jobWorkChallans.id,
+          supplierId: jobWorkChallans.supplierId,
+          orderId: jobWorkChallans.orderId,
+          amount: jobWorkChallans.amount,
+          status: jobWorkChallans.status,
+        })
+        .from(jobWorkChallans),
+      db
+        .select({
+          id: orders.id,
+          buyerId: orders.buyerId,
+          orderNo: orders.orderNo,
+          styleNumber: orders.styleNumber,
+        })
+        .from(orders),
+      db
+        .select({
+          id: buyers.id,
+          buyerCode: buyers.buyerCode,
+          companyName: buyers.companyName,
+        })
+        .from(buyers),
     ]);
+
+    const orderMap = new Map(allOrds.map((o) => [o.id, o]));
+    const buyerMap = new Map(allBuyers.map((b) => [b.id, b]));
+    const canSeeOrder = (orderId: number | null) => {
+      if (scopedBuyerIds === null) return true;
+      if (!orderId) return false;
+      const ord = orderMap.get(orderId);
+      return Boolean(ord && scopedBuyerIds.includes(ord.buyerId));
+    };
 
     const docByCode = new Map<string, { id: number; fileName: string; mimeType: string; status: string; createdAt: Date }>();
     for (const d of supplierDocs) {
@@ -1819,8 +1881,41 @@ app.get('/api/suppliers', requireAuth, async (req: AuthRequest, res) => {
       }
     }
 
-    res.json(
-      rows.map((r) => ({
+    const enriched = rows.map((r) => {
+      const supPos = allPos.filter((p) => p.supplierId === r.id && canSeeOrder(p.orderId));
+      const supJw = allJw.filter((j) => j.supplierId === r.id && canSeeOrder(j.orderId));
+      const linkedOrderIds = new Set<number>();
+      const linkedBuyerMap = new Map<number, { id: number; buyerCode: string; companyName: string }>();
+
+      for (const p of supPos) {
+        if (p.orderId) {
+          linkedOrderIds.add(p.orderId);
+          const ord = orderMap.get(p.orderId);
+          const b = ord ? buyerMap.get(ord.buyerId) : undefined;
+          if (b) linkedBuyerMap.set(b.id, b);
+        }
+      }
+      for (const j of supJw) {
+        if (j.orderId) {
+          linkedOrderIds.add(j.orderId);
+          const ord = orderMap.get(j.orderId);
+          const b = ord ? buyerMap.get(ord.buyerId) : undefined;
+          if (b) linkedBuyerMap.set(b.id, b);
+        }
+      }
+
+      const activePos = supPos.filter((p) => p.status !== 'Cancelled' && p.status !== 'Cost Rejected');
+      const openPosCount = activePos.filter(
+        (p) => !['GRN Received', 'Invoiced', 'Paid', 'Closed'].includes(p.status),
+      ).length;
+      const totalPoValueInr = Number(
+        activePos.reduce((s, p) => s + toInr(p.totalAmount || 0, p.currency), 0).toFixed(0),
+      );
+      const jobWorkValueInr = Number(
+        supJw.reduce((s, j) => s + Number(j.amount || 0), 0).toFixed(0),
+      );
+
+      return {
         ...r,
         panNumber: canBank ? r.panNumber : r.panNumber ? 'Restricted' : '',
         bankName: canBank ? r.bankName : r.bankName ? 'Restricted' : '',
@@ -1829,10 +1924,207 @@ app.get('/api/suppliers', requireAuth, async (req: AuthRequest, res) => {
         bankRestricted: !canBank,
         subCategories: parseSubCategories(r.subCategories),
         latestDoc: docByCode.get(r.supplierCode) ?? null,
-      })),
+        linkedBuyers: Array.from(linkedBuyerMap.values()),
+        linkedOrdersCount: linkedOrderIds.size,
+        totalPosCount: activePos.length,
+        openPosCount,
+        totalPoValueInr,
+        jobWorkCount: supJw.length,
+        jobWorkValueInr,
+      };
+    });
+
+    res.json(
+      requestedBuyerId
+        ? enriched.filter((s) => s.linkedBuyers.some((b) => b.id === requestedBuyerId))
+        : enriched,
     );
   } catch (err) {
     sendError(res, err, 'Failed to fetch suppliers.');
+  }
+});
+
+// Full cross-module mapping for a single supplier: linked buyers, orders, purchase orders & job work challans
+app.get('/api/suppliers/:id/details', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid supplier ID.' });
+      return;
+    }
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    const [supRows, pos, challans, allOrders, allBuyers] = await Promise.all([
+      db.select().from(suppliers).where(eq(suppliers.id, id)).limit(1),
+      db.select().from(purchaseOrders).where(eq(purchaseOrders.supplierId, id)).orderBy(desc(purchaseOrders.id)),
+      db.select().from(jobWorkChallans).where(eq(jobWorkChallans.supplierId, id)).orderBy(desc(jobWorkChallans.id)),
+      db
+        .select({
+          id: orders.id,
+          buyerId: orders.buyerId,
+          orderNo: orders.orderNo,
+          buyerPoNumber: orders.buyerPoNumber,
+          styleNumber: orders.styleNumber,
+          orderQty: orders.orderQty,
+          status: orders.status,
+          deliveryDate: orders.deliveryDate,
+        })
+        .from(orders),
+      db
+        .select({
+          id: buyers.id,
+          buyerCode: buyers.buyerCode,
+          companyName: buyers.companyName,
+          merchandiserName: buyers.merchandiserName,
+        })
+        .from(buyers),
+    ]);
+
+    const supplier = supRows[0];
+    if (!supplier) {
+      res.status(404).json({ error: 'Supplier not found.' });
+      return;
+    }
+
+    const orderMap = new Map(allOrders.map((o) => [o.id, o]));
+    const buyerMap = new Map(allBuyers.map((b) => [b.id, b]));
+    const allowOrder = (orderId: number | null) => {
+      if (scopedBuyerIds === null) return true;
+      if (!orderId) return false;
+      const ord = orderMap.get(orderId);
+      return Boolean(ord && scopedBuyerIds.includes(ord.buyerId));
+    };
+
+    const linkedOrderIds = new Set<number>();
+    const linkedBuyerMap = new Map<
+      number,
+      { id: number; buyerCode: string; companyName: string; merchandiserName: string; poCount: number; jobWorkCount: number; totalInr: number }
+    >();
+
+    const formattedPos = pos
+      .filter((p) => allowOrder(p.orderId))
+      .map((p) => {
+        const ord = p.orderId ? orderMap.get(p.orderId) : undefined;
+        const b = ord ? buyerMap.get(ord.buyerId) : undefined;
+        const amtInr = p.status !== 'Cancelled' && p.status !== 'Cost Rejected' ? toInr(p.totalAmount || 0, p.currency) : 0;
+        if (ord) linkedOrderIds.add(ord.id);
+        if (b) {
+          const cur = linkedBuyerMap.get(b.id) ?? {
+            ...b,
+            poCount: 0,
+            jobWorkCount: 0,
+            totalInr: 0,
+          };
+          cur.poCount += 1;
+          cur.totalInr += amtInr;
+          linkedBuyerMap.set(b.id, cur);
+        }
+        return {
+          id: p.id,
+          poNumber: p.poNumber,
+          orderId: p.orderId,
+          orderNo: ord?.orderNo ?? '',
+          buyerPoNumber: ord?.buyerPoNumber ?? '',
+          buyerId: b?.id ?? null,
+          buyerCode: b?.buyerCode ?? '',
+          buyerName: b?.companyName ?? '',
+          styleNumber: ord?.styleNumber ?? '',
+          category: p.category,
+          expectedDelivery: p.expectedDelivery || '',
+          currency: p.currency,
+          totalAmount: p.totalAmount,
+          totalInr: Math.round(amtInr),
+          status: p.status,
+          createdAt: p.createdAt,
+        };
+      });
+
+    const formattedChallans = challans
+      .filter((j) => allowOrder(j.orderId))
+      .map((j) => {
+        const ord = j.orderId ? orderMap.get(j.orderId) : undefined;
+        const b = ord ? buyerMap.get(ord.buyerId) : undefined;
+        if (ord) linkedOrderIds.add(ord.id);
+        if (b) {
+          const cur = linkedBuyerMap.get(b.id) ?? {
+            ...b,
+            poCount: 0,
+            jobWorkCount: 0,
+            totalInr: 0,
+          };
+          cur.jobWorkCount += 1;
+          cur.totalInr += Number(j.amount || 0);
+          linkedBuyerMap.set(b.id, cur);
+        }
+        return {
+          id: j.id,
+          challanNo: j.challanNo,
+          challanDate: j.challanDate,
+          orderId: j.orderId,
+          orderNo: ord?.orderNo ?? '',
+          buyerId: b?.id ?? null,
+          buyerCode: b?.buyerCode ?? '',
+          buyerName: b?.companyName ?? '',
+          styleNumber: j.styleNumber || ord?.styleNumber || '',
+          processName: j.processName,
+          outwardWeightKg: j.outwardWeightKg,
+          returnWeightKg: j.returnWeightKg,
+          ratePerKg: j.ratePerKg,
+          amount: j.amount,
+          status: j.status,
+        };
+      });
+
+    const linkedOrders = Array.from(linkedOrderIds)
+      .map((oid) => {
+        const ord = orderMap.get(oid);
+        if (!ord) return null;
+        const b = buyerMap.get(ord.buyerId);
+        return {
+          id: ord.id,
+          orderNo: ord.orderNo,
+          buyerPoNumber: ord.buyerPoNumber,
+          styleNumber: ord.styleNumber,
+          buyerId: ord.buyerId,
+          buyerCode: b?.buyerCode ?? '',
+          buyerName: b?.companyName ?? '',
+          orderQty: ord.orderQty,
+          deliveryDate: ord.deliveryDate,
+          status: ord.status,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    const totalPoValueInr = Math.round(
+      formattedPos
+        .filter((p) => p.status !== 'Cancelled' && p.status !== 'Cost Rejected')
+        .reduce((s, p) => s + p.totalInr, 0),
+    );
+    const totalJobWorkInr = Math.round(
+      formattedChallans.reduce((s, j) => s + Number(j.amount || 0), 0),
+    );
+
+    res.json({
+      supplierId: supplier.id,
+      linkedBuyers: Array.from(linkedBuyerMap.values()).map((b) => ({ ...b, totalInr: Math.round(b.totalInr) })),
+      linkedOrders,
+      purchaseOrders: formattedPos,
+      jobWorkChallans: formattedChallans,
+      summary: {
+        buyersCount: linkedBuyerMap.size,
+        ordersCount: linkedOrders.length,
+        poCount: formattedPos.length,
+        openPoCount: formattedPos.filter(
+          (p) => !['Cancelled', 'Cost Rejected', 'GRN Received', 'Invoiced', 'Paid', 'Closed'].includes(p.status),
+        ).length,
+        jobWorkCount: formattedChallans.length,
+        totalPoValueInr,
+        totalJobWorkInr,
+        grandTotalInr: totalPoValueInr + totalJobWorkInr,
+      },
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to load supplier mapping details.');
   }
 });
 
@@ -3895,7 +4187,7 @@ app.get('/api/supplier-portal/overview', requireAuth, async (req: AuthRequest, r
   }
   try {
     const scopedSupplier = getScopedSupplierId(req);
-    const [confirmedRows, allOrders, allBuyers, allSuppliers, supplierPos] = await Promise.all([
+    const [confirmedRows, allOrders, allBuyers, allSuppliers, supplierPos, supplierJw] = await Promise.all([
       db
         .select()
         .from(costingSheets)
@@ -3915,6 +4207,7 @@ app.get('/api/supplier-portal/overview', requireAuth, async (req: AuthRequest, r
           supplierCode: suppliers.supplierCode,
           companyName: suppliers.companyName,
           category: suppliers.category,
+          subCategories: suppliers.subCategories,
           city: suppliers.city,
         })
         .from(suppliers),
@@ -3927,11 +4220,20 @@ app.get('/api/supplier-portal/overview', requireAuth, async (req: AuthRequest, r
               .where(eq(purchaseOrders.supplierId, scopedSupplier as number))
               .orderBy(desc(purchaseOrders.id))
         : db.select().from(purchaseOrders).orderBy(desc(purchaseOrders.id)),
+      isSupplier
+        ? scopedSupplier === 'none'
+          ? Promise.resolve([])
+          : db
+              .select()
+              .from(jobWorkChallans)
+              .where(eq(jobWorkChallans.supplierId, scopedSupplier as number))
+              .orderBy(desc(jobWorkChallans.id))
+        : db.select().from(jobWorkChallans).orderBy(desc(jobWorkChallans.id)),
     ]);
 
     const orderMap = new Map(allOrders.map((o) => [o.id, o]));
     const buyerMap = new Map(allBuyers.map((b) => [b.id, b]));
-    const supplierMap = new Map(allSuppliers.map((s) => [s.id, s]));
+    const supplierMap = new Map(allSuppliers.map((s) => [s.id, { ...s, subCategories: parseSubCategories(s.subCategories) }]));
 
     // Redact all internal factory profitability fields (margin, O/H, commission, rej+sample, selling price, buyer FOB).
     const confirmedCostings = confirmedRows.map((r) => {
@@ -3940,10 +4242,10 @@ app.get('/api/supplier-portal/overview', requireAuth, async (req: AuthRequest, r
       const buyer = resolvedBuyerId ? buyerMap.get(resolvedBuyerId) : undefined;
       const tpl = parseCostingTemplateJson(r.templateJson);
       const calc = tpl ? computeCostingTemplate(tpl) : null;
-      const fabricItems = safeJsonParse<Array<Record<string, unknown>>>(r.fabricItemsJson, []);
-      const trimsItems = safeJsonParse<Array<Record<string, unknown>>>(r.trimsItemsJson, []);
+      const fabricItems = tpl ? [] : safeJsonParse<Array<Record<string, unknown>>>(r.fabricItemsJson, []);
+      const trimsItems = tpl ? [] : safeJsonParse<Array<Record<string, unknown>>>(r.trimsItemsJson, []);
       const printingItems = safeJsonParse<Array<Record<string, unknown>>>(r.printingItemsJson, []);
-      const manufacturingItems = safeJsonParse<Array<Record<string, unknown>>>(r.manufacturingItemsJson, []);
+      const manufacturingItems = tpl ? [] : safeJsonParse<Array<Record<string, unknown>>>(r.manufacturingItemsJson, []);
 
       return {
         id: r.id,
@@ -4018,8 +4320,6 @@ app.get('/api/supplier-portal/overview', requireAuth, async (req: AuthRequest, r
         cadImage2DataUrl: r.cadImage2DataUrl,
         cadImage3Name: r.cadImage3Name,
         cadImage3DataUrl: r.cadImage3DataUrl,
-        cadImage4Name: r.cadImage4Name,
-        cadImage4DataUrl: r.cadImage4DataUrl,
         techpackName: r.techpackName,
         techpackDataUrl: r.techpackDataUrl,
         techpackAttachmentId: r.techpackAttachmentId,
@@ -4040,37 +4340,93 @@ app.get('/api/supplier-portal/overview', requireAuth, async (req: AuthRequest, r
           po.costApprovalStatus !== 'Rejected',
       )
       .map((po) => {
-      const ord = po.orderId ? orderMap.get(po.orderId) : undefined;
+        const ord = po.orderId ? orderMap.get(po.orderId) : undefined;
+        const buyer = ord ? buyerMap.get(ord.buyerId) : undefined;
+        const sup = supplierMap.get(po.supplierId);
+        return {
+          id: po.id,
+          poNumber: po.poNumber,
+          poDate: po.createdAt ? new Date(po.createdAt).toISOString().slice(0, 10) : '',
+          supplierId: po.supplierId,
+          supplierName: sup?.companyName ?? '—',
+          buyerId: buyer?.id ?? null,
+          buyerCode: buyer?.buyerCode ?? '',
+          buyerName: buyer?.companyName ?? '',
+          orderId: po.orderId,
+          orderNo: ord?.orderNo ?? '',
+          buyerPoNumber: ord?.buyerPoNumber ?? '',
+          styleNumber: ord?.styleNumber ?? '',
+          category: po.category,
+          deliveryDate: po.expectedDelivery || '',
+          currency: po.currency,
+          subtotal: po.subtotal,
+          totalAmount: po.totalAmount,
+          status: po.status,
+          itemsJson: po.itemsJson,
+          terms: po.notes || '',
+        };
+      });
+
+    const formattedJobWork = supplierJw.map((j) => {
+      const ord = j.orderId ? orderMap.get(j.orderId) : undefined;
       const buyer = ord ? buyerMap.get(ord.buyerId) : undefined;
-      const sup = supplierMap.get(po.supplierId);
+      const sup = supplierMap.get(j.supplierId);
       return {
-        id: po.id,
-        poNumber: po.poNumber,
-        poDate: po.createdAt ? new Date(po.createdAt).toISOString().slice(0, 10) : '',
-        supplierId: po.supplierId,
+        id: j.id,
+        challanNo: j.challanNo,
+        challanDate: j.challanDate,
+        supplierId: j.supplierId,
         supplierName: sup?.companyName ?? '—',
-        orderId: po.orderId,
-        orderNo: ord?.orderNo ?? '',
+        buyerId: buyer?.id ?? null,
+        buyerCode: buyer?.buyerCode ?? '',
         buyerName: buyer?.companyName ?? '',
-        styleNumber: ord?.styleNumber ?? '',
-        category: po.category,
-        deliveryDate: po.expectedDelivery || '',
-        currency: po.currency,
-        subtotal: po.subtotal,
-        totalAmount: po.totalAmount,
-        status: po.status,
-        itemsJson: po.itemsJson,
-        terms: po.notes || '',
+        orderId: j.orderId,
+        orderNo: ord?.orderNo ?? '',
+        buyerPoNumber: ord?.buyerPoNumber ?? '',
+        styleNumber: j.styleNumber || ord?.styleNumber || '',
+        processName: j.processName,
+        lotNumber: j.lotNumber,
+        materialDesc: j.materialDesc,
+        outwardWeightKg: j.outwardWeightKg,
+        returnWeightKg: j.returnWeightKg,
+        acceptedWeightKg: j.acceptedWeightKg,
+        rejectedWeightKg: j.rejectedWeightKg,
+        ratePerKg: j.ratePerKg,
+        amount: j.amount,
+        status: j.status,
+        remarks: j.remarks,
       };
     });
+
+    const linkedBuyerMap = new Map<number, { id: number; buyerCode: string; companyName: string }>();
+    for (const c of confirmedCostings) {
+      if (c.buyerId) {
+        const b = buyerMap.get(c.buyerId);
+        if (b) linkedBuyerMap.set(b.id, b);
+      }
+    }
+    for (const p of formattedPos) {
+      if (p.buyerId) {
+        const b = buyerMap.get(p.buyerId);
+        if (b) linkedBuyerMap.set(b.id, b);
+      }
+    }
+    for (const j of formattedJobWork) {
+      if (j.buyerId) {
+        const b = buyerMap.get(j.buyerId);
+        if (b) linkedBuyerMap.set(b.id, b);
+      }
+    }
 
     res.json({
       supplierProfile:
         isSupplier && typeof scopedSupplier === 'number'
           ? supplierMap.get(scopedSupplier) ?? null
           : null,
+      linkedBuyers: Array.from(linkedBuyerMap.values()),
       confirmedCostings,
       purchaseOrders: formattedPos,
+      jobWorkChallans: formattedJobWork,
     });
   } catch (err) {
     sendError(res, err, 'Failed to load Supplier Portal.');
@@ -8043,7 +8399,15 @@ app.get('/api/reports/:type', requireAuth, async (req: AuthRequest, res) => {
       const [allOrds, allBuyers, allCostings, allPos, allFin, allJw] = await Promise.all([
         db.select().from(orders).orderBy(desc(orders.id)),
         db.select({ id: buyers.id, companyName: buyers.companyName }).from(buyers),
-        db.select().from(costingSheets),
+        db
+          .select({
+            id: costingSheets.id,
+            orderId: costingSheets.orderId,
+            versionNo: costingSheets.versionNo,
+            costPerGarment: costingSheets.costPerGarment,
+            currency: costingSheets.currency,
+          })
+          .from(costingSheets),
         db.select().from(purchaseOrders),
         db.select().from(financeTransactions),
         db.select().from(jobWorkChallans),
@@ -8359,6 +8723,11 @@ function addDaysIso(baseIso: string, days: number): string {
 app.get('/api/tna', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    if (scopedBuyerIds !== null && scopedBuyerIds.length === 0) {
+      res.json([]);
+      return;
+    }
     const orderIdFilter = req.query.orderId ? Number(req.query.orderId) : null;
     const [tasks, allOrders, allBuyers] = await Promise.all([
       orderIdFilter && Number.isInteger(orderIdFilter)
@@ -8370,21 +8739,29 @@ app.get('/api/tna', requireAuth, async (req: AuthRequest, res) => {
     const orderMap = new Map(allOrders.map((o) => [o.id, o]));
     const buyerMap = new Map(allBuyers.map((b) => [b.id, b]));
     const today = new Date().toISOString().slice(0, 10);
+    const allowedSet = scopedBuyerIds !== null ? new Set(scopedBuyerIds) : null;
     res.json(
-      tasks.map((t) => {
-        const ord = orderMap.get(t.orderId);
-        const buyer = ord ? buyerMap.get(ord.buyerId) : undefined;
-        const isOverdue =
-          t.status !== 'Completed' &&
-          Boolean(t.plannedEnd) &&
-          t.plannedEnd < today;
-        return {
-          ...t,
-          orderNo: ord?.orderNo ?? '',
-          buyerName: buyer?.companyName ?? '',
-          isOverdue,
-        };
-      }),
+      tasks
+        .filter((t) => {
+          if (!allowedSet) return true;
+          const ord = orderMap.get(t.orderId);
+          return Boolean(ord && allowedSet.has(ord.buyerId));
+        })
+        .map((t) => {
+          const ord = orderMap.get(t.orderId);
+          const buyer = ord ? buyerMap.get(ord.buyerId) : undefined;
+          const isOverdue =
+            t.status !== 'Completed' &&
+            Boolean(t.plannedEnd) &&
+            t.plannedEnd < today;
+          return {
+            ...t,
+            buyerId: ord?.buyerId ?? null,
+            orderNo: ord?.orderNo ?? '',
+            buyerName: buyer?.companyName ?? '',
+            isOverdue,
+          };
+        }),
     );
   } catch (err) {
     sendError(res, err, 'Failed to fetch T&A tasks.');
@@ -8538,27 +8915,41 @@ function computeJobWorkMetrics(row: {
 app.get('/api/job-work', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    if (scopedBuyerIds !== null && scopedBuyerIds.length === 0) {
+      res.json([]);
+      return;
+    }
     const [rows, allOrders, allSuppliers] = await Promise.all([
       db.select().from(jobWorkChallans).orderBy(desc(jobWorkChallans.id)),
-      db.select({ id: orders.id, orderNo: orders.orderNo, styleNumber: orders.styleNumber }).from(orders),
+      db.select({ id: orders.id, buyerId: orders.buyerId, orderNo: orders.orderNo, styleNumber: orders.styleNumber }).from(orders),
       db.select({ id: suppliers.id, companyName: suppliers.companyName, gstNumber: suppliers.gstNumber, address: suppliers.address, city: suppliers.city }).from(suppliers),
     ]);
     const ordMap = new Map(allOrders.map((o) => [o.id, o]));
     const supMap = new Map(allSuppliers.map((s) => [s.id, s]));
+    const allowedSet = scopedBuyerIds !== null ? new Set(scopedBuyerIds) : null;
     res.json(
-      rows.map((r) => {
-        const metrics = computeJobWorkMetrics(r);
-        const ord = r.orderId ? ordMap.get(r.orderId) : undefined;
-        const sup = supMap.get(r.supplierId);
-        return {
-          ...r,
-          ...metrics,
-          orderNo: ord?.orderNo ?? '',
-          supplierName: sup?.companyName ?? '',
-          supplierGst: sup?.gstNumber ?? '',
-          supplierCity: sup?.city ?? '',
-        };
-      }),
+      rows
+        .filter((r) => {
+          if (!allowedSet) return true;
+          if (!r.orderId) return false;
+          const ord = ordMap.get(r.orderId);
+          return Boolean(ord && allowedSet.has(ord.buyerId));
+        })
+        .map((r) => {
+          const metrics = computeJobWorkMetrics(r);
+          const ord = r.orderId ? ordMap.get(r.orderId) : undefined;
+          const sup = supMap.get(r.supplierId);
+          return {
+            ...r,
+            ...metrics,
+            buyerId: ord?.buyerId ?? null,
+            orderNo: ord?.orderNo ?? '',
+            supplierName: sup?.companyName ?? '',
+            supplierGst: sup?.gstNumber ?? '',
+            supplierCity: sup?.city ?? '',
+          };
+        }),
     );
   } catch (err) {
     sendError(res, err, 'Failed to fetch job work challans.');
@@ -8680,7 +9071,18 @@ async function computeOrderPnlList() {
   const [allOrders, allBuyers, allCostings, allPos, allJw, allFin, allShipments, allQuality, allProd, allClosures] = await Promise.all([
     db.select().from(orders).orderBy(desc(orders.id)),
     db.select().from(buyers),
-    db.select().from(costingSheets).orderBy(desc(costingSheets.id)),
+    db
+      .select({
+        id: costingSheets.id,
+        orderId: costingSheets.orderId,
+        isLocked: costingSheets.isLocked,
+        status: costingSheets.status,
+        totalProductionCost: costingSheets.totalProductionCost,
+        orderQty: costingSheets.orderQty,
+        currency: costingSheets.currency,
+      })
+      .from(costingSheets)
+      .orderBy(desc(costingSheets.id)),
     db.select().from(purchaseOrders),
     db.select().from(jobWorkChallans),
     db.select().from(financeTransactions),
@@ -8760,6 +9162,7 @@ async function computeOrderPnlList() {
     return {
       orderId: ord.id,
       orderNo: ord.orderNo,
+      buyerId: ord.buyerId,
       buyerPoNumber: ord.buyerPoNumber,
       buyerName: buyer?.companyName ?? '',
       styleNumber: ord.styleNumber,
@@ -8793,8 +9196,13 @@ async function computeOrderPnlList() {
 app.get('/api/order-pnl', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
+    const scopedBuyerIds = getScopedBuyerIds(req);
     const list = await computeOrderPnlList();
-    res.json(list);
+    res.json(
+      scopedBuyerIds !== null
+        ? list.filter((row) => scopedBuyerIds.includes(row.buyerId))
+        : list,
+    );
   } catch (err) {
     sendError(res, err, 'Failed to calculate order P&L.');
   }
@@ -8882,8 +9290,15 @@ app.post('/api/orders/:id/reopen', requireAuth, async (req: AuthRequest, res) =>
 app.get('/api/enquiries', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    if (scopedBuyerIds !== null && scopedBuyerIds.length === 0) {
+      res.json([]);
+      return;
+    }
     const [rows, allBuyers, allOrders] = await Promise.all([
-      db.select().from(enquiries).orderBy(desc(enquiries.id)),
+      scopedBuyerIds !== null
+        ? db.select().from(enquiries).where(inArray(enquiries.buyerId, scopedBuyerIds)).orderBy(desc(enquiries.id))
+        : db.select().from(enquiries).orderBy(desc(enquiries.id)),
       db.select({ id: buyers.id, companyName: buyers.companyName, buyerCode: buyers.buyerCode }).from(buyers),
       db.select({ id: orders.id, orderNo: orders.orderNo }).from(orders),
     ]);
@@ -8994,8 +9409,15 @@ app.delete('/api/enquiries/:id', requireAuth, async (req: AuthRequest, res) => {
 app.get('/api/quotations', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    if (scopedBuyerIds !== null && scopedBuyerIds.length === 0) {
+      res.json([]);
+      return;
+    }
     const [rows, allBuyers, allEnqs, allOrders] = await Promise.all([
-      db.select().from(quotations).orderBy(desc(quotations.id)),
+      scopedBuyerIds !== null
+        ? db.select().from(quotations).where(inArray(quotations.buyerId, scopedBuyerIds)).orderBy(desc(quotations.id))
+        : db.select().from(quotations).orderBy(desc(quotations.id)),
       db.select({ id: buyers.id, companyName: buyers.companyName }).from(buyers),
       db.select({ id: enquiries.id, enquiryNo: enquiries.enquiryNo }).from(enquiries),
       db.select({ id: orders.id, orderNo: orders.orderNo }).from(orders),
@@ -9508,7 +9930,18 @@ app.get('/api/alerts/overview', requireAuth, async (req: AuthRequest, res) => {
       db.select().from(samples),
       db.select().from(jobWorkChallans),
       db.select().from(inventoryItems),
-      db.select().from(costingSheets),
+      db
+        .select({
+          id: costingSheets.id,
+          styleNumber: costingSheets.styleNumber,
+          versionNo: costingSheets.versionNo,
+          orderId: costingSheets.orderId,
+          currency: costingSheets.currency,
+          sellingPrice: costingSheets.sellingPrice,
+          status: costingSheets.status,
+          isLocked: costingSheets.isLocked,
+        })
+        .from(costingSheets),
       db.select().from(purchaseOrders),
       db.select({ id: orders.id, orderNo: orders.orderNo, styleNumber: orders.styleNumber, deliveryDate: orders.deliveryDate, status: orders.status }).from(orders),
       db.select().from(financeTransactions),

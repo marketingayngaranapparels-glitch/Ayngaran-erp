@@ -90,11 +90,13 @@ export function CommercialView({
   canEdit,
   canApprove,
   canDelete,
+  activeBuyerId,
 }: {
   canCreate: boolean;
   canEdit: boolean;
   canApprove: boolean;
   canDelete: boolean;
+  activeBuyerId?: number | null;
 }) {
   const [tab, setTab] = useState<'enquiries' | 'quotations'>('enquiries');
   const [enquiries, setEnquiries] = useState<Enquiry[]>([]);
@@ -178,17 +180,31 @@ export function CommercialView({
     void loadAll();
   }, []);
 
+  const visibleBuyers = useMemo(
+    () => (activeBuyerId ? buyers.filter((b) => b.id === activeBuyerId) : buyers),
+    [buyers, activeBuyerId],
+  );
+  const visibleEnquiries = useMemo(
+    () => (activeBuyerId ? enquiries.filter((e) => Number(e.buyerId) === activeBuyerId) : enquiries),
+    [enquiries, activeBuyerId],
+  );
+  const visibleQuotations = useMemo(
+    () => (activeBuyerId ? quotations.filter((q) => Number(q.buyerId) === activeBuyerId) : quotations),
+    [quotations, activeBuyerId],
+  );
+
   const kpis = useMemo(() => ({
-    openEnq: enquiries.filter((e) => e.status === 'Open').length,
-    totalEnq: enquiries.length,
-    pendingQtn: quotations.filter((q) => ['Draft', 'Pending Approval', 'Negotiation'].includes(q.status)).length,
-    wonOrders: quotations.filter((q) => Boolean(q.convertedOrderId)).length,
-  }), [enquiries, quotations]);
+    openEnq: visibleEnquiries.filter((e) => e.status === 'Open').length,
+    totalEnq: visibleEnquiries.length,
+    pendingQtn: visibleQuotations.filter((q) => ['Draft', 'Pending Approval', 'Negotiation'].includes(q.status)).length,
+    wonOrders: visibleQuotations.filter((q) => Boolean(q.convertedOrderId)).length,
+  }), [visibleEnquiries, visibleQuotations]);
 
   function openNewEnq() {
+    const defaultBuyer = activeBuyerId ? visibleBuyers[0] : buyers[0];
     setEditEnq(null);
     setEnqForm({
-      buyerId: buyers[0] ? String(buyers[0].id) : '',
+      buyerId: defaultBuyer ? String(defaultBuyer.id) : activeBuyerId ? String(activeBuyerId) : '',
       enquiryDate: new Date().toISOString().slice(0, 10),
       styleRef: '',
       category: 'Knitwear',
@@ -200,7 +216,7 @@ export function CommercialView({
       sampleReq: '',
       qty: '1000',
       targetPrice: '',
-      currency: buyers[0]?.currency || 'USD',
+      currency: defaultBuyer?.currency || 'USD',
       targetDeliveryDate: '',
       followUpNotes: '',
       status: 'Open',
@@ -232,9 +248,10 @@ export function CommercialView({
   }
 
   function openNewQtnFromEnq(enq?: Enquiry) {
+    const defaultBuyer = activeBuyerId ? visibleBuyers[0] : buyers[0];
     setEditQtn(null);
     setQtnForm({
-      buyerId: enq ? String(enq.buyerId) : buyers[0] ? String(buyers[0].id) : '',
+      buyerId: enq ? String(enq.buyerId) : defaultBuyer ? String(defaultBuyer.id) : activeBuyerId ? String(activeBuyerId) : '',
       enquiryId: enq ? String(enq.id) : '',
       styleNumber: enq?.styleRef || '',
       description: enq?.description || '',
@@ -378,8 +395,8 @@ export function CommercialView({
               type="button"
               onClick={() =>
                 tab === 'enquiries'
-                  ? exportToCsv('ayngaran-enquiries.csv', enquiries as unknown as Array<Record<string, unknown>>)
-                  : exportToCsv('ayngaran-quotations.csv', quotations as unknown as Array<Record<string, unknown>>)
+                  ? exportToCsv('ayngaran-enquiries.csv', visibleEnquiries as unknown as Array<Record<string, unknown>>)
+                  : exportToCsv('ayngaran-quotations.csv', visibleQuotations as unknown as Array<Record<string, unknown>>)
               }
               className={btnSecondary}
             >
@@ -416,14 +433,14 @@ export function CommercialView({
             onClick={() => setTab('enquiries')}
             className={`px-4 py-2 text-xs font-semibold border-b-2 cursor-pointer ${tab === 'enquiries' ? 'border-[#0F766E] text-[#0F223D]' : 'border-transparent text-slate-500'}`}
           >
-            Buyer Enquiries ({enquiries.length})
+            Buyer Enquiries ({visibleEnquiries.length})
           </button>
           <button
             type="button"
             onClick={() => setTab('quotations')}
             className={`px-4 py-2 text-xs font-semibold border-b-2 cursor-pointer ${tab === 'quotations' ? 'border-[#0F766E] text-[#0F223D]' : 'border-transparent text-slate-500'}`}
           >
-            Quotations ({quotations.length})
+            Quotations ({visibleQuotations.length})
           </button>
         </div>
         <button type="button" onClick={() => void loadAll()} className="text-xs text-slate-500 hover:text-[#0F223D] inline-flex items-center gap-1 cursor-pointer pb-1.5">
@@ -435,7 +452,7 @@ export function CommercialView({
         {loading ? (
           <div className="p-10 text-center text-sm text-slate-500">Loading commercial pipeline...</div>
         ) : tab === 'enquiries' ? (
-          enquiries.length === 0 ? (
+          visibleEnquiries.length === 0 ? (
             <div className="p-6"><EmptyState title="No buyer enquiries yet" description="Register a new buyer enquiry to begin quoting and order conversion." /></div>
           ) : (
             <div className="overflow-x-auto">
@@ -452,7 +469,7 @@ export function CommercialView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {enquiries.map((e) => (
+                  {visibleEnquiries.map((e) => (
                     <tr key={e.id} className="hover:bg-slate-50/70">
                       <td className="px-3 py-2.5 whitespace-nowrap">
                         <div className="font-semibold text-[#0F223D]">{e.enquiryNo}</div>
@@ -496,7 +513,7 @@ export function CommercialView({
               </table>
             </div>
           )
-        ) : quotations.length === 0 ? (
+        ) : visibleQuotations.length === 0 ? (
           <div className="p-6"><EmptyState title="No quotations yet" description="Create a quotation from an enquiry or directly for a buyer." /></div>
         ) : (
           <div className="overflow-x-auto">
@@ -514,7 +531,7 @@ export function CommercialView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {quotations.map((q) => (
+                {visibleQuotations.map((q) => (
                   <tr key={q.id} className="hover:bg-slate-50/70">
                     <td className="px-3 py-2.5 whitespace-nowrap">
                       <div className="font-semibold text-[#0F223D]">{q.quotationNo}</div>
@@ -600,7 +617,7 @@ export function CommercialView({
             <FormField label="Buyer" required>
               <select required value={enqForm.buyerId} onChange={(e) => setEnqForm((f) => ({ ...f, buyerId: e.target.value }))} className={selectClass}>
                 <option value="">Select buyer...</option>
-                {buyers.map((b) => <option key={b.id} value={b.id}>{b.companyName}</option>)}
+                {visibleBuyers.map((b) => <option key={b.id} value={b.id}>{b.companyName}</option>)}
               </select>
             </FormField>
             <FormField label="Enquiry Date" required>
@@ -661,7 +678,7 @@ export function CommercialView({
             <FormField label="Buyer" required>
               <select required value={qtnForm.buyerId} onChange={(e) => setQtnForm((f) => ({ ...f, buyerId: e.target.value }))} className={selectClass}>
                 <option value="">Select buyer...</option>
-                {buyers.map((b) => <option key={b.id} value={b.id}>{b.companyName}</option>)}
+                {visibleBuyers.map((b) => <option key={b.id} value={b.id}>{b.companyName}</option>)}
               </select>
             </FormField>
             <FormField label="Style Number" required>

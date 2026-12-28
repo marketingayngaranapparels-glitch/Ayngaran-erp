@@ -280,7 +280,14 @@ export default function App() {
         />
       )}
       {activeModule === 'suppliers' && (
-        <SuppliersView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
+        <SuppliersView
+          canCreate={p.canCreate}
+          canEdit={p.canEdit}
+          canDelete={p.canDelete}
+          activeBuyerId={activeBuyerId}
+          onSelectActiveBuyer={(buyerId, jumpToModule) => selectActiveBuyer(buyerId, jumpToModule as NavModuleKey | undefined)}
+          onNavigate={(k) => setActiveModule(k as NavModuleKey)}
+        />
       )}
       {activeModule === 'orders' && (
         <OrdersView
@@ -332,10 +339,20 @@ export default function App() {
         <InventoryWorkspaceView mode="inventory" canCreate={p.canCreate} canEdit={p.canEdit} canApprove={p.canApprove} canDelete={p.canDelete} />
       )}
       {activeModule === 'sampling' && (
-        <SamplingView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
+        <SamplingView
+          canCreate={p.canCreate}
+          canEdit={p.canEdit}
+          canDelete={p.canDelete}
+          activeBuyerId={activeBuyerId}
+        />
       )}
       {activeModule === 'tna' && (
-        <TnaView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
+        <TnaView
+          canCreate={p.canCreate}
+          canEdit={p.canEdit}
+          canDelete={p.canDelete}
+          activeBuyerId={activeBuyerId}
+        />
       )}
       {activeModule === 'purchasing' && (
         <PurchasingView
@@ -348,7 +365,12 @@ export default function App() {
         />
       )}
       {activeModule === 'jobwork' && (
-        <JobWorkView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
+        <JobWorkView
+          canCreate={p.canCreate}
+          canEdit={p.canEdit}
+          canDelete={p.canDelete}
+          activeBuyerId={activeBuyerId}
+        />
       )}
       {activeModule === 'production' && (
         <ProductionView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
@@ -367,6 +389,7 @@ export default function App() {
           canApprove={p.canApprove}
           isAdmin={erpUser.role === 'Managing Director'}
           userRole={erpUser.role}
+          activeBuyerId={activeBuyerId}
         />
       )}
       {activeModule === 'hr' && (
@@ -381,6 +404,7 @@ export default function App() {
           canEdit={p.canEdit}
           canApprove={p.canApprove}
           canDelete={p.canDelete}
+          activeBuyerId={activeBuyerId}
         />
       )}
       {activeModule === 'qr' && (

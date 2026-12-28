@@ -130,10 +130,12 @@ export function ErpLayout({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const canSwitchBuyer = !isBuyerLocked && user.role !== 'Buyer' && Boolean(onSelectActiveBuyer) && buyers.length > 0;
   const quickBuyerTabDefs: Array<{ key: NavModuleKey; label: string }> = [
+    { key: 'onhand', label: 'Status' },
     { key: 'orders', label: 'PO / Orders' },
     { key: 'costing', label: 'Costing' },
     { key: 'budget', label: 'Budget Fixing' },
     { key: 'purchasing', label: 'Purchase Orders' },
+    { key: 'suppliers', label: 'Suppliers' },
     { key: 'buyers', label: 'Buyer Profile' },
   ];
   const quickBuyerTabs = quickBuyerTabDefs.filter(

@@ -30,7 +30,14 @@ interface SupplierProfile {
   supplierCode: string;
   companyName: string;
   category: string;
+  subCategories?: string[];
   city: string;
+}
+
+interface LinkedBuyerItem {
+  id: number;
+  buyerCode: string;
+  companyName: string;
 }
 
 interface ConfirmedCosting {
@@ -97,9 +104,12 @@ interface SupplierPo {
   poDate: string;
   supplierId: number;
   supplierName: string;
+  buyerId?: number | null;
+  buyerCode?: string;
+  buyerName: string;
   orderId: number | null;
   orderNo: string;
-  buyerName: string;
+  buyerPoNumber?: string;
   styleNumber: string;
   category: string;
   deliveryDate: string;
@@ -109,6 +119,32 @@ interface SupplierPo {
   status: string;
   itemsJson: string;
   terms: string;
+}
+
+interface SupplierJobWork {
+  id: number;
+  challanNo: string;
+  challanDate: string;
+  supplierId: number;
+  supplierName: string;
+  buyerId?: number | null;
+  buyerCode?: string;
+  buyerName: string;
+  orderId: number | null;
+  orderNo: string;
+  buyerPoNumber?: string;
+  styleNumber: string;
+  processName: string;
+  lotNumber: string;
+  materialDesc: string;
+  outwardWeightKg: number;
+  returnWeightKg: number;
+  acceptedWeightKg: number;
+  rejectedWeightKg: number;
+  ratePerKg: number;
+  amount: number;
+  status: string;
+  remarks: string;
 }
 
 interface PoLineItem {
@@ -150,10 +186,12 @@ export function SupplierPortalView({
 }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [tab, setTab] = useState<'costings' | 'pos'>('costings');
+  const [tab, setTab] = useState<'costings' | 'pos' | 'jobwork'>('costings');
   const [profile, setProfile] = useState<SupplierProfile | null>(null);
+  const [linkedBuyers, setLinkedBuyers] = useState<LinkedBuyerItem[]>([]);
   const [costings, setCostings] = useState<ConfirmedCosting[]>([]);
   const [pos, setPos] = useState<SupplierPo[]>([]);
+  const [jobWork, setJobWork] = useState<SupplierJobWork[]>([]);
 
   const [buyerFilter, setBuyerFilter] = useState<string>('ALL');
   const [orderFilter, setOrderFilter] = useState<string>('ALL');
@@ -175,8 +213,10 @@ export function SupplierPortalView({
         return;
       }
       setProfile(json.supplierProfile ?? null);
+      setLinkedBuyers(Array.isArray(json.linkedBuyers) ? json.linkedBuyers : []);
       setCostings(Array.isArray(json.confirmedCostings) ? json.confirmedCostings : []);
       setPos(Array.isArray(json.purchaseOrders) ? json.purchaseOrders : []);
+      setJobWork(Array.isArray(json.jobWorkChallans) ? json.jobWorkChallans : []);
     } catch {
       setError('Unable to reach the server. Please try again.');
     } finally {
@@ -190,25 +230,44 @@ export function SupplierPortalView({
 
   const buyerOptions = useMemo(() => {
     const map = new Map<string, string>();
+    for (const b of linkedBuyers) {
+      map.set(String(b.id), b.companyName);
+    }
     for (const c of costings) {
       const key = c.buyerId ? String(c.buyerId) : 'UNLINKED';
       if (!map.has(key)) {
         map.set(key, c.buyerId ? c.buyerName : 'General Confirmed Styles');
       }
     }
+    for (const p of pos) {
+      if (p.buyerId && !map.has(String(p.buyerId))) {
+        map.set(String(p.buyerId), p.buyerName || `Buyer #${p.buyerId}`);
+      }
+    }
+    for (const j of jobWork) {
+      if (j.buyerId && !map.has(String(j.buyerId))) {
+        map.set(String(j.buyerId), j.buyerName || `Buyer #${j.buyerId}`);
+      }
+    }
     return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
-  }, [costings]);
+  }, [linkedBuyers, costings, pos, jobWork]);
 
   const orderOptions = useMemo(() => {
     const seen = new Map<string, string>();
     for (const c of costings) {
       if (buyerFilter !== 'ALL' && (c.buyerId ? String(c.buyerId) : 'UNLINKED') !== buyerFilter) continue;
-      if (c.orderId) {
-        seen.set(String(c.orderId), `${c.orderNo} · ${c.styleNumber}`);
-      }
+      if (c.orderId) seen.set(String(c.orderId), `${c.orderNo} · ${c.styleNumber}`);
+    }
+    for (const p of pos) {
+      if (buyerFilter !== 'ALL' && String(p.buyerId ?? 'UNLINKED') !== buyerFilter) continue;
+      if (p.orderId) seen.set(String(p.orderId), `${p.orderNo} · ${p.styleNumber}`);
+    }
+    for (const j of jobWork) {
+      if (buyerFilter !== 'ALL' && String(j.buyerId ?? 'UNLINKED') !== buyerFilter) continue;
+      if (j.orderId) seen.set(String(j.orderId), `${j.orderNo} · ${j.styleNumber}`);
     }
     return Array.from(seen.entries()).map(([id, label]) => ({ id, label }));
-  }, [costings, buyerFilter]);
+  }, [costings, pos, jobWork, buyerFilter]);
 
   const filteredCostings = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -226,15 +285,34 @@ export function SupplierPortalView({
 
   const filteredPos = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return pos;
     return pos.filter((p) => {
-      const hay = `${p.poNumber} ${p.orderNo} ${p.buyerName} ${p.styleNumber} ${p.category} ${p.status}`.toLowerCase();
-      return hay.includes(q);
+      const bKey = p.buyerId ? String(p.buyerId) : 'UNLINKED';
+      if (buyerFilter !== 'ALL' && bKey !== buyerFilter) return false;
+      if (orderFilter !== 'ALL' && String(p.orderId ?? '') !== orderFilter) return false;
+      if (q) {
+        const hay = `${p.poNumber} ${p.orderNo} ${p.buyerPoNumber || ''} ${p.buyerName} ${p.styleNumber} ${p.category} ${p.status}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
     });
-  }, [pos, search]);
+  }, [pos, buyerFilter, orderFilter, search]);
+
+  const filteredJobWork = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return jobWork.filter((j) => {
+      const bKey = j.buyerId ? String(j.buyerId) : 'UNLINKED';
+      if (buyerFilter !== 'ALL' && bKey !== buyerFilter) return false;
+      if (orderFilter !== 'ALL' && String(j.orderId ?? '') !== orderFilter) return false;
+      if (q) {
+        const hay = `${j.challanNo} ${j.orderNo} ${j.buyerPoNumber || ''} ${j.buyerName} ${j.styleNumber} ${j.processName} ${j.status}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [jobWork, buyerFilter, orderFilter, search]);
 
   const totalApprovedBudgetInr = filteredCostings.reduce((s, c) => s + (c.productionBudgetCapInr || 0), 0);
-  const openPosCount = pos.filter((p) => p.status !== 'Paid' && p.status !== 'Cancelled').length;
+  const openPosCount = filteredPos.filter((p) => p.status !== 'Paid' && p.status !== 'Cancelled').length;
 
   function openCadOrTech(doc: PreviewDoc) {
     setZoom(100);
@@ -298,7 +376,7 @@ export function SupplierPortalView({
               Only final Admin-approved production specifications and rate caps are displayed here. Internal factory margins and buyer pricing are hidden.
             </p>
           </div>
-          <div className="flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg text-xs">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg text-xs">
             <button
               type="button"
               onClick={() => setTab('costings')}
@@ -306,7 +384,7 @@ export function SupplierPortalView({
                 tab === 'costings' ? 'bg-[#0F223D] text-white' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <CheckCircle2 className="w-3.5 h-3.5" /> Confirmed Costings ({costings.length})
+              <CheckCircle2 className="w-3.5 h-3.5" /> Confirmed Costings ({filteredCostings.length})
             </button>
             <button
               type="button"
@@ -315,7 +393,16 @@ export function SupplierPortalView({
                 tab === 'pos' ? 'bg-[#0F223D] text-white' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <ShoppingBag className="w-3.5 h-3.5" /> My Purchase Orders ({pos.length})
+              <ShoppingBag className="w-3.5 h-3.5" /> My POs ({filteredPos.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('jobwork')}
+              className={`px-3 py-1.5 rounded-md font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                tab === 'jobwork' ? 'bg-[#0F223D] text-white' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ClipboardList className="w-3.5 h-3.5" /> Job Work ({filteredJobWork.length})
             </button>
           </div>
         </div>
@@ -333,12 +420,15 @@ export function SupplierPortalView({
             </div>
           </div>
           <div className="bg-white border border-slate-200 rounded-lg p-4">
-            <div className="text-xs text-slate-500">My Total POs</div>
-            <div className="mt-1 font-mono text-2xl font-semibold text-[#0F223D] tabular-nums">{pos.length}</div>
+            <div className="text-xs text-slate-500">Linked POs / Open</div>
+            <div className="mt-1 font-mono text-2xl font-semibold text-[#0F223D] tabular-nums">
+              {filteredPos.length}
+              <span className="text-xs font-normal text-amber-700 ml-1.5">({openPosCount} open)</span>
+            </div>
           </div>
           <div className="bg-white border border-slate-200 rounded-lg p-4">
-            <div className="text-xs text-slate-500">Open / Active POs</div>
-            <div className="mt-1 font-mono text-2xl font-semibold text-amber-700 tabular-nums">{openPosCount}</div>
+            <div className="text-xs text-slate-500">Job Work Challans</div>
+            <div className="mt-1 font-mono text-2xl font-semibold text-[#0F223D] tabular-nums">{filteredJobWork.length}</div>
           </div>
         </div>
 
@@ -354,37 +444,39 @@ export function SupplierPortalView({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={tab === 'costings' ? 'Search buyer, order no, PO or style…' : 'Search PO number, order or category…'}
+              placeholder={
+                tab === 'costings'
+                  ? 'Search buyer, order no, PO or style…'
+                  : tab === 'pos'
+                    ? 'Search PO number, buyer, order or category…'
+                    : 'Search challan no, buyer, order, style or process…'
+              }
               className="w-full h-9 pl-8 pr-3 rounded-md border border-slate-200 text-xs bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25"
             />
           </div>
-          {tab === 'costings' && (
-            <>
-              <select
-                value={buyerFilter}
-                onChange={(e) => {
-                  setBuyerFilter(e.target.value);
-                  setOrderFilter('ALL');
-                }}
-                className="h-9 px-3 rounded-md border border-slate-200 text-xs bg-white text-slate-800"
-              >
-                <option value="ALL">All Buyers</option>
-                {buyerOptions.map((b) => (
-                  <option key={b.id} value={b.id}>{b.name}</option>
-                ))}
-              </select>
-              <select
-                value={orderFilter}
-                onChange={(e) => setOrderFilter(e.target.value)}
-                className="h-9 px-3 rounded-md border border-slate-200 text-xs bg-white text-slate-800"
-              >
-                <option value="ALL">All Orders</option>
-                {orderOptions.map((o) => (
-                  <option key={o.id} value={o.id}>{o.label}</option>
-                ))}
-              </select>
-            </>
-          )}
+          <select
+            value={buyerFilter}
+            onChange={(e) => {
+              setBuyerFilter(e.target.value);
+              setOrderFilter('ALL');
+            }}
+            className="h-9 px-3 rounded-md border border-slate-200 text-xs bg-white text-slate-800"
+          >
+            <option value="ALL">All Linked Buyers ({buyerOptions.length})</option>
+            {buyerOptions.map((b) => (
+              <option key={b.id} value={b.id}>{b.name}</option>
+            ))}
+          </select>
+          <select
+            value={orderFilter}
+            onChange={(e) => setOrderFilter(e.target.value)}
+            className="h-9 px-3 rounded-md border border-slate-200 text-xs bg-white text-slate-800"
+          >
+            <option value="ALL">All Orders ({orderOptions.length})</option>
+            {orderOptions.map((o) => (
+              <option key={o.id} value={o.id}>{o.label}</option>
+            ))}
+          </select>
         </div>
 
         {/* Loading State */}
@@ -580,7 +672,7 @@ export function SupplierPortalView({
               </div>
             </div>
           </div>
-        ) : (
+        ) : tab === 'pos' ? (
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -600,7 +692,7 @@ export function SupplierPortalView({
                     <tr>
                       <td colSpan={7} className="px-6 py-12 text-center text-xs text-slate-500">
                         <ClipboardList className="w-6 h-6 text-slate-300 mx-auto mb-2" />
-                        No purchase orders have been issued to your supplier account yet.
+                        No purchase orders match your filter yet.
                       </td>
                     </tr>
                   ) : (
@@ -637,6 +729,65 @@ export function SupplierPortalView({
                         </tr>
                       );
                     })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-slate-50 text-xs font-medium text-slate-500 border-b border-slate-200">
+                  <tr>
+                    <th className="px-4 py-2.5 text-left">Challan No / Date</th>
+                    <th className="px-4 py-2.5 text-left">Buyer / Order / Style</th>
+                    <th className="px-4 py-2.5 text-left">Process / Material</th>
+                    <th className="px-4 py-2.5 text-right">Outward / Return (kg)</th>
+                    <th className="px-4 py-2.5 text-right">Rate / kg</th>
+                    <th className="px-4 py-2.5 text-right">Amount</th>
+                    <th className="px-4 py-2.5 text-left">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredJobWork.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-6 py-12 text-center text-xs text-slate-500">
+                        <ClipboardList className="w-6 h-6 text-slate-300 mx-auto mb-2" />
+                        No job work challans are mapped to this filter yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredJobWork.map((j) => (
+                      <tr key={j.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <div className="font-mono text-xs font-semibold text-[#0F223D]">{j.challanNo}</div>
+                          <div className="text-[11px] text-slate-500">{j.challanDate || '—'}</div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="text-xs font-medium text-slate-900">{j.buyerName || '—'}</div>
+                          <div className="font-mono text-[11px] text-[#0F766E]">
+                            {j.orderNo ? `${j.orderNo} · ${j.styleNumber}` : j.styleNumber || 'General'}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-slate-700">
+                          <div className="font-semibold">{j.processName}</div>
+                          {j.materialDesc && <div className="text-[11px] text-slate-500">{j.materialDesc}</div>}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                          {formatNumber(j.outwardWeightKg, 1)} / {formatNumber(j.returnWeightKg, 1)} kg
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                          {formatCurrency(j.ratePerKg, 'INR')}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono text-xs font-semibold text-[#0F223D] tabular-nums whitespace-nowrap">
+                          {formatCurrency(j.amount, 'INR')}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <StatusText status={j.status} />
+                        </td>
+                      </tr>
+                    ))
                   )}
                 </tbody>
               </table>

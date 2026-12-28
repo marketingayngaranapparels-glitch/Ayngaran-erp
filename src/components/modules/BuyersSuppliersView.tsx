@@ -84,6 +84,82 @@ interface Supplier {
   rating: number;
   isActive: boolean;
   latestDoc?: SupplierLatestDoc | null;
+  linkedBuyers?: Array<{ id: number; buyerCode: string; companyName: string }>;
+  linkedOrdersCount?: number;
+  totalPosCount?: number;
+  openPosCount?: number;
+  totalPoValueInr?: number;
+  jobWorkCount?: number;
+  jobWorkValueInr?: number;
+}
+
+interface SupplierDetailsPayload {
+  supplierId: number;
+  linkedBuyers: Array<{
+    id: number;
+    buyerCode: string;
+    companyName: string;
+    merchandiserName: string;
+    poCount: number;
+    jobWorkCount: number;
+    totalInr: number;
+  }>;
+  linkedOrders: Array<{
+    id: number;
+    orderNo: string;
+    buyerPoNumber: string;
+    styleNumber: string;
+    buyerId: number;
+    buyerCode: string;
+    buyerName: string;
+    orderQty: number;
+    deliveryDate: string;
+    status: string;
+  }>;
+  purchaseOrders: Array<{
+    id: number;
+    poNumber: string;
+    orderId: number | null;
+    orderNo: string;
+    buyerPoNumber: string;
+    buyerId: number | null;
+    buyerCode: string;
+    buyerName: string;
+    styleNumber: string;
+    category: string;
+    expectedDelivery: string;
+    currency: string;
+    totalAmount: number;
+    totalInr: number;
+    status: string;
+  }>;
+  jobWorkChallans: Array<{
+    id: number;
+    challanNo: string;
+    challanDate: string;
+    orderId: number | null;
+    orderNo: string;
+    buyerId: number | null;
+    buyerCode: string;
+    buyerName: string;
+    styleNumber: string;
+    processName: string;
+    outwardWeightKg: number;
+    returnWeightKg: number;
+    ratePerKg: number;
+    amount: number;
+    status: string;
+  }>;
+  summary: {
+    buyersCount: number;
+    ordersCount: number;
+    poCount: number;
+    openPoCount: number;
+    jobWorkCount: number;
+    totalPoValueInr: number;
+    totalJobWorkInr: number;
+    grandTotalInr: number;
+  };
 }
 
 interface ExtractedSupplierRow {
@@ -784,8 +860,25 @@ export function BuyersView({
   );
 }
 
-export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: boolean; canEdit: boolean; canDelete: boolean }) {
+export function SuppliersView({
+  canCreate,
+  canEdit,
+  canDelete,
+  activeBuyerId = null,
+  onSelectActiveBuyer,
+  onNavigate,
+}: {
+  canCreate: boolean;
+  canEdit: boolean;
+  canDelete: boolean;
+  activeBuyerId?: number | null;
+  onSelectActiveBuyer?: (buyerId: number | null, jumpToModule?: string) => void;
+  onNavigate?: (moduleKey: string) => void;
+}) {
   const [rows, setRows] = useState<Supplier[]>([]);
+  const [buyersList, setBuyersList] = useState<Array<{ id: number; buyerCode: string; companyName: string }>>([]);
+  const [buyerFilter, setBuyerFilter] = useState<string>(activeBuyerId ? String(activeBuyerId) : 'All');
+  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [deptTab, setDeptTab] = useState<'All' | 'Fabric' | 'Trims' | 'Job Work' | 'Other'>('All');
   const [otherDeptFilter, setOtherDeptFilter] = useState('All');
@@ -810,6 +903,8 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
   const [modalError, setModalError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [viewingSupplier, setViewingSupplier] = useState<Supplier | null>(null);
+  const [supplierDetails, setSupplierDetails] = useState<SupplierDetailsPayload | null>(null);
+  const [detailsLoading, setDetailsLoading] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Supplier | null>(null);
   const [deleteLinkedWarning, setDeleteLinkedWarning] = useState('');
   const [deleting, setDeleting] = useState(false);
@@ -821,23 +916,62 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
     };
   }, [docPreview]);
 
+  useEffect(() => {
+    setBuyerFilter(activeBuyerId ? String(activeBuyerId) : 'All');
+  }, [activeBuyerId]);
+
   async function load() {
-    const res = await authFetch('/api/suppliers');
-    if (res.ok) {
-      const data = (await res.json()) as Supplier[];
-      setRows(
-        data.map((s) => ({
-          ...s,
-          subCategories: Array.isArray(s.subCategories) ? s.subCategories : [],
-          latestDoc: s.latestDoc ?? null,
-        })),
-      );
+    setLoading(true);
+    try {
+      const [res, bRes] = await Promise.all([authFetch('/api/suppliers'), authFetch('/api/buyers')]);
+      if (res.ok) {
+        const data = (await res.json()) as Supplier[];
+        setRows(
+          data.map((s) => ({
+            ...s,
+            subCategories: Array.isArray(s.subCategories) ? s.subCategories : [],
+            latestDoc: s.latestDoc ?? null,
+            linkedBuyers: Array.isArray(s.linkedBuyers) ? s.linkedBuyers : [],
+          })),
+        );
+      } else {
+        setError('Unable to load suppliers. Please refresh.');
+      }
+      if (bRes.ok) {
+        const bData = (await bRes.json()) as Array<{ id: number; buyerCode: string; companyName: string }>;
+        if (Array.isArray(bData)) setBuyersList(bData);
+      }
+    } finally {
+      setLoading(false);
     }
   }
 
   useEffect(() => {
     void load();
   }, []);
+
+  useEffect(() => {
+    if (!viewingSupplier) {
+      setSupplierDetails(null);
+      return;
+    }
+    let cancelled = false;
+    setDetailsLoading(true);
+    authFetch(`/api/suppliers/${viewingSupplier.id}/details`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json: SupplierDetailsPayload | null) => {
+        if (!cancelled) setSupplierDetails(json);
+      })
+      .catch(() => {
+        if (!cancelled) setSupplierDetails(null);
+      })
+      .finally(() => {
+        if (!cancelled) setDetailsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewingSupplier?.id]);
 
   function openNew(defaultDept?: string) {
     const cat =
@@ -1328,6 +1462,10 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
     }
     if (statusFilter === 'Active' && !s.isActive) return false;
     if (statusFilter === 'Inactive' && s.isActive) return false;
+    if (buyerFilter !== 'All') {
+      const targetId = Number(buyerFilter);
+      if (!(s.linkedBuyers ?? []).some((b) => b.id === targetId)) return false;
+    }
     const q = search.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -1335,6 +1473,9 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
       s.supplierCode.toLowerCase().includes(q) ||
       s.gstNumber.toLowerCase().includes(q) ||
       s.category.toLowerCase().includes(q) ||
+      (s.linkedBuyers ?? []).some(
+        (b) => b.companyName.toLowerCase().includes(q) || b.buyerCode.toLowerCase().includes(q),
+      ) ||
       (s.subCategories ?? []).some((x) => x.toLowerCase().includes(q))
     );
   });
@@ -1552,6 +1693,28 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
           </select>
         )}
         <select
+          value={buyerFilter}
+          onChange={(e) => setBuyerFilter(e.target.value)}
+          className={`${selectClass} w-52`}
+          aria-label="Filter suppliers by linked buyer"
+        >
+          <option value="All">All Suppliers (Any Buyer)</option>
+          {buyersList.map((b) => (
+            <option key={b.id} value={String(b.id)}>
+              Mapped to: {b.companyName} ({b.buyerCode})
+            </option>
+          ))}
+        </select>
+        {buyerFilter !== 'All' && (
+          <button
+            type="button"
+            onClick={() => setBuyerFilter('All')}
+            className="text-xs font-medium text-[#0F766E] hover:underline cursor-pointer whitespace-nowrap"
+          >
+            Show all vendors
+          </button>
+        )}
+        <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value as 'All' | 'Active' | 'Inactive')}
           className={`${selectClass} w-40`}
@@ -1565,7 +1728,12 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
 
       {/* Suppliers Table */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        {filtered.length === 0 ? (
+        {loading ? (
+          <div className="py-12 flex items-center justify-center gap-2 text-xs text-slate-500">
+            <Loader2 className="w-4 h-4 animate-spin text-[#0F766E]" />
+            Loading suppliers &amp; buyer mappings...
+          </div>
+        ) : filtered.length === 0 ? (
           <EmptyState
             title={
               deptTab === 'All'
@@ -1595,6 +1763,7 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
                   <th className="px-4 py-2.5 text-left">Code</th>
                   <th className="px-4 py-2.5 text-left">Supplier</th>
                   <th className="px-4 py-2.5 text-left">Department &amp; Processes / Items</th>
+                  <th className="px-4 py-2.5 text-left">Mapped Buyers / POs</th>
                   <th className="px-4 py-2.5 text-left">Contact</th>
                   <th className="px-4 py-2.5 text-left">GST Number</th>
                   <th className="px-4 py-2.5 text-left">Terms</th>
@@ -1634,6 +1803,32 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
                           </div>
                         ) : (
                           <div className="text-[11px] text-slate-400 mt-0.5">No items selected</div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-xs">
+                        {(s.linkedBuyers ?? []).length > 0 ? (
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap gap-1">
+                              {(s.linkedBuyers ?? []).map((b) => (
+                                <button
+                                  key={b.id}
+                                  type="button"
+                                  onClick={() => onSelectActiveBuyer?.(b.id, 'onhand')}
+                                  className="px-1.5 py-0.5 rounded bg-teal-50 border border-teal-200 text-[11px] font-semibold text-[#0F766E] hover:bg-[#0F766E] hover:text-white transition-colors cursor-pointer"
+                                  title={`Open ${b.companyName} details`}
+                                >
+                                  {b.buyerCode}
+                                </button>
+                              ))}
+                            </div>
+                            <div className="text-[11px] text-slate-500 font-mono">
+                              {s.totalPosCount ?? 0} PO{(s.totalPosCount ?? 0) === 1 ? '' : 's'}
+                              {(s.jobWorkCount ?? 0) > 0 ? ` · ${s.jobWorkCount} JW` : ''}
+                              {(s.totalPoValueInr ?? 0) > 0 ? ` · ₹${(s.totalPoValueInr ?? 0).toLocaleString('en-IN')}` : ''}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">No POs linked yet</span>
                         )}
                       </td>
                       <td className="px-4 py-3 text-xs">
@@ -2207,9 +2402,9 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
       {/* View Supplier Modal */}
       <Modal
         open={Boolean(viewingSupplier)}
-        title={viewingSupplier ? `Supplier Details — ${viewingSupplier.companyName}` : 'Supplier Details'}
+        title={viewingSupplier ? `Supplier Details & Mapping — ${viewingSupplier.companyName}` : 'Supplier Details'}
         onClose={() => setViewingSupplier(null)}
-        maxWidth="max-w-xl"
+        maxWidth="max-w-3xl"
       >
         {viewingSupplier && (
           <div className="space-y-5">
@@ -2245,6 +2440,174 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
                   { label: 'IFSC Code', value: viewingSupplier.bankIfsc || (viewingSupplier.bankRestricted ? 'Restricted' : ''), mono: true },
                 ]}
               />
+            </div>
+            {/* Cross-Module Buyer / Order / PO / Job Work Mapping */}
+            <div className="border-t border-slate-200 pt-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-[#0F223D]">
+                  Mapped Buyers, Orders, Purchase Orders &amp; Job Work
+                </div>
+                {onNavigate && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewingSupplier(null);
+                        onNavigate('purchasing');
+                      }}
+                      className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                    >
+                      Open Purchasing →
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewingSupplier(null);
+                        onNavigate('jobwork');
+                      }}
+                      className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                    >
+                      Open Job Work →
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {detailsLoading ? (
+                <div className="py-4 flex items-center gap-2 text-xs text-slate-500">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#0F766E]" /> Loading linked buyers, POs &amp; challans...
+                </div>
+              ) : supplierDetails ? (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="bg-slate-50 border border-slate-200 rounded p-2.5">
+                      <div className="text-[11px] text-slate-500">Linked Buyers</div>
+                      <div className="font-mono text-base font-semibold text-[#0F223D]">{supplierDetails.summary.buyersCount}</div>
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded p-2.5">
+                      <div className="text-[11px] text-slate-500">Orders / Styles</div>
+                      <div className="font-mono text-base font-semibold text-[#0F223D]">{supplierDetails.summary.ordersCount}</div>
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded p-2.5">
+                      <div className="text-[11px] text-slate-500">POs (Open)</div>
+                      <div className="font-mono text-base font-semibold text-[#0F766E]">
+                        {supplierDetails.summary.poCount} ({supplierDetails.summary.openPoCount})
+                      </div>
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded p-2.5">
+                      <div className="text-[11px] text-slate-500">Total Mapped Value</div>
+                      <div className="font-mono text-sm font-semibold text-[#0F223D]">
+                        ₹{supplierDetails.summary.grandTotalInr.toLocaleString('en-IN')}
+                      </div>
+                    </div>
+                  </div>
+
+                  {supplierDetails.linkedBuyers.length > 0 && (
+                    <div>
+                      <div className="text-[11px] font-medium text-slate-500 mb-1.5">Linked Buyers (click to open workspace)</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {supplierDetails.linkedBuyers.map((b) => (
+                          <button
+                            key={b.id}
+                            type="button"
+                            onClick={() => {
+                              setViewingSupplier(null);
+                              onSelectActiveBuyer?.(b.id, 'onhand');
+                            }}
+                            className="px-2.5 py-1 rounded bg-teal-50 border border-teal-200 text-xs text-[#0F223D] hover:bg-[#0F766E] hover:text-white transition-colors cursor-pointer"
+                          >
+                            <span className="font-mono font-semibold">{b.buyerCode}</span> · {b.companyName} ({b.poCount} PO / {b.jobWorkCount} JW)
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {supplierDetails.purchaseOrders.length > 0 && (
+                    <div className="border border-slate-200 rounded-md overflow-hidden">
+                      <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-[#0F223D]">
+                        Linked Purchase Orders ({supplierDetails.purchaseOrders.length})
+                      </div>
+                      <div className="overflow-x-auto max-h-48">
+                        <table className="w-full text-xs">
+                          <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                            <tr>
+                              <th className="px-2.5 py-1.5 text-left">PO No</th>
+                              <th className="px-2.5 py-1.5 text-left">Buyer / Order</th>
+                              <th className="px-2.5 py-1.5 text-left">Category</th>
+                              <th className="px-2.5 py-1.5 text-right">Amount</th>
+                              <th className="px-2.5 py-1.5 text-left">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {supplierDetails.purchaseOrders.map((p) => (
+                              <tr key={p.id}>
+                                <td className="px-2.5 py-1.5 font-mono font-semibold text-[#0F223D]">{p.poNumber}</td>
+                                <td className="px-2.5 py-1.5">
+                                  <div>{p.buyerName || '—'}</div>
+                                  <div className="font-mono text-[11px] text-[#0F766E]">
+                                    {p.orderNo ? `${p.orderNo} · ${p.styleNumber}` : 'General'}
+                                  </div>
+                                </td>
+                                <td className="px-2.5 py-1.5">{p.category}</td>
+                                <td className="px-2.5 py-1.5 text-right font-mono">
+                                  {p.currency} {Number(p.totalAmount || 0).toLocaleString('en-IN')}
+                                </td>
+                                <td className="px-2.5 py-1.5"><StatusText status={p.status} /></td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {supplierDetails.jobWorkChallans.length > 0 && (
+                    <div className="border border-slate-200 rounded-md overflow-hidden">
+                      <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-[#0F223D]">
+                        Linked Job Work Challans ({supplierDetails.jobWorkChallans.length})
+                      </div>
+                      <div className="overflow-x-auto max-h-48">
+                        <table className="w-full text-xs">
+                          <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                            <tr>
+                              <th className="px-2.5 py-1.5 text-left">Challan No</th>
+                              <th className="px-2.5 py-1.5 text-left">Buyer / Order</th>
+                              <th className="px-2.5 py-1.5 text-left">Process</th>
+                              <th className="px-2.5 py-1.5 text-right">Amount</th>
+                              <th className="px-2.5 py-1.5 text-left">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {supplierDetails.jobWorkChallans.map((j) => (
+                              <tr key={j.id}>
+                                <td className="px-2.5 py-1.5 font-mono font-semibold text-[#0F223D]">{j.challanNo}</td>
+                                <td className="px-2.5 py-1.5">
+                                  <div>{j.buyerName || '—'}</div>
+                                  <div className="font-mono text-[11px] text-[#0F766E]">
+                                    {j.orderNo ? `${j.orderNo} · ${j.styleNumber}` : j.styleNumber || 'General'}
+                                  </div>
+                                </td>
+                                <td className="px-2.5 py-1.5">{j.processName}</td>
+                                <td className="px-2.5 py-1.5 text-right font-mono">
+                                  ₹{Number(j.amount || 0).toLocaleString('en-IN')}
+                                </td>
+                                <td className="px-2.5 py-1.5"><StatusText status={j.status} /></td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {supplierDetails.purchaseOrders.length === 0 && supplierDetails.jobWorkChallans.length === 0 && (
+                    <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded p-3">
+                      No Purchase Orders or Job Work Challans are issued to this supplier yet. When you create a PO or Job Work Challan linked to a Buyer Order, it will automatically map here.
+                    </p>
+                  )}
+                </div>
+              ) : null}
             </div>
             {viewingSupplier.latestDoc && (
               <div className="border-t border-slate-200 pt-4 flex flex-wrap items-center justify-between gap-2">

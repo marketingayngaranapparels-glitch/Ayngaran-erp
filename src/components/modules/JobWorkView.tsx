@@ -29,6 +29,7 @@ import {
 
 interface OrderOption {
   id: number;
+  buyerId?: number;
   orderNo: string;
   styleNumber: string;
 }
@@ -47,6 +48,7 @@ interface JobWorkRow {
   challanNo: string;
   challanDate: string;
   orderId: number | null;
+  buyerId?: number | null;
   orderNo: string;
   styleNumber: string;
   supplierId: number;
@@ -78,10 +80,12 @@ export function JobWorkView({
   canCreate,
   canEdit,
   canDelete,
+  activeBuyerId,
 }: {
   canCreate: boolean;
   canEdit: boolean;
   canDelete: boolean;
+  activeBuyerId?: number | null;
 }) {
   const [rows, setRows] = useState<JobWorkRow[]>([]);
   const [orders, setOrders] = useState<OrderOption[]>([]);
@@ -146,15 +150,32 @@ export function JobWorkView({
     void loadAll();
   }, []);
 
+  const visibleOrders = useMemo(() => {
+    if (!activeBuyerId) return orders;
+    return orders.filter((o) => Number(o.buyerId) === activeBuyerId);
+  }, [orders, activeBuyerId]);
+
+  const visibleOrderIds = useMemo(() => new Set(visibleOrders.map((o) => o.id)), [visibleOrders]);
+
+  useEffect(() => {
+    if (activeBuyerId) {
+      setFilterOrder((cur) => (cur && visibleOrderIds.has(Number(cur)) ? cur : ''));
+    }
+  }, [activeBuyerId, visibleOrderIds]);
+
   const filtered = useMemo(() => {
     return rows.filter((r) => {
+      if (activeBuyerId) {
+        const matchesBuyer = Number(r.buyerId) === activeBuyerId || (r.orderId ? visibleOrderIds.has(r.orderId) : false);
+        if (!matchesBuyer) return false;
+      }
       if (filterOrder && String(r.orderId || '') !== filterOrder) return false;
       if (filterSupplier && String(r.supplierId) !== filterSupplier) return false;
       if (filterProcess && r.processName !== filterProcess) return false;
       if (filterStatus && r.status !== filterStatus) return false;
       return true;
     });
-  }, [rows, filterOrder, filterSupplier, filterProcess, filterStatus]);
+  }, [rows, activeBuyerId, visibleOrderIds, filterOrder, filterSupplier, filterProcess, filterStatus]);
 
   const kpis = useMemo(() => {
     const outwardKg = filtered.reduce((s, r) => s + Number(r.outwardWeightKg || 0), 0);
@@ -194,8 +215,8 @@ export function JobWorkView({
     setForm({
       challanNo: '',
       challanDate: new Date().toISOString().slice(0, 10),
-      orderId: '',
-      styleNumber: '',
+      orderId: visibleOrders[0] && activeBuyerId ? String(visibleOrders[0].id) : '',
+      styleNumber: visibleOrders[0] && activeBuyerId ? visibleOrders[0].styleNumber : '',
       supplierId: suppliers[0] ? String(suppliers[0].id) : '',
       processName: 'Knitting',
       lotNumber: '',
@@ -346,7 +367,7 @@ export function JobWorkView({
       <div className="bg-white border border-slate-200 rounded-lg p-3.5 flex flex-wrap items-center gap-3">
         <select value={filterOrder} onChange={(e) => setFilterOrder(e.target.value)} className={`${selectClass} w-auto min-w-[180px]`}>
           <option value="">All Orders</option>
-          {orders.map((o) => <option key={o.id} value={o.id}>{o.orderNo} · {o.styleNumber}</option>)}
+          {visibleOrders.map((o) => <option key={o.id} value={o.id}>{o.orderNo} · {o.styleNumber}</option>)}
         </select>
         <select value={filterProcess} onChange={(e) => { setFilterProcess(e.target.value); setFilterSupplier(''); }} className={`${selectClass} w-auto min-w-[140px]`}>
           <option value="">All Processes</option>
@@ -552,7 +573,7 @@ export function JobWorkView({
                 className={selectClass}
               >
                 <option value="">General / Stock</option>
-                {orders.map((o) => <option key={o.id} value={o.id}>{o.orderNo} · {o.styleNumber}</option>)}
+                {visibleOrders.map((o) => <option key={o.id} value={o.id}>{o.orderNo} · {o.styleNumber}</option>)}
               </select>
             </FormField>
 
