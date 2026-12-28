@@ -6,6 +6,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
+import { filterSuppliersByDepartment } from '../../lib/erp-constants.ts';
 import {
   ConfirmDeleteModal,
   EmptyState,
@@ -38,6 +39,8 @@ interface ProcessRateRow {
 interface SupplierOption {
   id: number;
   companyName: string;
+  category?: string;
+  subCategories?: string[];
 }
 
 const PROCESS_SUGGESTIONS = [
@@ -311,8 +314,12 @@ export function ProcessRateCardTab({
             </FormField>
             <FormField label="Supplier (optional)">
               <select value={form.supplierId} onChange={(e) => setForm((f) => ({ ...f, supplierId: e.target.value }))} className={selectClass}>
-                <option value="">Standard / Any Supplier</option>
-                {suppliers.map((s) => <option key={s.id} value={s.id}>{s.companyName}</option>)}
+                <option value="">Standard / Any {form.processName} Supplier</option>
+                {filterSuppliersByDepartment(suppliers, 'Job Work', form.processName, editing ? form.supplierId : null).map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.companyName}{s.category ? ` (${s.category})` : ''}
+                  </option>
+                ))}
               </select>
             </FormField>
             <FormField label="Rate" required>

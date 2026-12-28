@@ -16,6 +16,7 @@ import {
 import { authFetch } from '../../lib/firebase.ts';
 import {
   CURRENCIES,
+  filterSuppliersByDepartment,
   formatCurrency,
   formatNumber,
   ORDER_STATUSES,
@@ -96,6 +97,7 @@ interface SupplierSummary {
   id: number;
   companyName: string;
   category: string;
+  subCategories?: string[];
 }
 
 interface BuyerSummary {
@@ -148,12 +150,16 @@ export function OrdersView({
   canEdit,
   canDelete,
   isBuyer = false,
+  activeBuyerId = null,
+  onSelectActiveBuyer,
   onOpenCosting,
 }: {
   canCreate: boolean;
   canEdit: boolean;
   canDelete: boolean;
   isBuyer?: boolean;
+  activeBuyerId?: number | null;
+  onSelectActiveBuyer?: (buyerId: number | null) => void;
   onOpenCosting?: (buyerId: number, orderId: number) => void;
 }) {
   const [orders, setOrders] = useState<OrderRow[]>([]);
@@ -268,11 +274,21 @@ export function OrdersView({
     setModalError('');
   }
 
+  useEffect(() => {
+    if (activeBuyerId) {
+      setBuyerFilter(String(activeBuyerId));
+    } else {
+      setBuyerFilter('ALL');
+    }
+  }, [activeBuyerId]);
+
   function openNew() {
     resetModalState();
+    const lockedBuyer = activeBuyerId ? buyers.find((b) => b.id === activeBuyerId) : undefined;
+    const defaultBuyer = lockedBuyer ?? buyers[0];
     setForm({
-      buyerId: buyers[0]?.id,
-      currency: buyers[0]?.currency || 'USD',
+      buyerId: defaultBuyer?.id,
+      currency: defaultBuyer?.currency || 'USD',
       gsm: 180,
       category: 'T-Shirt',
       status: 'Confirmed',
@@ -698,8 +714,11 @@ export function OrdersView({
     }
   }
 
-  const filtered = orders.filter((o) => {
-    if (buyerFilter !== 'ALL' && String(o.buyerId) !== buyerFilter) return false;
+  const scopedBuyers = activeBuyerId ? buyers.filter((b) => b.id === activeBuyerId) : buyers;
+  const scopedOrders = activeBuyerId ? orders.filter((o) => o.buyerId === activeBuyerId) : orders;
+
+  const filtered = scopedOrders.filter((o) => {
+    if (!activeBuyerId && buyerFilter !== 'ALL' && String(o.buyerId) !== buyerFilter) return false;
     if (statusFilter !== 'All' && o.status !== statusFilter) return false;
     const q = search.toLowerCase();
     return (
@@ -801,11 +820,14 @@ export function OrdersView({
       )}
 
       <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2.5">
-        {!isBuyer && buyers.length > 0 && (
+        {!isBuyer && !activeBuyerId && buyers.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setBuyerFilter('ALL')}
+              onClick={() => {
+                setBuyerFilter('ALL');
+                onSelectActiveBuyer?.(null);
+              }}
               className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
                 buyerFilter === 'ALL'
                   ? 'bg-[#0F223D] text-white border-[#0F223D]'
@@ -820,7 +842,10 @@ export function OrdersView({
                 <button
                   key={b.id}
                   type="button"
-                  onClick={() => setBuyerFilter(String(b.id))}
+                  onClick={() => {
+                    setBuyerFilter(String(b.id));
+                    onSelectActiveBuyer?.(b.id);
+                  }}
                   className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
                     buyerFilter === String(b.id)
                       ? 'bg-[#0F766E] text-white border-[#0F766E]'
@@ -844,15 +869,19 @@ export function OrdersView({
               className={`${inputClass} pl-9`}
             />
           </div>
-          {!isBuyer && (
+          {!isBuyer && !activeBuyerId && (
             <select
               value={buyerFilter}
-              onChange={(e) => setBuyerFilter(e.target.value)}
+              onChange={(e) => {
+                const v = e.target.value;
+                setBuyerFilter(v);
+                onSelectActiveBuyer?.(v === 'ALL' ? null : Number(v));
+              }}
               className={`${selectClass} w-52`}
               aria-label="Filter orders by buyer"
             >
               <option value="ALL">All buyers</option>
-              {buyers.map((b) => (
+              {scopedBuyers.map((b) => (
                 <option key={b.id} value={String(b.id)}>
                   {b.companyName}
                 </option>
@@ -1132,7 +1161,7 @@ export function OrdersView({
                     }}
                   >
                     <option value="">Select buyer</option>
-                    {buyers.map((b) => (
+                    {scopedBuyers.map((b) => (
                       <option key={b.id} value={b.id}>
                         {b.companyName}
                       </option>
@@ -1153,7 +1182,7 @@ export function OrdersView({
                   onChange={(e) => setForm({ ...form, buyerId: Number(e.target.value) })}
                 >
                   <option value="">Select buyer</option>
-                  {buyers.map((b) => (
+                  {scopedBuyers.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.companyName}
                     </option>
@@ -1796,21 +1825,18 @@ export function OrdersView({
                 value={orderTrimForm.supplierId}
                 onChange={(e) => setOrderTrimForm({ ...orderTrimForm, supplierId: e.target.value })}
               >
-                <option value="">Select supplier</option>
-                {suppliers.filter((s) => s.category === 'Trims').length > 0 && (
-                  <optgroup label="Trims Department">
-                    {suppliers
-                      .filter((s) => s.category === 'Trims')
-                      .map((s) => <option key={s.id} value={String(s.id)}>{s.companyName}</option>)}
-                  </optgroup>
-                )}
-                {suppliers.filter((s) => s.category !== 'Trims').length > 0 && (
-                  <optgroup label="Other Departments">
-                    {suppliers
-                      .filter((s) => s.category !== 'Trims')
-                      .map((s) => <option key={s.id} value={String(s.id)}>{s.companyName} ({s.category})</option>)}
-                  </optgroup>
-                )}
+                {(() => {
+                  const trimSuppliers = filterSuppliersByDepartment(suppliers, 'Trims', undefined, orderTrimForm.supplierId || null);
+                  if (trimSuppliers.length === 0) {
+                    return <option value="">No Trims suppliers added yet</option>;
+                  }
+                  return (
+                    <>
+                      <option value="">Select Trims supplier...</option>
+                      {trimSuppliers.map((s) => <option key={s.id} value={String(s.id)}>{s.companyName}</option>)}
+                    </>
+                  );
+                })()}
               </select>
             </FormField>
           </div>

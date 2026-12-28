@@ -99,6 +99,152 @@ export const SUPPLIER_DEPARTMENTS = [
   'Other',
 ] as const;
 
+export const PO_DEPARTMENTS = [
+  'Fabric',
+  'Trims',
+  'Packing',
+  'Printing',
+  'Embroidery',
+  'Washing',
+  'Job Work',
+  'Other',
+  'General',
+] as const;
+
+export const JOB_WORK_PROCESSES = [
+  'Knitting',
+  'Dyeing',
+  'Heat Setting',
+  'Compacting',
+  'Stenter Finish',
+  'Brushing / Raising',
+  'Washing',
+  'Printing',
+  'Embroidery',
+  'Cutting',
+  'CMT / Stitching',
+  'Ironing',
+  'Checking / QC',
+  'Packing',
+] as const;
+
+export interface SupplierFilterable {
+  id: number;
+  companyName: string;
+  category?: string;
+  subCategories?: string[];
+  isActive?: boolean;
+}
+
+/**
+ * Strictly filters suppliers to ONLY those belonging to the chosen Department / Category
+ * (and optional process hint such as Knitting, Dyeing, Stenter, Printing, etc.).
+ */
+export function filterSuppliersByDepartment<T extends SupplierFilterable>(
+  suppliers: T[],
+  department?: string,
+  processHint?: string,
+  keepSupplierId?: string | number | null,
+): T[] {
+  const dept = String(department || '').trim().toLowerCase();
+  const proc = String(processHint || '').trim().toLowerCase();
+  const keepId = keepSupplierId !== undefined && keepSupplierId !== null && String(keepSupplierId) !== ''
+    ? String(keepSupplierId)
+    : '';
+
+  const matches = suppliers.filter((s) => {
+    const cat = String(s.category || '').trim().toLowerCase();
+    const subs = Array.isArray(s.subCategories)
+      ? s.subCategories.map((x) => String(x || '').toLowerCase())
+      : [];
+
+    if (!dept || dept === 'all' || dept === 'general') {
+      if (!proc || proc === 'all') return true;
+      return (
+        cat.includes(proc) ||
+        subs.some((x) => x.includes(proc) || proc.includes(x)) ||
+        (proc === 'other' && cat === 'job work')
+      );
+    }
+
+    if (dept === 'fabric' || dept === 'raw fabric') {
+      if (cat !== 'fabric') return false;
+      if (!proc || proc === 'all') return true;
+      return subs.length === 0 || subs.some((x) => x.includes(proc) || proc.includes(x));
+    }
+
+    if (dept === 'trims' || dept === 'accessories') {
+      return cat === 'trims';
+    }
+
+    if (dept === 'packing' || dept === 'packing materials') {
+      if (cat === 'packing') return true;
+      if (cat === 'trims' && subs.some((x) => /poly|carton|box|tissue|pack|tape|desiccant/.test(x))) {
+        return true;
+      }
+      return false;
+    }
+
+    if (dept === 'printing') {
+      if (cat === 'printing') return true;
+      if ((cat === 'job work' || cat === 'fabric') && subs.some((x) => /print|rotary|aop/.test(x))) {
+        return true;
+      }
+      return false;
+    }
+
+    if (dept === 'embroidery') {
+      if (cat === 'embroidery') return true;
+      if (cat === 'job work' && subs.some((x) => /emb/.test(x))) return true;
+      return false;
+    }
+
+    if (dept === 'washing') {
+      if (cat === 'washing') return true;
+      if ((cat === 'job work' || cat === 'fabric') && subs.some((x) => /wash|bio|enzyme/.test(x))) {
+        return true;
+      }
+      return false;
+    }
+
+    if (dept === 'job work') {
+      const isJobCat = cat === 'job work';
+      if (!proc || proc === 'all' || proc === 'other') {
+        return isJobCat || cat === 'washing' || cat === 'printing' || cat === 'embroidery';
+      }
+      const key =
+        proc.includes('knit') ? 'knit'
+        : proc.includes('dye') ? 'dye'
+        : proc.includes('heat') ? 'heat'
+        : proc.includes('compact') ? 'comp'
+        : proc.includes('stent') ? 'stent'
+        : proc.includes('brush') ? 'brush'
+        : proc.includes('wash') ? 'wash'
+        : proc.includes('print') ? 'print'
+        : proc.includes('emb') ? 'emb'
+        : proc.includes('cut') ? 'cut'
+        : proc.includes('stitch') || proc.includes('cmt') ? 'cmt'
+        : proc;
+
+      if (cat === 'printing' && key === 'print') return true;
+      if (cat === 'embroidery' && key === 'emb') return true;
+      if (cat === 'washing' && key === 'wash') return true;
+      if (subs.some((x) => x.includes(key))) return true;
+      // Job Work vendors without restricted sub-categories appear under all Job Work processes
+      if (isJobCat && subs.length === 0) return true;
+      return false;
+    }
+
+    return cat === dept;
+  });
+
+  if (keepId && !matches.some((s) => String(s.id) === keepId)) {
+    const kept = suppliers.find((s) => String(s.id) === keepId);
+    if (kept) return [kept, ...matches];
+  }
+  return matches;
+}
+
 export const FABRIC_PROCESSES = [
   'Yarn Purchase',
   'Knitting',

@@ -4,7 +4,7 @@ import express, { type Response } from 'express';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import { and, asc, desc, eq, ilike, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import {
   activityLogs,
@@ -2770,17 +2770,107 @@ function sanitizeBudgetSheetLines(raw: unknown): BudgetSheetLine[] {
   return out;
 }
 
+async function findCostingForOrder(ord: { id: number; buyerId: number; styleNumber: string }) {
+  const exactOrderCostings = await db
+    .select()
+    .from(costingSheets)
+    .where(eq(costingSheets.orderId, ord.id))
+    .orderBy(desc(costingSheets.versionNo), desc(costingSheets.id));
+
+  if (exactOrderCostings.length > 0) {
+    const locked = exactOrderCostings.find((c) => c.status === 'Approved' || c.isLocked) ?? null;
+    return {
+      costing: locked ?? exactOrderCostings[0],
+      matchType: 'order' as const,
+      allOrderCostings: exactOrderCostings,
+    };
+  }
+
+  // Fallback: unlinked costing sheet matching exact SAME buyer + exact SAME style number
+  const normStyle = String(ord.styleNumber || '').trim().toLowerCase();
+  if (normStyle) {
+    const buyerCostings = await db
+      .select()
+      .from(costingSheets)
+      .where(and(eq(costingSheets.buyerId, ord.buyerId), isNull(costingSheets.orderId)))
+      .orderBy(desc(costingSheets.versionNo), desc(costingSheets.id));
+    const matched = buyerCostings.filter(
+      (c) => String(c.styleNumber || '').trim().toLowerCase() === normStyle,
+    );
+    if (matched.length > 0) {
+      const locked = matched.find((c) => c.status === 'Approved' || c.isLocked) ?? null;
+      return {
+        costing: locked ?? matched[0],
+        matchType: 'buyer_style' as const,
+        allOrderCostings: matched,
+      };
+    }
+  }
+
+  return {
+    costing: null,
+    matchType: 'none' as const,
+    allOrderCostings: [],
+  };
+}
+
+async function syncDraftBudgetFromCosting(
+  orderId: number,
+  costingRow: typeof costingSheets.$inferSelect,
+  updatedBy: string,
+  overwriteUnlockedDraft = false,
+) {
+  const [ordRows, existingRows] = await Promise.all([
+    db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
+    db.select().from(orderBudgetSheets).where(eq(orderBudgetSheets.orderId, orderId)).limit(1),
+  ]);
+  const ord = ordRows[0];
+  if (!ord) return;
+  const existing = existingRows[0] ?? null;
+
+  // NEVER overwrite an already-locked custom Fixed Budget Sheet automatically.
+  if (existing && (existing.isLocked || existing.status === 'Fixed')) return;
+  if (existing && !overwriteUnlockedDraft) return;
+
+  const fx = toInr(1, costingRow.currency);
+  const refData = buildBudgetSheetRefLines(costingRow, ord.orderQty || 0, fx);
+  if (!refData.lines.length) return;
+  const totalBudgetInr = Number(refData.lines.reduce((s, l) => s + l.fixedBudgetInr, 0).toFixed(2));
+  const sourceCostingRev = `Rev v${costingRow.versionNo}`;
+
+  if (existing) {
+    await db
+      .update(orderBudgetSheets)
+      .set({
+        sourceCostingId: costingRow.id,
+        sourceCostingRev,
+        linesJson: JSON.stringify(refData.lines),
+        totalBudgetInr,
+        updatedBy,
+        updatedAt: new Date(),
+      })
+      .where(eq(orderBudgetSheets.id, existing.id));
+  } else {
+    await db.insert(orderBudgetSheets).values({
+      orderId,
+      sourceCostingId: costingRow.id,
+      sourceCostingRev,
+      linesJson: JSON.stringify(refData.lines),
+      totalBudgetInr,
+      status: 'Draft',
+      isLocked: false,
+      remarks: `Auto-loaded from Costing ${costingRow.styleNumber} (${sourceCostingRev})`,
+      updatedBy,
+    });
+  }
+}
+
 async function getOrderCostBudget(
   orderId: number,
   excludePoId?: number,
   excludeFinanceId?: number,
 ) {
-  const [allOrderCostings, orderPos, orderFin, orderRows, orderTrims, budgetSheetRows] = await Promise.all([
-    db
-      .select()
-      .from(costingSheets)
-      .where(eq(costingSheets.orderId, orderId))
-      .orderBy(desc(costingSheets.versionNo), desc(costingSheets.id)),
+  const [orderPos, orderFin, orderRows, orderTrims, budgetSheetRows] = await Promise.all([
     db.select().from(purchaseOrders).where(eq(purchaseOrders.orderId, orderId)),
     db.select().from(financeTransactions).where(eq(financeTransactions.orderId, orderId)),
     db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
@@ -2789,9 +2879,10 @@ async function getOrderCostBudget(
   ]);
 
   const orderRow = orderRows[0] ?? null;
-  // Prioritize Approved / Locked costing sheet; fall back to latest SAVED costing sheet for this exact order.
-  const lockedSheet = allOrderCostings.find((c) => c.status === 'Approved' || c.isLocked) ?? null;
-  const fixed = lockedSheet ?? allOrderCostings[0] ?? null;
+  const costingMatch = orderRow
+    ? await findCostingForOrder(orderRow)
+    : { costing: null, matchType: 'none' as const, allOrderCostings: [] };
+  const fixed = costingMatch.costing;
   const budgetSheet = budgetSheetRows[0] ?? null;
   const customLines = budgetSheet ? sanitizeBudgetSheetLines(budgetSheet.linesJson) : [];
   const useCustomBudgetSheet = Boolean(budgetSheet && customLines.length > 0);
@@ -3086,6 +3177,10 @@ app.get('/api/budgets/overview', requireAuth, async (req: AuthRequest, res) => {
           pendingApprovalPoCount: (b.pendingApprovalPos ?? []).length,
           budgets: b.budgets,
           committedPos: b.committedPos,
+          costingOutOfSync: Boolean(
+            bs && activeCosting && bs.sourceCostingId && bs.sourceCostingId !== activeCosting.id,
+          ),
+          orderUnitPrice: ord.unitPrice,
         };
       }),
     );
@@ -3105,25 +3200,31 @@ app.get('/api/budget-sheets/:orderId', requireAuth, async (req: AuthRequest, res
       res.status(400).json({ error: 'Invalid order ID.' });
       return;
     }
-    const [ordRows, existingSheets, allCostings] = await Promise.all([
+    const [ordRows, existingSheets] = await Promise.all([
       db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
       db.select().from(orderBudgetSheets).where(eq(orderBudgetSheets.orderId, orderId)).limit(1),
-      db
-        .select()
-        .from(costingSheets)
-        .where(eq(costingSheets.orderId, orderId))
-        .orderBy(desc(costingSheets.versionNo), desc(costingSheets.id)),
     ]);
     const ord = ordRows[0];
     if (!ord) {
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
-    const lockedCost = allCostings.find((c) => c.isLocked || c.status === 'Approved') ?? allCostings[0] ?? null;
+    const costingMatch = await findCostingForOrder(ord);
+    const lockedCost = costingMatch.costing;
     const fx = lockedCost ? toInr(1, lockedCost.currency) : 1;
     const refData = buildBudgetSheetRefLines(lockedCost, ord.orderQty || 0, fx);
+    const costingRefTotalInr = Number(refData.lines.reduce((s, l) => s + l.costingAmountInr, 0).toFixed(2));
 
     const sheet = existingSheets[0] ?? null;
+    const sheetLines = sheet ? sanitizeBudgetSheetLines(sheet.linesJson) : [];
+    const savedCostingSnapTotal = Number(sheetLines.reduce((s, l) => s + l.costingAmountInr, 0).toFixed(2));
+    const costingOutOfSync = Boolean(
+      lockedCost &&
+        sheet &&
+        (sheet.sourceCostingId !== lockedCost.id ||
+          Math.abs(costingRefTotalInr - savedCostingSnapTotal) > 1),
+    );
+
     res.json({
       order: ord,
       sourceCosting: lockedCost
@@ -3133,19 +3234,25 @@ app.get('/api/budget-sheets/:orderId', requireAuth, async (req: AuthRequest, res
             status: lockedCost.status,
             isLocked: lockedCost.isLocked,
             styleNumber: lockedCost.styleNumber,
+            currency: lockedCost.currency,
+            sellingPrice: lockedCost.sellingPrice,
+            matchType: costingMatch.matchType,
+            costingRefTotalInr,
           }
         : null,
       budgetSheet: sheet
         ? {
             ...sheet,
-            lines: sanitizeBudgetSheetLines(sheet.linesJson),
+            lines: sheetLines,
           }
         : null,
+      costingOutOfSync,
       costingRefLines: refData.lines,
       refMeta: {
         topWtKg: refData.topWtKg,
         bottomWtKg: refData.bottomWtKg,
         orderQty: refData.orderQty,
+        costingRefTotalInr,
       },
     });
   } catch (err) {
@@ -4241,6 +4348,12 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
         .update(orders)
         .set({ unitPrice: nextUnitPrice })
         .where(eq(orders.id, linkCheck.orderRow.id));
+      await syncDraftBudgetFromCosting(
+        linkCheck.orderRow.id,
+        inserted[0],
+        req.erpUser?.email ?? '',
+        inserted[0].isLocked || inserted[0].status === 'Approved',
+      );
       updatedOrder = {
         id: linkCheck.orderRow.id,
         orderNo: linkCheck.orderRow.orderNo,
@@ -4308,6 +4421,12 @@ app.post('/api/costing/:id/approve', requireAuth, async (req: AuthRequest, res) 
           await db.update(costingSheets).set({ buyerId: ord.buyerId }).where(eq(costingSheets.id, id));
           sheet.buyerId = ord.buyerId;
         }
+        await syncDraftBudgetFromCosting(
+          ord.id,
+          sheet,
+          req.erpUser?.email ?? '',
+          true,
+        );
         updatedOrder = {
           id: ord.id,
           orderNo: ord.orderNo,
@@ -4616,6 +4735,12 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
         .update(orders)
         .set({ unitPrice: nextUnitPrice })
         .where(eq(orders.id, linkCheck.orderRow.id));
+      await syncDraftBudgetFromCosting(
+        linkCheck.orderRow.id,
+        updated[0],
+        req.erpUser?.email ?? '',
+        true,
+      );
       updatedOrder = {
         id: linkCheck.orderRow.id,
         orderNo: linkCheck.orderRow.orderNo,

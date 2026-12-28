@@ -19,8 +19,10 @@ import {
 import { authFetch } from '../../lib/firebase.ts';
 import {
   CURRENCIES,
+  filterSuppliersByDepartment,
   formatCurrency,
   formatNumber,
+  PO_DEPARTMENTS,
   PURCHASE_STATUSES,
   safeJsonParse,
 } from '../../lib/erp-constants.ts';
@@ -118,16 +120,18 @@ export function PurchasingView({
   canEdit,
   canDelete,
   isAdmin = false,
+  activeBuyerId = null,
 }: {
   canCreate: boolean;
   canEdit: boolean;
   canApprove?: boolean;
   canDelete: boolean;
   isAdmin?: boolean;
+  activeBuyerId?: number | null;
 }) {
   const [pos, setPos] = useState<PoRow[]>([]);
-  const [suppliers, setSuppliers] = useState<Array<{ id: number; companyName: string; category: string }>>([]);
-  const [orders, setOrders] = useState<Array<{ id: number; orderNo: string; styleNumber: string }>>([]);
+  const [suppliers, setSuppliers] = useState<Array<{ id: number; companyName: string; category: string; subCategories?: string[]; isActive?: boolean }>>([]);
+  const [orders, setOrders] = useState<Array<{ id: number; buyerId?: number; orderNo: string; styleNumber: string }>>([]);
   const [inventory, setInventory] = useState<InventoryOption[]>([]);
 
   const [tplGroup, setTplGroup] = useState<'All' | PoTemplate['group']>('All');
@@ -227,19 +231,19 @@ export function PurchasingView({
 
   function applyTemplate(tpl: PoTemplate) {
     setActiveTemplateId(tpl.id);
-    const matchingSupplier = suppliers.find(
-      (s) =>
-        s.category.toLowerCase() === tpl.department.toLowerCase() ||
-        (tpl.group === 'Packing' && s.category === 'Packing'),
-    );
-    setForm((prev) => ({
-      ...prev,
-      department: tpl.department,
-      category: tpl.category,
-      taxPct: tpl.defaultTaxPct,
-      notes: tpl.defaultTerms,
-      supplierId: prev.supplierId || (matchingSupplier ? String(matchingSupplier.id) : ''),
-    }));
+    const deptSuppliers = filterSuppliersByDepartment(suppliers, tpl.department);
+    const matchingSupplier = deptSuppliers[0] ?? null;
+    setForm((prev) => {
+      const keepPrev = deptSuppliers.some((s) => String(s.id) === prev.supplierId);
+      return {
+        ...prev,
+        department: tpl.department,
+        category: tpl.category,
+        taxPct: tpl.defaultTaxPct,
+        notes: tpl.defaultTerms,
+        supplierId: keepPrev ? prev.supplierId : matchingSupplier ? String(matchingSupplier.id) : '',
+      };
+    });
     setLineItems(tpl.items.map((it) => ({ ...it })));
   }
 
@@ -249,11 +253,14 @@ export function PurchasingView({
     setCostApprovalReason('');
     setAdminOverrideChecked(false);
     setOrderBudget(null);
+    const defaultDept = tpl?.department ?? 'Fabric';
+    const matchingSupplier = filterSuppliersByDepartment(suppliers, defaultDept)[0] ?? null;
+    const defaultOrder = activeBuyerId ? orders.find((o) => o.buyerId === activeBuyerId) : undefined;
     setForm({
-      department: tpl?.department ?? 'Fabric',
+      department: defaultDept,
       category: tpl?.category ?? 'Raw Fabric',
-      supplierId: '',
-      orderId: '',
+      supplierId: matchingSupplier ? String(matchingSupplier.id) : '',
+      orderId: defaultOrder ? String(defaultOrder.id) : '',
       currency: 'INR',
       taxPct: tpl?.defaultTaxPct ?? 5,
       expectedDelivery: '',
@@ -264,14 +271,6 @@ export function PurchasingView({
     });
     if (tpl) {
       setActiveTemplateId(tpl.id);
-      const matchingSupplier = suppliers.find(
-        (s) =>
-          s.category.toLowerCase() === tpl.department.toLowerCase() ||
-          (tpl.group === 'Packing' && s.category === 'Packing'),
-      );
-      if (matchingSupplier) {
-        setForm((prev) => ({ ...prev, supplierId: String(matchingSupplier.id) }));
-      }
       setLineItems(tpl.items.map((it) => ({ ...it })));
     } else {
       setActiveTemplateId('');
@@ -549,6 +548,14 @@ export function PurchasingView({
     });
   }
 
+  const scopedOrders = activeBuyerId
+    ? orders.filter((o) => o.buyerId === activeBuyerId)
+    : orders;
+  const scopedOrderIds = new Set(scopedOrders.map((o) => o.id));
+  const scopedPos = activeBuyerId
+    ? pos.filter((p) => p.orderId !== null && scopedOrderIds.has(p.orderId))
+    : pos;
+
   const visibleTemplates =
     tplGroup === 'All' ? PO_TEMPLATES : PO_TEMPLATES.filter((t) => t.group === tplGroup);
 
@@ -723,18 +730,18 @@ export function PurchasingView({
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
             {(
               [
-                ['ALL', `All (${pos.length})`],
+                ['ALL', `All (${scopedPos.length})`],
                 [
                   'PENDING_COST',
-                  `Pending Cost Approval (${pos.filter((p) => p.status === 'Pending Cost Approval' || p.costApprovalStatus === 'Pending Approval').length})`,
+                  `Pending Cost Approval (${scopedPos.filter((p) => p.status === 'Pending Cost Approval' || p.costApprovalStatus === 'Pending Approval').length})`,
                 ],
                 [
                   'WITHIN_COST',
-                  `Within Cost (${pos.filter((p) => p.costApprovalStatus === 'Within Cost').length})`,
+                  `Within Cost (${scopedPos.filter((p) => p.costApprovalStatus === 'Within Cost').length})`,
                 ],
                 [
                   'APPROVED_OVER',
-                  `Admin Approved Over-Cost (${pos.filter((p) => p.costApprovalStatus === 'Approved').length})`,
+                  `Admin Approved Over-Cost (${scopedPos.filter((p) => p.costApprovalStatus === 'Approved').length})`,
                 ],
               ] as const
             ).map(([k, lbl]) => (
@@ -770,7 +777,7 @@ export function PurchasingView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {pos
+              {scopedPos
                 .filter((p) => {
                   if (registerFilter === 'PENDING_COST') {
                     return p.status === 'Pending Cost Approval' || p.costApprovalStatus === 'Pending Approval';
@@ -963,36 +970,70 @@ export function PurchasingView({
 
           {/* Header Fields */}
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-            <FormField label="Supplier" required>
-              <select className={selectClass} required value={form.supplierId} onChange={(e) => setForm({ ...form, supplierId: e.target.value })}>
-                <option value="">Select supplier</option>
-                {suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.companyName} ({s.category})
-                  </option>
+            <FormField label="Department / Category" required>
+              <select
+                className={selectClass}
+                value={form.department}
+                onChange={(e) => {
+                  const nextDept = e.target.value;
+                  const nextMatches = filterSuppliersByDepartment(suppliers, nextDept);
+                  const keepId = nextMatches.some((s) => String(s.id) === form.supplierId)
+                    ? form.supplierId
+                    : nextMatches.length === 1
+                      ? String(nextMatches[0].id)
+                      : '';
+                  setForm({ ...form, department: nextDept, supplierId: keepId });
+                }}
+              >
+                {PO_DEPARTMENTS.map((d) => (
+                  <option key={d} value={d}>{d}</option>
                 ))}
+              </select>
+            </FormField>
+            <FormField
+              label={`Supplier (${filterSuppliersByDepartment(suppliers, form.department, undefined, editingPoId ? form.supplierId : null).length} ${form.department})`}
+              required
+            >
+              <select
+                className={selectClass}
+                required
+                value={form.supplierId}
+                onChange={(e) => setForm({ ...form, supplierId: e.target.value })}
+              >
+                {(() => {
+                  const deptSuppliers = filterSuppliersByDepartment(
+                    suppliers,
+                    form.department,
+                    undefined,
+                    editingPoId ? form.supplierId : null,
+                  );
+                  if (deptSuppliers.length === 0) {
+                    return <option value="">No {form.department} suppliers added yet</option>;
+                  }
+                  return (
+                    <>
+                      <option value="">Select {form.department} supplier...</option>
+                      {deptSuppliers.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.companyName}{s.category !== form.department ? ` (${s.category})` : ''}
+                        </option>
+                      ))}
+                    </>
+                  );
+                })()}
               </select>
             </FormField>
             <FormField label="Linked Order">
               <select className={selectClass} value={form.orderId} onChange={(e) => setForm({ ...form, orderId: e.target.value })}>
-                <option value="">General Stock</option>
-                {orders.map((o) => (
+                {!activeBuyerId && <option value="">General Stock</option>}
+                {scopedOrders.map((o) => (
                   <option key={o.id} value={o.id}>
                     {o.orderNo} · {o.styleNumber}
                   </option>
                 ))}
               </select>
             </FormField>
-            <FormField label="Department">
-              <select className={selectClass} value={form.department} onChange={(e) => setForm({ ...form, department: e.target.value })}>
-                <option>Fabric</option>
-                <option>Trims</option>
-                <option>Packing</option>
-                <option>Printing</option>
-                <option>General</option>
-              </select>
-            </FormField>
-            <FormField label="Category">
+            <FormField label="Sub-Category / Type">
               <input className={inputClass} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} />
             </FormField>
             <FormField label="Status">

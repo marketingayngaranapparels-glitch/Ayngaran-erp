@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { logOut } from './lib/firebase.ts';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { authFetch, logOut } from './lib/firebase.ts';
 import type { ModuleKey, NavModuleKey, PermissionSet } from './lib/erp-constants.ts';
 import { LoginScreen, type LoginSuccessPayload } from './components/LoginScreen.tsx';
 import { ErpLayout } from './components/ErpLayout.tsx';
@@ -37,12 +37,88 @@ interface ErpUser {
   supplierId?: number | null;
 }
 
+const ACTIVE_BUYER_STORAGE_KEY = 'ayngaran_active_buyer_id';
+
 export default function App() {
   const [erpUser, setErpUser] = useState<ErpUser | null>(null);
   const [permissions, setPermissions] = useState<Record<string, PermissionSet>>({});
   const [bootError, setBootError] = useState('');
   const [activeModule, setActiveModule] = useState<NavModuleKey>('dashboard');
   const [costingTarget, setCostingTarget] = useState<{ buyerId: number; orderId: number } | null>(null);
+  const [workspaceBuyers, setWorkspaceBuyers] = useState<Array<{ id: number; buyerCode: string; companyName: string }>>([]);
+  const [activeBuyerId, setActiveBuyerId] = useState<number | null>(() => {
+    try {
+      const saved = window.localStorage.getItem(ACTIVE_BUYER_STORAGE_KEY);
+      const num = saved ? Number(saved) : NaN;
+      return Number.isFinite(num) && num > 0 ? num : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const refreshWorkspaceBuyers = useCallback(async () => {
+    try {
+      const res = await authFetch('/api/buyers');
+      if (!res.ok) return;
+      const list = await res.json();
+      if (Array.isArray(list)) {
+        setWorkspaceBuyers(
+          list.map((b: { id: number; buyerCode?: string; companyName?: string }) => ({
+            id: Number(b.id),
+            buyerCode: String(b.buyerCode || ''),
+            companyName: String(b.companyName || ''),
+          })),
+        );
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!erpUser || erpUser.role === 'Supplier') {
+      setWorkspaceBuyers([]);
+      return;
+    }
+    if (erpUser.role === 'Buyer' && erpUser.buyerId) {
+      setActiveBuyerId(erpUser.buyerId);
+    }
+    void refreshWorkspaceBuyers();
+  }, [erpUser?.id, erpUser?.role, erpUser?.buyerId, refreshWorkspaceBuyers]);
+
+  function selectActiveBuyer(buyerId: number | null, jumpToModule?: NavModuleKey) {
+    if (erpUser?.role === 'Buyer' && erpUser.buyerId) {
+      setActiveBuyerId(erpUser.buyerId);
+      if (jumpToModule) setActiveModule(jumpToModule);
+      return;
+    }
+    setActiveBuyerId(buyerId);
+    try {
+      if (buyerId) {
+        window.localStorage.setItem(ACTIVE_BUYER_STORAGE_KEY, String(buyerId));
+      } else {
+        window.localStorage.removeItem(ACTIVE_BUYER_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    if (jumpToModule) setActiveModule(jumpToModule);
+  }
+
+  // Ensure a deleted buyer does not stay stuck selected
+  useEffect(() => {
+    if (activeBuyerId && workspaceBuyers.length > 0 && erpUser?.role !== 'Buyer') {
+      const exists = workspaceBuyers.some((b) => b.id === activeBuyerId);
+      if (!exists) {
+        selectActiveBuyer(null);
+      }
+    }
+  }, [workspaceBuyers, activeBuyerId, erpUser?.role]);
+
+  const activeBuyerName = useMemo(() => {
+    if (!activeBuyerId) return '';
+    return workspaceBuyers.find((b) => b.id === activeBuyerId)?.companyName || `Buyer #${activeBuyerId}`;
+  }, [workspaceBuyers, activeBuyerId]);
 
   const allowedModules = useMemo(() => {
     const s = new Set<string>();
@@ -104,18 +180,32 @@ export default function App() {
 
   const p = perm(activeModule === 'onhand' ? 'dashboard' : activeModule);
 
+  function clearSessionState() {
+    setErpUser(null);
+    setPermissions({});
+    setActiveModule('dashboard');
+    setCostingTarget(null);
+    setActiveBuyerId(null);
+    setWorkspaceBuyers([]);
+    try {
+      window.localStorage.removeItem(ACTIVE_BUYER_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }
+
   return (
     <ErpLayout
       activeModule={activeModule}
       onSelectModule={setActiveModule}
       user={erpUser}
       allowedModules={allowedModules}
+      buyers={workspaceBuyers}
+      activeBuyerId={activeBuyerId}
+      activeBuyerName={activeBuyerName}
+      onSelectActiveBuyer={(buyerId, jumpToModule) => selectActiveBuyer(buyerId, jumpToModule)}
       onLogout={() => {
-        void logOut().finally(() => {
-          setErpUser(null);
-          setPermissions({});
-          setActiveModule('dashboard');
-        });
+        void logOut().finally(clearSessionState);
       }}
     >
       {activeModule === 'dashboard' && (
@@ -131,7 +221,14 @@ export default function App() {
         />
       )}
       {activeModule === 'buyers' && (
-        <BuyersView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
+        <BuyersView
+          canCreate={p.canCreate}
+          canEdit={p.canEdit}
+          canDelete={p.canDelete}
+          activeBuyerId={activeBuyerId}
+          onSelectBuyerWorkspace={(buyerId) => selectActiveBuyer(buyerId, buyerId ? 'orders' : undefined)}
+          onBuyersChanged={() => void refreshWorkspaceBuyers()}
+        />
       )}
       {activeModule === 'suppliers' && (
         <SuppliersView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
@@ -142,7 +239,10 @@ export default function App() {
           canEdit={p.canEdit}
           canDelete={p.canDelete}
           isBuyer={erpUser.role === 'Buyer'}
+          activeBuyerId={activeBuyerId}
+          onSelectActiveBuyer={(buyerId) => selectActiveBuyer(buyerId)}
           onOpenCosting={(bId, oId) => {
+            selectActiveBuyer(bId);
             setCostingTarget({ buyerId: bId, orderId: oId });
             setActiveModule('costing');
           }}
@@ -155,6 +255,8 @@ export default function App() {
           canApprove={p.canApprove}
           canDelete={p.canDelete}
           isAdmin={erpUser.role === 'Managing Director'}
+          activeBuyerId={activeBuyerId}
+          onSelectActiveBuyer={(buyerId) => selectActiveBuyer(buyerId)}
           preselectedBuyerId={costingTarget?.buyerId ?? null}
           preselectedOrderId={costingTarget?.orderId ?? null}
           onConsumePreselect={() => setCostingTarget(null)}
@@ -166,6 +268,8 @@ export default function App() {
           canEdit={p.canEdit}
           canApprove={p.canApprove}
           isAdmin={erpUser.role === 'Managing Director'}
+          activeBuyerId={activeBuyerId}
+          onSelectActiveBuyer={(buyerId) => selectActiveBuyer(buyerId)}
           onOpenPurchasing={() => setActiveModule('purchasing')}
         />
       )}
@@ -191,6 +295,7 @@ export default function App() {
           canApprove={p.canApprove}
           canDelete={p.canDelete}
           isAdmin={erpUser.role === 'Managing Director'}
+          activeBuyerId={activeBuyerId}
         />
       )}
       {activeModule === 'jobwork' && (

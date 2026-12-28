@@ -8,6 +8,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
+import { filterSuppliersByDepartment } from '../../lib/erp-constants.ts';
 import { exportDeliveryChallanPdf, exportToCsv } from '../../lib/export-utils.ts';
 import {
   ConfirmDeleteModal,
@@ -36,6 +37,9 @@ interface SupplierOption {
   id: number;
   companyName: string;
   supplierCode?: string;
+  category?: string;
+  subCategories?: string[];
+  isActive?: boolean;
 }
 
 interface JobWorkRow {
@@ -344,13 +348,17 @@ export function JobWorkView({
           <option value="">All Orders</option>
           {orders.map((o) => <option key={o.id} value={o.id}>{o.orderNo} · {o.styleNumber}</option>)}
         </select>
-        <select value={filterSupplier} onChange={(e) => setFilterSupplier(e.target.value)} className={`${selectClass} w-auto min-w-[180px]`}>
-          <option value="">All Suppliers</option>
-          {suppliers.map((s) => <option key={s.id} value={s.id}>{s.companyName}</option>)}
-        </select>
-        <select value={filterProcess} onChange={(e) => setFilterProcess(e.target.value)} className={`${selectClass} w-auto min-w-[140px]`}>
+        <select value={filterProcess} onChange={(e) => { setFilterProcess(e.target.value); setFilterSupplier(''); }} className={`${selectClass} w-auto min-w-[140px]`}>
           <option value="">All Processes</option>
           {PROCESSES.map((p) => <option key={p} value={p}>{p}</option>)}
+        </select>
+        <select value={filterSupplier} onChange={(e) => setFilterSupplier(e.target.value)} className={`${selectClass} w-auto min-w-[190px]`}>
+          <option value="">All {filterProcess ? `${filterProcess} ` : 'Job Work '}Suppliers</option>
+          {filterSuppliersByDepartment(suppliers, 'Job Work', filterProcess || undefined).map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.companyName}{s.category ? ` (${s.category})` : ''}
+            </option>
+          ))}
         </select>
         <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)} className={`${selectClass} w-auto min-w-[140px]`}>
           <option value="">All Statuses</option>
@@ -488,10 +496,50 @@ export function JobWorkView({
               </select>
             </FormField>
 
-            <FormField label="Supplier / Job Worker" required>
+            <FormField label="Process" required>
+              <select
+                value={form.processName}
+                onChange={(e) => {
+                  const nextProc = e.target.value;
+                  const nextMatches = filterSuppliersByDepartment(suppliers, 'Job Work', nextProc);
+                  const keepId = nextMatches.some((s) => String(s.id) === form.supplierId)
+                    ? form.supplierId
+                    : nextMatches.length === 1
+                      ? String(nextMatches[0].id)
+                      : '';
+                  setForm((f) => ({ ...f, processName: nextProc, supplierId: keepId }));
+                }}
+                className={selectClass}
+              >
+                {PROCESSES.map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
+            </FormField>
+            <FormField
+              label={`Supplier / Job Worker (${filterSuppliersByDepartment(suppliers, 'Job Work', form.processName, editing ? form.supplierId : null).length} ${form.processName})`}
+              required
+            >
               <select required value={form.supplierId} onChange={(e) => setForm((f) => ({ ...f, supplierId: e.target.value }))} className={selectClass}>
-                <option value="">Select supplier...</option>
-                {suppliers.map((s) => <option key={s.id} value={s.id}>{s.companyName}</option>)}
+                {(() => {
+                  const list = filterSuppliersByDepartment(
+                    suppliers,
+                    'Job Work',
+                    form.processName,
+                    editing ? form.supplierId : null,
+                  );
+                  if (list.length === 0) {
+                    return <option value="">No {form.processName} / Job Work suppliers added yet</option>;
+                  }
+                  return (
+                    <>
+                      <option value="">Select {form.processName} job worker...</option>
+                      {list.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.companyName}{s.category ? ` (${s.category})` : ''}
+                        </option>
+                      ))}
+                    </>
+                  );
+                })()}
               </select>
             </FormField>
             <FormField label="Linked Order (optional)">
@@ -505,11 +553,6 @@ export function JobWorkView({
               >
                 <option value="">General / Stock</option>
                 {orders.map((o) => <option key={o.id} value={o.id}>{o.orderNo} · {o.styleNumber}</option>)}
-              </select>
-            </FormField>
-            <FormField label="Process" required>
-              <select value={form.processName} onChange={(e) => setForm((f) => ({ ...f, processName: e.target.value }))} className={selectClass}>
-                {PROCESSES.map((p) => <option key={p} value={p}>{p}</option>)}
               </select>
             </FormField>
 

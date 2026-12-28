@@ -117,6 +117,10 @@ interface SourceCostingMeta {
   status: string;
   isLocked: boolean;
   styleNumber: string;
+  currency?: string;
+  sellingPrice?: number;
+  matchType?: 'order' | 'buyer_style' | 'none';
+  costingRefTotalInr?: number;
 }
 
 interface BudgetOverviewRow {
@@ -128,6 +132,7 @@ interface BudgetOverviewRow {
   styleNumber: string;
   orderQty: number;
   currency: string;
+  orderUnitPrice?: number;
   orderStatus: string;
   costingId: number | null;
   hasFixedCost: boolean;
@@ -136,6 +141,7 @@ interface BudgetOverviewRow {
   budgetSheetLocked?: boolean;
   budgetSource?: 'budget_sheet' | 'costing' | 'none';
   budgetLineCount?: number;
+  costingOutOfSync?: boolean;
   costingStatus: string;
   costingVersionLabel: string;
   isLocked: boolean;
@@ -237,12 +243,16 @@ export function BudgetFixingView({
   canEdit = false,
   canApprove,
   isAdmin,
+  activeBuyerId = null,
+  onSelectActiveBuyer,
   onOpenPurchasing,
 }: {
   canCreate?: boolean;
   canEdit?: boolean;
   canApprove: boolean;
   isAdmin: boolean;
+  activeBuyerId?: number | null;
+  onSelectActiveBuyer?: (buyerId: number | null) => void;
   onOpenCosting?: (buyerId: number, orderId: number) => void;
   onOpenPurchasing: () => void;
 }) {
@@ -252,6 +262,9 @@ export function BudgetFixingView({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [search, setSearch] = useState('');
+  const [buyerFilter, setBuyerFilter] = useState('');
+  const [poFilter, setPoFilter] = useState('');
+  const [styleFilter, setStyleFilter] = useState('');
   const [filterMode, setFilterMode] = useState<'ALL' | 'BS_LOCKED' | 'BS_DRAFT' | 'COSTING' | 'OVER' | 'MISSING'>('ALL');
   const [selectedOrderId, setSelectedOrderId] = useState<number | null>(null);
   const [workspaceTab, setWorkspaceTab] = useState<'budget' | 'mapping' | 'costing'>('budget');
@@ -261,6 +274,7 @@ export function BudgetFixingView({
   const [bsLoading, setBsLoading] = useState(false);
   const [budgetSheetMeta, setBudgetSheetMeta] = useState<BudgetSheetMeta | null>(null);
   const [sourceCostingMeta, setSourceCostingMeta] = useState<SourceCostingMeta | null>(null);
+  const [costingOutOfSync, setCostingOutOfSync] = useState(false);
   const [costingRefLines, setCostingRefLines] = useState<BudgetSheetLine[]>([]);
   const [budgetLines, setBudgetLines] = useState<BudgetSheetLine[]>([]);
   const [topWtKg, setTopWtKg] = useState<number>(0);
@@ -305,8 +319,11 @@ export function BudgetFixingView({
         setSheets(Array.isArray(cJson) ? cJson : []);
       }
       const targetId = keepSelectedId ?? selectedOrderId;
-      if (!targetId && list.length > 0) {
-        setSelectedOrderId(list[0].orderId);
+      const pool = activeBuyerId ? list.filter((r) => r.buyerId === activeBuyerId) : list;
+      if (!targetId && pool.length > 0) {
+        setSelectedOrderId(pool[0].orderId);
+      } else if (activeBuyerId && targetId && !pool.some((r) => r.orderId === targetId)) {
+        setSelectedOrderId(pool[0]?.orderId ?? null);
       }
     } finally {
       setLoading(false);
@@ -330,6 +347,7 @@ export function BudgetFixingView({
         const refMeta = bsJson.refMeta ?? { topWtKg: 0, bottomWtKg: 0 };
         setBudgetSheetMeta(existingSheet);
         setSourceCostingMeta((bsJson.sourceCosting ?? null) as SourceCostingMeta | null);
+        setCostingOutOfSync(Boolean(bsJson.costingOutOfSync));
         setCostingRefLines(refLines);
         setSheetRemarks(existingSheet?.remarks ?? '');
 
@@ -351,6 +369,7 @@ export function BudgetFixingView({
       } else {
         setBudgetSheetMeta(null);
         setSourceCostingMeta(null);
+        setCostingOutOfSync(false);
         setCostingRefLines([]);
         setBudgetLines([]);
         setTopWtKg(0);
@@ -368,22 +387,61 @@ export function BudgetFixingView({
     void loadAll();
   }, []);
 
+  // Strictly scope overview rows and costing sheets when a single Buyer is locked
+  const scopedRows = useMemo(
+    () => (activeBuyerId ? rows.filter((r) => r.buyerId === activeBuyerId) : rows),
+    [rows, activeBuyerId],
+  );
+  const scopedSheets = useMemo(
+    () => (activeBuyerId ? sheets.filter((s) => s.buyerId === activeBuyerId) : sheets),
+    [sheets, activeBuyerId],
+  );
+
+  // Sync buyerFilter and selectedOrderId whenever activeBuyerId changes
+  useEffect(() => {
+    if (activeBuyerId) {
+      setBuyerFilter(String(activeBuyerId));
+      setPoFilter('');
+      setStyleFilter('');
+      const match = rows.find((r) => r.buyerId === activeBuyerId);
+      setSelectedOrderId(match ? match.orderId : null);
+    } else {
+      setBuyerFilter('');
+      setPoFilter('');
+      setStyleFilter('');
+      if (!selectedOrderId && rows.length > 0) {
+        setSelectedOrderId(rows[0].orderId);
+      }
+    }
+  }, [activeBuyerId, rows.length]);
+
   const selectedRow = useMemo(
-    () => rows.find((r) => r.orderId === selectedOrderId) ?? null,
-    [rows, selectedOrderId],
+    () => scopedRows.find((r) => r.orderId === selectedOrderId) ?? null,
+    [scopedRows, selectedOrderId],
   );
 
   const selectedSheet = useMemo(() => {
     if (!selectedRow) return null;
     if (selectedRow.costingId) {
-      const exact = sheets.find((s) => s.id === selectedRow.costingId);
+      const exact = scopedSheets.find((s) => s.id === selectedRow.costingId);
       if (exact) return exact;
     }
-    const candidates = sheets
+    const orderMatches = scopedSheets
       .filter((s) => s.orderId === selectedRow.orderId)
-      .sort((a, b) => (b.versionNo || 0) - (a.versionNo || 0) || b.id - a.id);
-    return candidates[0] ?? null;
-  }, [selectedRow, sheets]);
+      .sort((a, b) => Number(Boolean(b.isLocked || b.status === 'Approved')) - Number(Boolean(a.isLocked || a.status === 'Approved')) || (b.versionNo || 0) - (a.versionNo || 0) || b.id - a.id);
+    if (orderMatches[0]) return orderMatches[0];
+    const targetStyle = (selectedRow.styleNumber || '').trim().toLowerCase();
+    if (!targetStyle) return null;
+    const styleMatches = scopedSheets
+      .filter(
+        (s) =>
+          !s.orderId &&
+          s.buyerId === selectedRow.buyerId &&
+          (s.styleNumber || '').trim().toLowerCase() === targetStyle,
+      )
+      .sort((a, b) => Number(Boolean(b.isLocked || b.status === 'Approved')) - Number(Boolean(a.isLocked || a.status === 'Approved')) || (b.versionNo || 0) - (a.versionNo || 0) || b.id - a.id);
+    return styleMatches[0] ?? null;
+  }, [selectedRow, scopedSheets]);
 
   useEffect(() => {
     if (selectedRow) {
@@ -396,6 +454,7 @@ export function BudgetFixingView({
     } else {
       setDetail(null);
       setBudgetSheetMeta(null);
+      setCostingOutOfSync(false);
       setBudgetLines([]);
     }
   }, [selectedRow?.orderId]);
@@ -407,9 +466,38 @@ export function BudgetFixingView({
     }
   }, [selectedSheet?.id]);
 
+  // Cascading Buyer -> PO -> Style selector options
+  const buyerOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of scopedRows) {
+      const id = String(r.buyerId);
+      if (!map.has(id)) map.set(id, r.buyerName || `Buyer #${id}`);
+    }
+    return Array.from(map.entries())
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [scopedRows]);
+
+  const effectiveBuyerFilter = activeBuyerId ? String(activeBuyerId) : buyerFilter;
+
+  const poOptions = useMemo(() => {
+    return scopedRows.filter((r) => !effectiveBuyerFilter || String(r.buyerId) === effectiveBuyerFilter);
+  }, [scopedRows, effectiveBuyerFilter]);
+
+  const styleOptions = useMemo(() => {
+    return scopedRows.filter((r) => {
+      if (effectiveBuyerFilter && String(r.buyerId) !== effectiveBuyerFilter) return false;
+      if (poFilter && String(r.orderId) !== poFilter) return false;
+      return true;
+    });
+  }, [scopedRows, effectiveBuyerFilter, poFilter]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return rows.filter((r) => {
+    return scopedRows.filter((r) => {
+      if (effectiveBuyerFilter && String(r.buyerId) !== effectiveBuyerFilter) return false;
+      if (poFilter && String(r.orderId) !== poFilter) return false;
+      if (styleFilter && String(r.orderId) !== styleFilter) return false;
       if (filterMode === 'BS_LOCKED' && !r.budgetSheetLocked) return false;
       if (filterMode === 'BS_DRAFT' && !(r.hasBudgetSheet && !r.budgetSheetLocked)) return false;
       if (filterMode === 'COSTING' && !(r.budgetSource === 'costing')) return false;
@@ -421,16 +509,16 @@ export function BudgetFixingView({
       }
       return true;
     });
-  }, [rows, search, filterMode]);
+  }, [scopedRows, search, effectiveBuyerFilter, poFilter, styleFilter, filterMode]);
 
   const kpis = useMemo(() => ({
-    fixedTotal: rows.reduce((s, r) => s + r.fixedTotalInr, 0),
-    committedTotal: rows.reduce((s, r) => s + r.committedPoInr, 0),
-    remainingTotal: rows.reduce((s, r) => s + r.remainingInr, 0),
-    lockedSheetCount: rows.filter((r) => r.budgetSheetLocked).length,
-    pendingPoCount: rows.reduce((s, r) => s + r.pendingApprovalPoCount, 0),
-    overOrders: rows.filter((r) => r.overBudgetCount > 0 || r.varianceInr > 0).length,
-  }), [rows]);
+    fixedTotal: scopedRows.reduce((s, r) => s + r.fixedTotalInr, 0),
+    committedTotal: scopedRows.reduce((s, r) => s + r.committedPoInr, 0),
+    remainingTotal: scopedRows.reduce((s, r) => s + r.remainingInr, 0),
+    lockedSheetCount: scopedRows.filter((r) => r.budgetSheetLocked).length,
+    pendingPoCount: scopedRows.reduce((s, r) => s + r.pendingApprovalPoCount, 0),
+    overOrders: scopedRows.filter((r) => r.overBudgetCount > 0 || r.varianceInr > 0).length,
+  }), [scopedRows]);
 
   // Budget Sheet derived permissions & totals
   const isBudgetSheetLocked = Boolean(budgetSheetMeta?.isLocked || budgetSheetMeta?.status === 'Fixed');
@@ -1016,7 +1104,7 @@ export function BudgetFixingView({
         <KpiCard
           label="Total Fixed Budgets"
           value={formatCurrency(kpis.fixedTotal, 'INR')}
-          subtext={`${kpis.lockedSheetCount} of ${rows.length} fixed sheets locked`}
+          subtext={`${kpis.lockedSheetCount} of ${scopedRows.length} fixed sheets locked`}
           tone="navy"
         />
         <KpiCard
@@ -1038,29 +1126,115 @@ export function BudgetFixingView({
         />
       </div>
 
-      {/* Order Picker & Filter Bar */}
-      <div className="bg-white border border-slate-200 rounded-lg p-3.5 flex flex-wrap items-center gap-3">
-        <div className="flex-1 min-w-[220px]">
-          <input
-            className={inputClass}
-            placeholder="Search order no, buyer, PO, or style..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+      {/* Buyer -> PO -> Style Cascading Selector & Filter Bar */}
+      <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-3">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-600 mb-1">1. Buyer</label>
+            <select
+              className={`${selectClass} ${activeBuyerId ? 'bg-teal-50 border-[#0F766E] text-[#0F766E] font-semibold' : ''}`}
+              disabled={Boolean(activeBuyerId)}
+              value={effectiveBuyerFilter}
+              onChange={(e) => {
+                const nextBuyer = e.target.value;
+                setBuyerFilter(nextBuyer);
+                setPoFilter('');
+                setStyleFilter('');
+                onSelectActiveBuyer?.(nextBuyer ? Number(nextBuyer) : null);
+                if (nextBuyer) {
+                  const first = scopedRows.find((r) => String(r.buyerId) === nextBuyer);
+                  if (first) setSelectedOrderId(first.orderId);
+                }
+              }}
+            >
+              {!activeBuyerId && <option value="">All Buyers ({buyerOptions.length})</option>}
+              {buyerOptions.map((b) => (
+                <option key={b.id} value={b.id}>{b.name}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-600 mb-1">2. PO / Order</label>
+            <select
+              className={selectClass}
+              value={poFilter}
+              onChange={(e) => {
+                const nextPo = e.target.value;
+                setPoFilter(nextPo);
+                setStyleFilter('');
+                if (nextPo) {
+                  setSelectedOrderId(Number(nextPo));
+                }
+              }}
+            >
+              <option value="">All POs ({poOptions.length})</option>
+              {poOptions.map((r) => (
+                <option key={r.orderId} value={String(r.orderId)}>
+                  {r.orderNo}{r.buyerPoNumber ? ` · PO ${r.buyerPoNumber}` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-600 mb-1">3. Style</label>
+            <select
+              className={selectClass}
+              value={styleFilter}
+              onChange={(e) => {
+                const nextStyle = e.target.value;
+                setStyleFilter(nextStyle);
+                if (nextStyle) {
+                  setSelectedOrderId(Number(nextStyle));
+                }
+              }}
+            >
+              <option value="">All Styles ({styleOptions.length})</option>
+              {styleOptions.map((r) => (
+                <option key={r.orderId} value={String(r.orderId)}>
+                  {r.styleNumber || r.orderNo} · {formatNumber(r.orderQty)} pcs
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
-        <div className="w-60">
-          <select
-            className={selectClass}
-            value={filterMode}
-            onChange={(e) => setFilterMode(e.target.value as typeof filterMode)}
-          >
-            <option value="ALL">All Orders ({rows.length})</option>
-            <option value="BS_LOCKED">Budget Sheet · Locked ({rows.filter((r) => r.budgetSheetLocked).length})</option>
-            <option value="BS_DRAFT">Budget Sheet · Draft ({rows.filter((r) => r.hasBudgetSheet && !r.budgetSheetLocked).length})</option>
-            <option value="COSTING">From Costing Only ({rows.filter((r) => r.budgetSource === 'costing').length})</option>
-            <option value="OVER">Over Budget / Pending PO</option>
-            <option value="MISSING">No Sheet Yet ({rows.filter((r) => !r.hasFixedCost).length})</option>
-          </select>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex-1 min-w-[220px]">
+            <input
+              className={inputClass}
+              placeholder="Search order no, buyer, PO, or style..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <div className="w-60">
+            <select
+              className={selectClass}
+              value={filterMode}
+              onChange={(e) => setFilterMode(e.target.value as typeof filterMode)}
+            >
+              <option value="ALL">All Orders ({scopedRows.length})</option>
+              <option value="BS_LOCKED">Budget Sheet · Locked ({scopedRows.filter((r) => r.budgetSheetLocked).length})</option>
+              <option value="BS_DRAFT">Budget Sheet · Draft ({scopedRows.filter((r) => r.hasBudgetSheet && !r.budgetSheetLocked).length})</option>
+              <option value="COSTING">From Costing Only ({scopedRows.filter((r) => r.budgetSource === 'costing').length})</option>
+              <option value="OVER">Over Budget / Pending PO</option>
+              <option value="MISSING">No Sheet Yet ({scopedRows.filter((r) => !r.hasFixedCost).length})</option>
+            </select>
+          </div>
+          {((!activeBuyerId && buyerFilter) || poFilter || styleFilter || search || filterMode !== 'ALL') && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!activeBuyerId) setBuyerFilter('');
+                setPoFilter('');
+                setStyleFilter('');
+                setSearch('');
+                setFilterMode('ALL');
+              }}
+              className={`${btnSecondary} !py-1.5 !px-2.5 !text-xs`}
+            >
+              Clear Filters
+            </button>
+          )}
         </div>
       </div>
 
@@ -1132,6 +1306,11 @@ export function BudgetFixingView({
                           {r.pendingApprovalPoCount > 0 && (
                             <span className="inline-flex items-center gap-1 text-rose-700 font-semibold">
                               <ShieldAlert className="w-3 h-3" /> {r.pendingApprovalPoCount} PO hold
+                            </span>
+                          )}
+                          {r.costingOutOfSync && (
+                            <span className="inline-flex items-center gap-1 text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded text-[10px] font-semibold">
+                              Costing updated
                             </span>
                           )}
                         </div>
@@ -1375,6 +1554,67 @@ export function BudgetFixingView({
                 </div>
               ) : (
                 <div className="space-y-3">
+                  {/* Matched Costing Confirmation Strip */}
+                  {sourceCostingMeta && (
+                    <div className="px-3 py-2 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+                        <span className="font-semibold text-[#0F223D]">{selectedRow.buyerName}</span>
+                        <span className="text-slate-400">·</span>
+                        <span className="font-mono text-slate-700">
+                          {selectedRow.orderNo}{selectedRow.buyerPoNumber ? ` / PO ${selectedRow.buyerPoNumber}` : ''}
+                        </span>
+                        <span className="text-slate-400">·</span>
+                        <span className="font-medium text-slate-800">{selectedRow.styleNumber}</span>
+                        <span className="text-slate-400">·</span>
+                        <span>
+                          Costing <strong>Rev v{sourceCostingMeta.versionNo}</strong> ({sourceCostingMeta.status})
+                          {(sourceCostingMeta.costingRefTotalInr ?? groupTotals.grandCostingRef) > 0 && (
+                            <> · Costing Total <strong className="font-mono text-[#0F223D]">{formatCurrency(sourceCostingMeta.costingRefTotalInr ?? groupTotals.grandCostingRef, 'INR')}</strong></>
+                          )}
+                        </span>
+                        {sourceCostingMeta.matchType === 'buyer_style' && (
+                          <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-semibold">
+                            Matched same Buyer + Style
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[11px] text-slate-500">
+                        Editing here does not change the Costing Sheet
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Out-of-sync Costing Warning Banner */}
+                  {costingOutOfSync && sourceCostingMeta && (
+                    <div className="p-3 rounded-md bg-amber-50 border border-amber-300 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-start gap-2">
+                        <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                        <span>
+                          Costing Sheet <strong>Rev v{sourceCostingMeta.versionNo}</strong>{' '}
+                          {(sourceCostingMeta.costingRefTotalInr ?? groupTotals.grandCostingRef) > 0 && (
+                            <>({formatCurrency(sourceCostingMeta.costingRefTotalInr ?? groupTotals.grandCostingRef, 'INR')}) </>
+                          )}
+                          was updated after this Budget Sheet.{' '}
+                          {canEditBudgetSheet ? (
+                            <>Click <strong>Sync Latest Costing Prices</strong> to reflect those exact prices before fixing.</>
+                          ) : (
+                            <>Unlock this Fixed Budget Sheet as Admin to sync those updated prices.</>
+                          )}
+                        </span>
+                      </div>
+                      {canEditBudgetSheet && (
+                        <button
+                          type="button"
+                          onClick={loadAllFromCosting}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer shrink-0"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" /> Sync Latest Costing Prices
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   {/* Status Banner */}
                   {isBudgetSheetLocked && !isAdmin ? (
                     <div className="p-3 rounded-md bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">

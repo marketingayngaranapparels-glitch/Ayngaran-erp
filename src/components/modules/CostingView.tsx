@@ -361,6 +361,8 @@ export function CostingView({
   canApprove,
   canDelete,
   isAdmin = false,
+  activeBuyerId = null,
+  onSelectActiveBuyer,
   preselectedBuyerId = null,
   preselectedOrderId = null,
   onConsumePreselect,
@@ -370,6 +372,8 @@ export function CostingView({
   canApprove: boolean;
   canDelete: boolean;
   isAdmin?: boolean;
+  activeBuyerId?: number | null;
+  onSelectActiveBuyer?: (buyerId: number | null) => void;
   preselectedBuyerId?: number | null;
   preselectedOrderId?: number | null;
   onConsumePreselect?: () => void;
@@ -458,6 +462,16 @@ export function CostingView({
   useEffect(() => {
     void load();
   }, []);
+
+  useEffect(() => {
+    if (activeBuyerId) {
+      setBuyerFilter(String(activeBuyerId));
+      setOrderFilter('ALL');
+      setStyleFilter('ALL');
+    } else if (!preselectedBuyerId) {
+      setBuyerFilter('ALL');
+    }
+  }, [activeBuyerId]);
 
   // Open Costing pre-filtered and pre-linked when jumped from a Buyer Order row
   useEffect(() => {
@@ -760,7 +774,9 @@ export function CostingView({
     setError('');
     setNotice('');
     resetFormToDefaults();
-    if (presetBuyer && presetBuyer !== 'ALL') {
+    if (activeBuyerId) {
+      setBuyerId(String(activeBuyerId));
+    } else if (presetBuyer && presetBuyer !== 'ALL') {
       setBuyerId(presetBuyer);
     }
     if (presetOrder && presetOrder !== 'ALL') {
@@ -1272,10 +1288,21 @@ export function CostingView({
 
       {/* Unified Buyer -> PO / Order -> Style Dropdown Filter Box */}
       {costingTab === 'sheets' && (() => {
+        const scopedBuyers = activeBuyerId
+          ? buyers.filter((b) => b.id === activeBuyerId)
+          : buyers;
+        const scopedOrders = activeBuyerId
+          ? orders.filter((o) => o.buyerId === activeBuyerId)
+          : orders;
+        const scopedSheets = activeBuyerId
+          ? sheets.filter((s) => s.buyerId === activeBuyerId)
+          : sheets;
+        const effectiveBuyerFilter = activeBuyerId ? String(activeBuyerId) : buyerFilter;
+
         const availableOrders =
-          buyerFilter === 'ALL'
-            ? orders
-            : orders.filter((o) => String(o.buyerId) === buyerFilter);
+          effectiveBuyerFilter === 'ALL'
+            ? scopedOrders
+            : scopedOrders.filter((o) => String(o.buyerId) === effectiveBuyerFilter);
 
         const styleSet = new Set<string>();
         const styleOrderSource =
@@ -1286,16 +1313,16 @@ export function CostingView({
           const st = String(o.styleNumber ?? '').trim();
           if (st) styleSet.add(st);
         });
-        sheets.forEach((s) => {
-          if (buyerFilter !== 'ALL' && String(s.buyerId ?? '') !== buyerFilter) return;
+        scopedSheets.forEach((s) => {
+          if (effectiveBuyerFilter !== 'ALL' && String(s.buyerId ?? '') !== effectiveBuyerFilter) return;
           if (orderFilter !== 'ALL' && String(s.orderId ?? '') !== orderFilter) return;
           const st = String(s.styleNumber ?? '').trim();
           if (st) styleSet.add(st);
         });
         const availableStyles = Array.from(styleSet).sort((a, b) => a.localeCompare(b));
 
-        const filteredSheets = sheets.filter((s) => {
-          if (buyerFilter !== 'ALL' && String(s.buyerId ?? '') !== buyerFilter) return false;
+        const filteredSheets = scopedSheets.filter((s) => {
+          if (effectiveBuyerFilter !== 'ALL' && String(s.buyerId ?? '') !== effectiveBuyerFilter) return false;
           if (orderFilter !== 'ALL' && String(s.orderId ?? '') !== orderFilter) return false;
           if (
             styleFilter !== 'ALL' &&
@@ -1306,7 +1333,8 @@ export function CostingView({
           return true;
         });
 
-        const hasActiveFilter = buyerFilter !== 'ALL' || orderFilter !== 'ALL' || styleFilter !== 'ALL';
+        const hasActiveFilter =
+          (!activeBuyerId && buyerFilter !== 'ALL') || orderFilter !== 'ALL' || styleFilter !== 'ALL';
 
         return (
           <>
@@ -1315,18 +1343,21 @@ export function CostingView({
                 <label className="block space-y-1">
                   <span className="text-[11px] font-semibold text-slate-600">Buyer</span>
                   <select
-                    value={buyerFilter}
+                    value={effectiveBuyerFilter}
+                    disabled={Boolean(activeBuyerId)}
                     onChange={(e) => {
-                      setBuyerFilter(e.target.value);
+                      const next = e.target.value;
+                      setBuyerFilter(next);
                       setOrderFilter('ALL');
                       setStyleFilter('ALL');
+                      onSelectActiveBuyer?.(next === 'ALL' ? null : Number(next));
                     }}
-                    className={`${selectClass} h-9 text-xs w-full`}
+                    className={`${selectClass} h-9 text-xs w-full ${activeBuyerId ? 'bg-teal-50 border-[#0F766E] text-[#0F766E] font-semibold' : ''}`}
                     aria-label="Select buyer"
                   >
-                    <option value="ALL">All Buyers ({sheets.length})</option>
-                    {buyers.map((b) => {
-                      const count = sheets.filter((s) => String(s.buyerId ?? '') === String(b.id)).length;
+                    {!activeBuyerId && <option value="ALL">All Buyers ({scopedSheets.length})</option>}
+                    {scopedBuyers.map((b) => {
+                      const count = scopedSheets.filter((s) => String(s.buyerId ?? '') === String(b.id)).length;
                       return (
                         <option key={b.id} value={String(b.id)}>
                           {b.companyName} ({count})
@@ -1356,7 +1387,7 @@ export function CostingView({
                     {availableOrders.map((o) => {
                       const poLabel = o.buyerPoNumber ? `PO ${o.buyerPoNumber} · ` : '';
                       const buyerLabel =
-                        buyerFilter === 'ALL' && o.buyerName ? ` — ${o.buyerName}` : '';
+                        effectiveBuyerFilter === 'ALL' && o.buyerName ? ` — ${o.buyerName}` : '';
                       return (
                         <option key={o.id} value={String(o.id)}>
                           {poLabel}
@@ -1394,7 +1425,7 @@ export function CostingView({
                     <button
                       type="button"
                       onClick={() => {
-                        setBuyerFilter('ALL');
+                        if (!activeBuyerId) setBuyerFilter('ALL');
                         setOrderFilter('ALL');
                         setStyleFilter('ALL');
                       }}
@@ -1406,11 +1437,11 @@ export function CostingView({
                   {canCreate && (
                     <button
                       type="button"
-                      onClick={() => openNew(buyerFilter, orderFilter, styleFilter)}
+                      onClick={() => openNew(effectiveBuyerFilter, orderFilter, styleFilter)}
                       className={`${btnTeal} h-9 px-3 text-xs whitespace-nowrap`}
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      {buyerFilter !== 'ALL' ? 'Costing for Selection' : 'New Costing'}
+                      {effectiveBuyerFilter !== 'ALL' ? 'Costing for Selection' : 'New Costing'}
                     </button>
                   )}
                 </div>
@@ -1740,13 +1771,14 @@ export function CostingView({
                   <select
                     className={selectClass}
                     value={buyerId}
+                    disabled={Boolean(activeBuyerId)}
                     onChange={(e) => {
                       setBuyerId(e.target.value);
                       setOrderId('');
                     }}
                   >
-                    <option value="">Select buyer…</option>
-                    {buyers.map((b) => (
+                    {!activeBuyerId && <option value="">Select buyer…</option>}
+                    {(activeBuyerId ? buyers.filter((b) => b.id === activeBuyerId) : buyers).map((b) => (
                       <option key={b.id} value={String(b.id)}>
                         {b.companyName} ({b.buyerCode})
                       </option>

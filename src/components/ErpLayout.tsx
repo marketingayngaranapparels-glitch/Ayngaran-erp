@@ -105,6 +105,10 @@ export function ErpLayout({
   onSelectModule,
   user,
   allowedModules,
+  buyers = [],
+  activeBuyerId = null,
+  activeBuyerName = '',
+  onSelectActiveBuyer,
   onLogout,
   children,
 }: {
@@ -112,10 +116,25 @@ export function ErpLayout({
   onSelectModule: (key: NavModuleKey) => void;
   user: { fullName: string; email: string; role: string; department: string };
   allowedModules: Set<string>;
+  buyers?: Array<{ id: number; buyerCode: string; companyName: string }>;
+  activeBuyerId?: number | null;
+  activeBuyerName?: string;
+  onSelectActiveBuyer?: (buyerId: number | null, jumpToModule?: NavModuleKey) => void;
   onLogout: () => void;
   children: React.ReactNode;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const canSwitchBuyer = user.role !== 'Buyer' && Boolean(onSelectActiveBuyer) && buyers.length > 0;
+  const quickBuyerTabDefs: Array<{ key: NavModuleKey; label: string }> = [
+    { key: 'orders', label: 'PO / Orders' },
+    { key: 'costing', label: 'Costing' },
+    { key: 'budget', label: 'Budget Fixing' },
+    { key: 'purchasing', label: 'Purchase Orders' },
+    { key: 'buyers', label: 'Buyer Profile' },
+  ];
+  const quickBuyerTabs = quickBuyerTabDefs.filter(
+    (t) => user.role === 'Managing Director' || allowedModules.has(t.key),
+  );
 
   const renderSidebarContent = () => (
     <div className="flex flex-col h-full bg-[#0F223D] text-slate-200">
@@ -237,13 +256,78 @@ export function ErpLayout({
             </div>
           </div>
           <div className="flex items-center gap-3 text-xs text-slate-500 shrink-0">
-            <span className="hidden sm:inline whitespace-nowrap">{user.role}</span>
-            <span className="hidden sm:inline text-slate-300" aria-hidden="true">·</span>
-            <span className="whitespace-nowrap truncate max-w-[180px] text-slate-700 font-medium">
+            {canSwitchBuyer && (
+              <div className="flex items-center gap-1.5">
+                <span className="hidden md:inline text-[11px] font-medium text-slate-500 whitespace-nowrap">
+                  Buyer:
+                </span>
+                <select
+                  aria-label="Active buyer workspace"
+                  value={activeBuyerId ? String(activeBuyerId) : ''}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    onSelectActiveBuyer?.(v ? Number(v) : null);
+                  }}
+                  className={`h-8 max-w-[200px] rounded-md border px-2 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 ${
+                    activeBuyerId
+                      ? 'border-[#0F766E] bg-teal-50 text-[#0F766E]'
+                      : 'border-slate-300 bg-white text-slate-700'
+                  }`}
+                >
+                  <option value="">All Buyers</option>
+                  {buyers.map((b) => (
+                    <option key={b.id} value={String(b.id)}>
+                      {b.companyName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <span className="hidden lg:inline whitespace-nowrap">{user.role}</span>
+            <span className="hidden lg:inline text-slate-300" aria-hidden="true">·</span>
+            <span className="hidden sm:inline whitespace-nowrap truncate max-w-[160px] text-slate-700 font-medium">
               {user.email}
             </span>
           </div>
         </header>
+
+        {activeBuyerId && (
+          <div className="bg-[#0F766E] text-white px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs border-b border-teal-800/40">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="font-semibold tracking-wide truncate">
+                Buyer Focus: {activeBuyerName || `Buyer #${activeBuyerId}`}
+              </span>
+              <span className="hidden sm:inline text-teal-100 text-[11px]">
+                — Showing only this buyer&apos;s PO / Orders, Costing, Budget Fixing &amp; Purchase Orders
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {quickBuyerTabs.map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => onSelectModule(t.key)}
+                  className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                    activeModule === t.key
+                      ? 'bg-white text-[#0F766E]'
+                      : 'bg-white/15 text-white hover:bg-white/25'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+              {user.role !== 'Buyer' && onSelectActiveBuyer && (
+                <button
+                  type="button"
+                  onClick={() => onSelectActiveBuyer(null)}
+                  className="ml-1 inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900/35 hover:bg-slate-900/55 text-white text-[11px] font-semibold cursor-pointer"
+                >
+                  <X className="w-3 h-3" /> All Buyers
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         <main className="flex-1 px-4 lg:px-6 py-5 max-w-[1480px] w-full mx-auto">
           {children}

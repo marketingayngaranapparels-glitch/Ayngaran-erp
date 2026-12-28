@@ -16,6 +16,7 @@ import { authFetch } from '../../lib/firebase.ts';
 import {
   CURRENCIES,
   FABRIC_PROCESSES,
+  JOB_WORK_PROCESSES,
   SUPPLIER_DEPARTMENTS,
   TRIM_TYPES,
 } from '../../lib/erp-constants.ts';
@@ -135,7 +136,21 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-export function BuyersView({ canCreate, canEdit, canDelete }: { canCreate: boolean; canEdit: boolean; canDelete: boolean }) {
+export function BuyersView({
+  canCreate,
+  canEdit,
+  canDelete,
+  activeBuyerId = null,
+  onSelectBuyerWorkspace,
+  onBuyersChanged,
+}: {
+  canCreate: boolean;
+  canEdit: boolean;
+  canDelete: boolean;
+  activeBuyerId?: number | null;
+  onSelectBuyerWorkspace?: (buyerId: number | null) => void;
+  onBuyersChanged?: () => void;
+}) {
   const [rows, setRows] = useState<Buyer[]>([]);
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -286,6 +301,7 @@ export function BuyersView({ canCreate, canEdit, canDelete }: { canCreate: boole
           : `Buyer ${json.companyName || ''} added${extractMeta ? ' from uploaded document' : ''}.`,
       );
       await load();
+      onBuyersChanged?.();
     } finally {
       setSaving(false);
     }
@@ -323,12 +339,14 @@ export function BuyersView({ canCreate, canEdit, canDelete }: { canCreate: boole
           : `Buyer ${deletedName} deleted.`,
       );
       await load();
+      onBuyersChanged?.();
     } finally {
       setDeleting(false);
     }
   }
 
-  const filtered = rows.filter(
+  const scopedRows = activeBuyerId ? rows.filter((b) => b.id === activeBuyerId) : rows;
+  const filtered = scopedRows.filter(
     (b) =>
       b.companyName.toLowerCase().includes(search.toLowerCase()) ||
       b.contactPerson.toLowerCase().includes(search.toLowerCase()) ||
@@ -464,7 +482,14 @@ export function BuyersView({ canCreate, canEdit, canDelete }: { canCreate: boole
                   <tr key={b.id} className="hover:bg-slate-50/70">
                     <td className="px-4 py-3 font-mono text-xs text-slate-600">{b.buyerCode}</td>
                     <td className="px-4 py-3">
-                      <div className="font-semibold text-[#0F223D]">{b.companyName}</div>
+                      <button
+                        type="button"
+                        onClick={() => onSelectBuyerWorkspace?.(b.id)}
+                        className="font-semibold text-[#0F223D] hover:text-[#0F766E] hover:underline text-left cursor-pointer"
+                        title={`Open only ${b.companyName}'s POs, Orders, Costing & Budget Fixing`}
+                      >
+                        {b.companyName}
+                      </button>
                       {b.requirements && (
                         <div className="text-xs text-slate-500 truncate max-w-xs">{b.requirements}</div>
                       )}
@@ -478,12 +503,23 @@ export function BuyersView({ canCreate, canEdit, canDelete }: { canCreate: boole
                     <td className="px-4 py-3 font-mono text-xs">{b.currency}</td>
                     <td className="px-4 py-3"><StatusText status={b.isActive ? 'Active' : 'Inactive'} /></td>
                     <td className="px-4 py-3 text-right whitespace-nowrap">
-                      <RowActionButtons
-                        label={`buyer ${b.companyName}`}
-                        onView={() => setViewingBuyer(b)}
-                        onEdit={canEdit ? () => openEdit(b) : undefined}
-                        onDelete={canDelete ? () => { setDeleteLinkedWarning(''); setDeleteTarget(b); } : undefined}
-                      />
+                      <div className="inline-flex items-center gap-2">
+                        {onSelectBuyerWorkspace && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectBuyerWorkspace(b.id)}
+                            className="px-2.5 py-1 rounded text-[11px] font-semibold bg-teal-50 text-[#0F766E] border border-teal-200 hover:bg-[#0F766E] hover:text-white transition-colors cursor-pointer"
+                          >
+                            Open Orders →
+                          </button>
+                        )}
+                        <RowActionButtons
+                          label={`buyer ${b.companyName}`}
+                          onView={() => setViewingBuyer(b)}
+                          onEdit={canEdit ? () => openEdit(b) : undefined}
+                          onDelete={canDelete ? () => { setDeleteLinkedWarning(''); setDeleteTarget(b); } : undefined}
+                        />
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -656,7 +692,20 @@ export function BuyersView({ canCreate, canEdit, canDelete }: { canCreate: boole
                 { label: 'Compliance / Requirements', value: viewingBuyer.requirements, span: true },
               ]}
             />
-            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+            <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-200">
+              {onSelectBuyerWorkspace && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const bId = viewingBuyer.id;
+                    setViewingBuyer(null);
+                    onSelectBuyerWorkspace(bId);
+                  }}
+                  className={`${btnSecondary} border-[#0F766E]/40 text-[#0F766E] hover:bg-teal-50 mr-auto`}
+                >
+                  Open Buyer Workspace →
+                </button>
+              )}
               {canEdit && (
                 <button
                   type="button"
@@ -719,7 +768,7 @@ export function BuyersView({ canCreate, canEdit, canDelete }: { canCreate: boole
 export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: boolean; canEdit: boolean; canDelete: boolean }) {
   const [rows, setRows] = useState<Supplier[]>([]);
   const [search, setSearch] = useState('');
-  const [deptTab, setDeptTab] = useState<'All' | 'Fabric' | 'Trims' | 'Other'>('All');
+  const [deptTab, setDeptTab] = useState<'All' | 'Fabric' | 'Trims' | 'Job Work' | 'Other'>('All');
   const [otherDeptFilter, setOtherDeptFilter] = useState('All');
   const [specFilter, setSpecFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState<'All' | 'Active' | 'Inactive'>('All');
@@ -772,7 +821,15 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
   }, []);
 
   function openNew(defaultDept?: string) {
-    const cat = defaultDept || (deptTab === 'Trims' ? 'Trims' : deptTab === 'Other' ? 'Job Work' : 'Fabric');
+    const cat =
+      defaultDept ||
+      (deptTab === 'Trims'
+        ? 'Trims'
+        : deptTab === 'Job Work'
+          ? 'Job Work'
+          : deptTab === 'Other'
+            ? 'Packing'
+            : 'Fabric');
     setEditing(null);
     setExtractMeta(null);
     setModalError('');
@@ -1194,9 +1251,12 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
 
   const fabricCount = rows.filter((s) => s.category === 'Fabric').length;
   const trimsCount = rows.filter((s) => s.category === 'Trims').length;
-  const otherCount = rows.filter((s) => s.category !== 'Fabric' && s.category !== 'Trims').length;
+  const jobWorkCount = rows.filter((s) => s.category === 'Job Work').length;
+  const otherCount = rows.filter(
+    (s) => s.category !== 'Fabric' && s.category !== 'Trims' && s.category !== 'Job Work',
+  ).length;
 
-  // Include any custom fabric processes or trim items added on existing suppliers in filter chips
+  // Include any custom processes or trim items added on existing suppliers in filter chips
   const allFabricSpecs = Array.from(
     new Set([
       ...FABRIC_PROCESSES,
@@ -1213,6 +1273,14 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
         .flatMap((s) => s.subCategories ?? []),
     ]),
   );
+  const allJobWorkSpecs = Array.from(
+    new Set([
+      ...JOB_WORK_PROCESSES,
+      ...rows
+        .filter((s) => s.category === 'Job Work')
+        .flatMap((s) => s.subCategories ?? []),
+    ]),
+  );
 
   const formSpecs = Array.isArray(form.subCategories) ? form.subCategories : [];
   const formBuiltInList: readonly string[] =
@@ -1220,7 +1288,9 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
       ? FABRIC_PROCESSES
       : form.category === 'Trims'
         ? TRIM_TYPES
-        : [];
+        : form.category === 'Job Work'
+          ? JOB_WORK_PROCESSES
+          : [];
   const formCustomExtras = formSpecs.filter(
     (sp) => !formBuiltInList.some((b) => b.toLowerCase() === sp.toLowerCase()),
   );
@@ -1228,11 +1298,12 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
   const filtered = rows.filter((s) => {
     if (deptTab === 'Fabric' && s.category !== 'Fabric') return false;
     if (deptTab === 'Trims' && s.category !== 'Trims') return false;
+    if (deptTab === 'Job Work' && s.category !== 'Job Work') return false;
     if (deptTab === 'Other') {
-      if (s.category === 'Fabric' || s.category === 'Trims') return false;
+      if (s.category === 'Fabric' || s.category === 'Trims' || s.category === 'Job Work') return false;
       if (otherDeptFilter !== 'All' && s.category !== otherDeptFilter) return false;
     }
-    if ((deptTab === 'Fabric' || deptTab === 'Trims') && specFilter !== 'All') {
+    if ((deptTab === 'Fabric' || deptTab === 'Trims' || deptTab === 'Job Work') && specFilter !== 'All') {
       const specs = s.subCategories ?? [];
       if (!specs.some((x) => x.toLowerCase() === specFilter.toLowerCase())) return false;
     }
@@ -1250,7 +1321,13 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
   });
 
   const activeSpecChips =
-    deptTab === 'Fabric' ? allFabricSpecs : deptTab === 'Trims' ? allTrimSpecs : [];
+    deptTab === 'Fabric'
+      ? allFabricSpecs
+      : deptTab === 'Trims'
+        ? allTrimSpecs
+        : deptTab === 'Job Work'
+          ? allJobWorkSpecs
+          : [];
 
   return (
     <div className="space-y-5">
@@ -1340,9 +1417,10 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
         <div className="flex flex-wrap gap-1">
           {[
             { key: 'All' as const, label: 'All Departments', count: rows.length },
-            { key: 'Fabric' as const, label: 'Fabric Department', count: fabricCount },
-            { key: 'Trims' as const, label: 'Trims Department', count: trimsCount },
-            { key: 'Other' as const, label: 'Job Work & Other', count: otherCount },
+            { key: 'Fabric' as const, label: 'Fabric', count: fabricCount },
+            { key: 'Trims' as const, label: 'Trims', count: trimsCount },
+            { key: 'Job Work' as const, label: 'Job Work', count: jobWorkCount },
+            { key: 'Other' as const, label: 'Packing & Other', count: otherCount },
           ].map((tab) => {
             const active = deptTab === tab.key;
             return (
@@ -1377,7 +1455,9 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
             <span className="text-xs font-semibold text-[#0F223D]">
               {deptTab === 'Fabric'
                 ? `Fabric Processes (${activeSpecChips.length})`
-                : `Trims Items (${activeSpecChips.length})`}
+                : deptTab === 'Trims'
+                  ? `Trims Items (${activeSpecChips.length})`
+                  : `Job Work Processes (${activeSpecChips.length})`}
             </span>
             {specFilter !== 'All' && (
               <button
@@ -1445,9 +1525,9 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
           />
         </div>
         {deptTab === 'Other' && (
-          <select value={otherDeptFilter} onChange={(e) => setOtherDeptFilter(e.target.value)} className={`${selectClass} w-48`}>
-            <option value="All">All other departments</option>
-            {SUPPLIER_DEPARTMENTS.filter((d) => d !== 'Fabric' && d !== 'Trims').map((d) => (
+          <select value={otherDeptFilter} onChange={(e) => setOtherDeptFilter(e.target.value)} className={`${selectClass} w-52`}>
+            <option value="All">All packing &amp; other categories</option>
+            {SUPPLIER_DEPARTMENTS.filter((d) => d !== 'Fabric' && d !== 'Trims' && d !== 'Job Work').map((d) => (
               <option key={d} value={d}>{d}</option>
             ))}
           </select>
@@ -1716,10 +1796,12 @@ export function SuppliersView({ canCreate, canEdit, canDelete }: { canCreate: bo
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-[#0F223D]">
                 {form.category === 'Fabric'
-                  ? 'Fabric Processes (7 Core + 5 Extra + Custom)'
+                  ? 'Fabric Processes (Core + Extra + Custom)'
                   : form.category === 'Trims'
-                    ? 'Trims Items Supplied (20 Unique Items + Custom)'
-                    : `${form.category || 'Department'} Specializations / Services`}
+                    ? 'Trims Items Supplied (Labels, Tags, Packing + Custom)'
+                    : form.category === 'Job Work'
+                      ? 'Job Work Processes Handled (Knitting, Dyeing, Stenter, CMT + Custom)'
+                      : `${form.category || 'Department'} Specializations / Services`}
               </span>
               <span className="font-mono text-xs text-[#0F766E] font-medium">
                 {formSpecs.length} selected

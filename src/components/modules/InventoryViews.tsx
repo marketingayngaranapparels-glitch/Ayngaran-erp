@@ -3,6 +3,7 @@ import { Plus, ArrowDownLeft, ArrowUpRight, AlertTriangle, CheckCircle2 } from '
 import { authFetch } from '../../lib/firebase.ts';
 import {
   FABRIC_SUBCATEGORIES,
+  filterSuppliersByDepartment,
   formatNumber,
   INVENTORY_CATEGORIES,
   TRIM_TYPES,
@@ -738,7 +739,18 @@ export function InventoryWorkspaceView({
             <input className={inputClass} required value={newItem.itemName ?? ''} onChange={(e) => setNewItem({ ...newItem, itemName: e.target.value })} />
           </FormField>
           <FormField label="Category">
-            <select className={selectClass} value={newItem.category ?? 'Raw Fabric'} onChange={(e) => setNewItem({ ...newItem, category: e.target.value })}>
+            <select
+              className={selectClass}
+              value={newItem.category ?? 'Raw Fabric'}
+              onChange={(e) => {
+                const nextCat = e.target.value;
+                const nextMatches = filterSuppliersByDepartment(suppliers, nextCat);
+                const keepId = nextMatches.some((s) => String(s.id) === String(newItem.supplierId ?? ''))
+                  ? String(newItem.supplierId ?? '')
+                  : '';
+                setNewItem({ ...newItem, category: nextCat, supplierId: keepId });
+              }}
+            >
               {INVENTORY_CATEGORIES.map((c) => <option key={c}>{c}</option>)}
             </select>
           </FormField>
@@ -749,8 +761,19 @@ export function InventoryWorkspaceView({
           </FormField>
           <FormField label="Supplier">
             <select className={selectClass} value={newItem.supplierId ?? ''} onChange={(e) => setNewItem({ ...newItem, supplierId: e.target.value })}>
-              <option value="">Select supplier</option>
-              {suppliers.map((s) => <option key={s.id} value={s.id}>{s.companyName}</option>)}
+              {(() => {
+                const cat = String(newItem.category ?? 'Raw Fabric');
+                const matched = filterSuppliersByDepartment(suppliers, cat, undefined, editingItemId ? String(newItem.supplierId ?? '') : null);
+                if (matched.length === 0) {
+                  return <option value="">No {cat} suppliers added yet</option>;
+                }
+                return (
+                  <>
+                    <option value="">Select {cat} supplier...</option>
+                    {matched.map((s) => <option key={s.id} value={s.id}>{s.companyName}</option>)}
+                  </>
+                );
+              })()}
             </select>
           </FormField>
           <FormField label="Composition">
@@ -954,21 +977,18 @@ export function InventoryWorkspaceView({
                 value={trimForm.supplierId}
                 onChange={(e) => setTrimForm({ ...trimForm, supplierId: e.target.value })}
               >
-                <option value="">Select supplier</option>
-                {suppliers.filter((s) => s.category === 'Trims').length > 0 && (
-                  <optgroup label="Trims Department">
-                    {suppliers
-                      .filter((s) => s.category === 'Trims')
-                      .map((s) => <option key={s.id} value={String(s.id)}>{s.companyName}</option>)}
-                  </optgroup>
-                )}
-                {suppliers.filter((s) => s.category !== 'Trims').length > 0 && (
-                  <optgroup label="Other Departments">
-                    {suppliers
-                      .filter((s) => s.category !== 'Trims')
-                      .map((s) => <option key={s.id} value={String(s.id)}>{s.companyName} ({s.category})</option>)}
-                  </optgroup>
-                )}
+                {(() => {
+                  const trimSuppliers = filterSuppliersByDepartment(suppliers, 'Trims', undefined, editingTrimId ? trimForm.supplierId : null);
+                  if (trimSuppliers.length === 0) {
+                    return <option value="">No Trims suppliers added yet</option>;
+                  }
+                  return (
+                    <>
+                      <option value="">Select Trims supplier...</option>
+                      {trimSuppliers.map((s) => <option key={s.id} value={String(s.id)}>{s.companyName}</option>)}
+                    </>
+                  );
+                })()}
               </select>
             </FormField>
           </div>
