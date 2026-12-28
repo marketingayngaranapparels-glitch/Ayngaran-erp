@@ -34,10 +34,15 @@ interface ErpUser {
   department: string;
   username?: string | null;
   buyerId?: number | null;
+  assignedBuyerIds?: number[];
   supplierId?: number | null;
 }
 
 const ACTIVE_BUYER_STORAGE_KEY = 'ayngaran_active_buyer_id';
+
+function isMerchandisingRole(role?: string): boolean {
+  return role === 'Merchandiser' || role === 'Merchandising Manager';
+}
 
 export default function App() {
   const [erpUser, setErpUser] = useState<ErpUser | null>(null);
@@ -55,6 +60,19 @@ export default function App() {
       return null;
     }
   });
+
+  const assignedBuyerIds = useMemo(
+    () =>
+      Array.isArray(erpUser?.assignedBuyerIds)
+        ? erpUser!.assignedBuyerIds.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+        : [],
+    [erpUser?.assignedBuyerIds],
+  );
+  const isSingleBuyerMerch =
+    isMerchandisingRole(erpUser?.role) && assignedBuyerIds.length === 1;
+  const isMerchMultiBuyer =
+    isMerchandisingRole(erpUser?.role) && assignedBuyerIds.length > 1;
+  const isBuyerLocked = erpUser?.role === 'Buyer' || isSingleBuyerMerch;
 
   const refreshWorkspaceBuyers = useCallback(async () => {
     try {
@@ -82,14 +100,24 @@ export default function App() {
     }
     if (erpUser.role === 'Buyer' && erpUser.buyerId) {
       setActiveBuyerId(erpUser.buyerId);
+    } else if (isSingleBuyerMerch) {
+      setActiveBuyerId(assignedBuyerIds[0]);
     }
     void refreshWorkspaceBuyers();
-  }, [erpUser?.id, erpUser?.role, erpUser?.buyerId, refreshWorkspaceBuyers]);
+  }, [erpUser?.id, erpUser?.role, erpUser?.buyerId, isSingleBuyerMerch, assignedBuyerIds, refreshWorkspaceBuyers]);
 
   function selectActiveBuyer(buyerId: number | null, jumpToModule?: NavModuleKey) {
     if (erpUser?.role === 'Buyer' && erpUser.buyerId) {
       setActiveBuyerId(erpUser.buyerId);
       if (jumpToModule) setActiveModule(jumpToModule);
+      return;
+    }
+    if (isSingleBuyerMerch) {
+      setActiveBuyerId(assignedBuyerIds[0]);
+      if (jumpToModule) setActiveModule(jumpToModule);
+      return;
+    }
+    if (buyerId && isMerchMultiBuyer && !assignedBuyerIds.includes(buyerId)) {
       return;
     }
     setActiveBuyerId(buyerId);
@@ -105,15 +133,15 @@ export default function App() {
     if (jumpToModule) setActiveModule(jumpToModule);
   }
 
-  // Ensure a deleted buyer does not stay stuck selected
+  // Ensure a deleted or unassigned buyer does not stay stuck selected
   useEffect(() => {
-    if (activeBuyerId && workspaceBuyers.length > 0 && erpUser?.role !== 'Buyer') {
+    if (activeBuyerId && workspaceBuyers.length > 0 && !isBuyerLocked) {
       const exists = workspaceBuyers.some((b) => b.id === activeBuyerId);
       if (!exists) {
         selectActiveBuyer(null);
       }
     }
-  }, [workspaceBuyers, activeBuyerId, erpUser?.role]);
+  }, [workspaceBuyers, activeBuyerId, isBuyerLocked]);
 
   const activeBuyerName = useMemo(() => {
     if (!activeBuyerId) return '';
@@ -156,6 +184,21 @@ export default function App() {
     setErpUser(payload.user);
     setPermissions(payload.permissions);
     setActiveModule('dashboard');
+    const ids = Array.isArray(payload.user.assignedBuyerIds)
+      ? payload.user.assignedBuyerIds.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+      : [];
+    if (payload.user.role === 'Buyer' && payload.user.buyerId) {
+      setActiveBuyerId(payload.user.buyerId);
+    } else if (isMerchandisingRole(payload.user.role) && ids.length === 1) {
+      setActiveBuyerId(ids[0]);
+      try {
+        window.localStorage.setItem(ACTIVE_BUYER_STORAGE_KEY, String(ids[0]));
+      } catch {
+        // ignore
+      }
+    } else if (isMerchandisingRole(payload.user.role) && ids.length > 1) {
+      setActiveBuyerId((cur) => (cur && ids.includes(cur) ? cur : null));
+    }
   }
 
   if (!erpUser) {
@@ -203,6 +246,8 @@ export default function App() {
       buyers={workspaceBuyers}
       activeBuyerId={activeBuyerId}
       activeBuyerName={activeBuyerName}
+      isBuyerLocked={isBuyerLocked}
+      isMerchMultiBuyer={isMerchMultiBuyer}
       onSelectActiveBuyer={(buyerId, jumpToModule) => selectActiveBuyer(buyerId, jumpToModule)}
       onLogout={() => {
         void logOut().finally(clearSessionState);
@@ -212,12 +257,16 @@ export default function App() {
         <DashboardView
           onNavigate={(k) => setActiveModule(k as NavModuleKey)}
           isBuyer={erpUser.role === 'Buyer'}
+          activeBuyerId={activeBuyerId}
+          onSelectActiveBuyer={(buyerId, jumpToModule) => selectActiveBuyer(buyerId, jumpToModule as NavModuleKey | undefined)}
         />
       )}
       {activeModule === 'onhand' && (
         <OnHandBuyerStatusView
           onNavigate={(k) => setActiveModule(k as NavModuleKey)}
           isBuyer={erpUser.role === 'Buyer'}
+          activeBuyerId={activeBuyerId}
+          onSelectActiveBuyer={(buyerId) => selectActiveBuyer(buyerId)}
         />
       )}
       {activeModule === 'buyers' && (

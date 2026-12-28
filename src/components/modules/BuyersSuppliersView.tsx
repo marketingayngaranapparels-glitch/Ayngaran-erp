@@ -50,6 +50,7 @@ interface Buyer {
   paymentTerms: string;
   currency: string;
   requirements: string;
+  merchandiserName?: string;
   isActive: boolean;
 }
 
@@ -351,7 +352,8 @@ export function BuyersView({
       b.companyName.toLowerCase().includes(search.toLowerCase()) ||
       b.contactPerson.toLowerCase().includes(search.toLowerCase()) ||
       b.country.toLowerCase().includes(search.toLowerCase()) ||
-      b.buyerCode.toLowerCase().includes(search.toLowerCase()),
+      b.buyerCode.toLowerCase().includes(search.toLowerCase()) ||
+      (b.merchandiserName || '').toLowerCase().includes(search.toLowerCase()),
   );
 
   return (
@@ -400,8 +402,8 @@ export function BuyersView({
                 exportTableToPdf(
                   'Buyer Master Directory',
                   `${filtered.length} registered buyers`,
-                  ['Code', 'Company', 'Contact', 'Country', 'Currency', 'Terms'],
-                  filtered.map((b) => [b.buyerCode, b.companyName, b.contactPerson, b.country, b.currency, b.paymentTerms]),
+                  ['Code', 'Company', 'Merchandiser', 'Contact', 'Country', 'Currency', 'Terms'],
+                  filtered.map((b) => [b.buyerCode, b.companyName, b.merchandiserName || '—', b.contactPerson, b.country, b.currency, b.paymentTerms]),
                   'ayngaran-buyers.pdf',
                 )
               }
@@ -469,6 +471,7 @@ export function BuyersView({
                 <tr>
                   <th className="px-4 py-2.5 text-left">Code</th>
                   <th className="px-4 py-2.5 text-left">Company</th>
+                  <th className="px-4 py-2.5 text-left">Merchandiser</th>
                   <th className="px-4 py-2.5 text-left">Contact</th>
                   <th className="px-4 py-2.5 text-left">Country</th>
                   <th className="px-4 py-2.5 text-left">Payment Terms</th>
@@ -492,6 +495,13 @@ export function BuyersView({
                       </button>
                       {b.requirements && (
                         <div className="text-xs text-slate-500 truncate max-w-xs">{b.requirements}</div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-xs">
+                      {b.merchandiserName ? (
+                        <span className="font-medium text-[#0F766E]">{b.merchandiserName}</span>
+                      ) : (
+                        <span className="text-slate-400">Unassigned</span>
                       )}
                     </td>
                     <td className="px-4 py-3 text-xs">
@@ -643,6 +653,14 @@ export function BuyersView({
                 {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
             </FormField>
+            <FormField label="Assigned Merchandiser" className="sm:col-span-2">
+              <input
+                className={inputClass}
+                value={form.merchandiserName ?? ''}
+                onChange={(e) => setForm({ ...form, merchandiserName: e.target.value })}
+                placeholder="e.g. Sampath Kumar, Krishna, Pradeep"
+              />
+            </FormField>
             <FormField label="Billing Address" className="sm:col-span-2">
               <input className={inputClass} value={form.billingAddress ?? ''} onChange={(e) => setForm({ ...form, billingAddress: e.target.value })} />
             </FormField>
@@ -687,6 +705,7 @@ export function BuyersView({
                 { label: 'Country', value: viewingBuyer.country },
                 { label: 'Currency', value: viewingBuyer.currency, mono: true },
                 { label: 'Payment Terms', value: viewingBuyer.paymentTerms },
+                { label: 'Assigned Merchandiser', value: viewingBuyer.merchandiserName || 'Unassigned' },
                 { label: 'Billing Address', value: viewingBuyer.billingAddress, span: true },
                 { label: 'Shipping Address', value: viewingBuyer.shippingAddress, span: true },
                 { label: 'Compliance / Requirements', value: viewingBuyer.requirements, span: true },

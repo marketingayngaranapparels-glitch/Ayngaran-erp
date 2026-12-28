@@ -108,6 +108,8 @@ export function ErpLayout({
   buyers = [],
   activeBuyerId = null,
   activeBuyerName = '',
+  isBuyerLocked = false,
+  isMerchMultiBuyer = false,
   onSelectActiveBuyer,
   onLogout,
   children,
@@ -119,12 +121,14 @@ export function ErpLayout({
   buyers?: Array<{ id: number; buyerCode: string; companyName: string }>;
   activeBuyerId?: number | null;
   activeBuyerName?: string;
+  isBuyerLocked?: boolean;
+  isMerchMultiBuyer?: boolean;
   onSelectActiveBuyer?: (buyerId: number | null, jumpToModule?: NavModuleKey) => void;
   onLogout: () => void;
   children: React.ReactNode;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const canSwitchBuyer = user.role !== 'Buyer' && Boolean(onSelectActiveBuyer) && buyers.length > 0;
+  const canSwitchBuyer = !isBuyerLocked && user.role !== 'Buyer' && Boolean(onSelectActiveBuyer) && buyers.length > 0;
   const quickBuyerTabDefs: Array<{ key: NavModuleKey; label: string }> = [
     { key: 'orders', label: 'PO / Orders' },
     { key: 'costing', label: 'Costing' },
@@ -274,7 +278,9 @@ export function ErpLayout({
                       : 'border-slate-300 bg-white text-slate-700'
                   }`}
                 >
-                  <option value="">All Buyers</option>
+                  <option value="">
+                    {isMerchMultiBuyer ? `All My Buyers (${buyers.length})` : 'All Buyers'}
+                  </option>
                   {buyers.map((b) => (
                     <option key={b.id} value={String(b.id)}>
                       {b.companyName}
@@ -298,7 +304,7 @@ export function ErpLayout({
                 Buyer Focus: {activeBuyerName || `Buyer #${activeBuyerId}`}
               </span>
               <span className="hidden sm:inline text-teal-100 text-[11px]">
-                — Showing only this buyer&apos;s PO / Orders, Costing, Budget Fixing &amp; Purchase Orders
+                — {isBuyerLocked ? 'Assigned Buyer Login — ' : ''}Showing only this buyer&apos;s PO / Orders, Costing, Budget Fixing &amp; Purchase Orders
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -316,13 +322,13 @@ export function ErpLayout({
                   {t.label}
                 </button>
               ))}
-              {user.role !== 'Buyer' && onSelectActiveBuyer && (
+              {!isBuyerLocked && user.role !== 'Buyer' && onSelectActiveBuyer && (
                 <button
                   type="button"
                   onClick={() => onSelectActiveBuyer(null)}
                   className="ml-1 inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900/35 hover:bg-slate-900/55 text-white text-[11px] font-semibold cursor-pointer"
                 >
-                  <X className="w-3 h-3" /> All Buyers
+                  <X className="w-3 h-3" /> {isMerchMultiBuyer ? 'All My Buyers' : 'All Buyers'}
                 </button>
               )}
             </div>

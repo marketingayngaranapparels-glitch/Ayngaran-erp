@@ -684,6 +684,7 @@ interface AdminUserRow {
   role: string;
   department: string;
   buyerId: number | null;
+  assignedBuyerIds?: number[];
   supplierId: number | null;
   authProvider: string;
   isActive: boolean;
@@ -788,6 +789,7 @@ export function AdminView() {
     role: 'Buyer',
     department: 'Buyer Portal',
     buyerId: '',
+    assignedBuyerIds: [] as number[],
     supplierId: '',
     isActive: true,
   });
@@ -815,6 +817,26 @@ export function AdminView() {
     if (!buyerId) return '—';
     const b = buyers.find((x) => x.id === buyerId);
     return b ? `${b.companyName} (${b.buyerCode})` : `Buyer #${buyerId}`;
+  }
+
+  function getAssignedBuyerCodes(ids?: number[]) {
+    if (!Array.isArray(ids) || ids.length === 0) return '';
+    return ids
+      .map((id) => {
+        const b = buyers.find((x) => x.id === Number(id));
+        return b ? b.buyerCode : `#${id}`;
+      })
+      .join(', ');
+  }
+
+  function getAssignedBuyerLabels(ids?: number[]) {
+    if (!Array.isArray(ids) || ids.length === 0) return 'All Buyers (Unrestricted)';
+    return ids
+      .map((id) => {
+        const b = buyers.find((x) => x.id === Number(id));
+        return b ? `${b.companyName} (${b.buyerCode})` : `Buyer #${id}`;
+      })
+      .join(', ');
   }
 
   function getSupplierLabel(supplierId: number | null) {
@@ -864,6 +886,7 @@ export function AdminView() {
               ? 'Merchandising'
               : 'Operations',
       buyerId: '',
+      assignedBuyerIds: [],
       supplierId: '',
       isActive: true,
     });
@@ -925,6 +948,7 @@ export function AdminView() {
       role: u.role,
       department: u.department || '',
       buyerId: u.buyerId ? String(u.buyerId) : '',
+      assignedBuyerIds: Array.isArray(u.assignedBuyerIds) ? u.assignedBuyerIds.map(Number) : [],
       supplierId: u.supplierId ? String(u.supplierId) : '',
       isActive: u.isActive,
     });
@@ -937,6 +961,7 @@ export function AdminView() {
     setNotice('');
     setSaving(true);
     try {
+      const isMerch = form.role === 'Merchandiser' || form.role === 'Merchandising Manager';
       const payload = {
         fullName: form.fullName,
         username: form.username,
@@ -944,6 +969,7 @@ export function AdminView() {
         role: form.role,
         department: form.department,
         buyerId: form.role === 'Buyer' && form.buyerId ? Number(form.buyerId) : null,
+        assignedBuyerIds: isMerch ? form.assignedBuyerIds : [],
         supplierId: form.role === 'Supplier' && form.supplierId ? Number(form.supplierId) : null,
         isActive: form.isActive,
         ...(form.password.trim() ? { password: form.password.trim() } : {}),
@@ -1259,6 +1285,67 @@ export function AdminView() {
         </div>
       </div>
 
+      {/* Buyer-Assigned Merchandiser Logins Quick Access */}
+      {(() => {
+        const assignedMerch = users.filter(
+          (u) =>
+            (u.role === 'Merchandiser' || u.role === 'Merchandising Manager') &&
+            Array.isArray(u.assignedBuyerIds) &&
+            u.assignedBuyerIds.length > 0,
+        );
+        if (assignedMerch.length === 0) return null;
+        return (
+          <div className="bg-white border border-teal-200 rounded-lg overflow-hidden">
+            <div className="px-5 py-3 bg-teal-50/70 border-b border-teal-200 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display text-sm font-semibold text-[#0F223D]">
+                  Merchandiser Buyer-Linked Logins
+                </h2>
+                <p className="text-[11px] text-slate-600">
+                  Each merchandiser signs in with their own Username &amp; Password and only sees their assigned buyer&apos;s Orders, Costing, Budget Fixing &amp; Purchase Orders.
+                </p>
+              </div>
+            </div>
+            <div className="grid md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-200">
+              {assignedMerch.map((m) => (
+                <div key={m.id} className="p-4 flex flex-col justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-[#0F223D]">{m.fullName}</span>
+                      <span className="font-mono text-xs font-semibold text-[#0F766E] bg-teal-50 border border-teal-200 px-2 py-0.5 rounded">
+                        {m.username || 'no-id'}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-600">
+                      Assigned Buyers:{' '}
+                      <span className="font-semibold text-[#0F223D]">
+                        {getAssignedBuyerCodes(m.assignedBuyerIds)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openEditUser(m)}
+                      className={`${btnSecondary} py-1 px-2.5 text-xs`}
+                    >
+                      Edit Buyers
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleResetPassword(m)}
+                      className="inline-flex items-center gap-1 py-1 px-2.5 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium cursor-pointer"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" /> Set / Reset Password
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* User Directory */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
@@ -1313,11 +1400,24 @@ export function AdminView() {
                     <div className="font-mono text-xs text-slate-500">{u.email}</div>
                   </td>
                   <td className="px-4 py-3 text-xs text-slate-700">
-                    {u.role === 'Buyer'
-                      ? getBuyerLabel(u.buyerId)
-                      : u.role === 'Supplier'
-                        ? getSupplierLabel(u.supplierId)
-                        : u.department || '—'}
+                    {u.role === 'Buyer' ? (
+                      getBuyerLabel(u.buyerId)
+                    ) : u.role === 'Supplier' ? (
+                      getSupplierLabel(u.supplierId)
+                    ) : (u.role === 'Merchandiser' || u.role === 'Merchandising Manager') &&
+                      Array.isArray(u.assignedBuyerIds) &&
+                      u.assignedBuyerIds.length > 0 ? (
+                      <div>
+                        <span className="font-mono font-semibold text-[#0F766E]">
+                          {getAssignedBuyerCodes(u.assignedBuyerIds)}
+                        </span>
+                        <div className="text-[11px] text-slate-400">
+                          {u.assignedBuyerIds.length} assigned buyer{u.assignedBuyerIds.length === 1 ? '' : 's'}
+                        </div>
+                      </div>
+                    ) : (
+                      u.department || '—'
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     <select
@@ -1665,6 +1765,56 @@ export function AdminView() {
             </FormField>
           </div>
 
+          {(form.role === 'Merchandiser' || form.role === 'Merchandising Manager') && (
+            <div className="rounded-md border border-teal-200 bg-teal-50/40 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-[#0F223D]">
+                  Assigned Buyers (Login Scope)
+                </div>
+                <span className="text-[11px] text-slate-600">
+                  {form.assignedBuyerIds.length === 0
+                    ? 'None checked = all buyers visible'
+                    : `${form.assignedBuyerIds.length} buyer${form.assignedBuyerIds.length === 1 ? '' : 's'} linked`}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600">
+                When buyers are checked, this merchandiser will strictly see only those buyers&apos; POs, Orders, Costing, Budget Fixing, Purchase Orders, and Dashboard.
+              </p>
+              <div className="grid sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-1">
+                {buyers.map((b) => {
+                  const checked = form.assignedBuyerIds.includes(b.id);
+                  return (
+                    <label
+                      key={b.id}
+                      className={`flex items-center gap-2 px-2.5 py-1.5 rounded border text-xs cursor-pointer transition-colors ${
+                        checked
+                          ? 'bg-white border-[#0F766E] text-[#0F223D] font-medium'
+                          : 'bg-white/70 border-slate-200 text-slate-600 hover:border-slate-300'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setForm((f) => ({
+                            ...f,
+                            assignedBuyerIds: checked
+                              ? f.assignedBuyerIds.filter((x) => x !== b.id)
+                              : [...f.assignedBuyerIds, b.id],
+                          }))
+                        }
+                        className="accent-[#0F766E] w-3.5 h-3.5 shrink-0"
+                      />
+                      <span className="truncate">
+                        <span className="font-mono font-semibold text-[#0F766E]">{b.buyerCode}</span> — {b.companyName}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
             <input
               type="checkbox"
@@ -1701,7 +1851,20 @@ export function AdminView() {
                 { label: 'Role', value: viewingUser.role },
                 { label: 'Unique ID', value: viewingUser.username || 'Not set', mono: true },
                 { label: 'Email', value: viewingUser.email, mono: true },
-                { label: 'Department / Buyer', value: viewingUser.role === 'Buyer' ? getBuyerLabel(viewingUser.buyerId) : viewingUser.department },
+                {
+                  label:
+                    viewingUser.role === 'Buyer'
+                      ? 'Linked Buyer'
+                      : viewingUser.role === 'Merchandiser' || viewingUser.role === 'Merchandising Manager'
+                        ? 'Assigned Buyers'
+                        : 'Department',
+                  value:
+                    viewingUser.role === 'Buyer'
+                      ? getBuyerLabel(viewingUser.buyerId)
+                      : viewingUser.role === 'Merchandiser' || viewingUser.role === 'Merchandising Manager'
+                        ? getAssignedBuyerLabels(viewingUser.assignedBuyerIds)
+                        : viewingUser.department,
+                },
                 { label: 'Status', value: <StatusText status={viewingUser.isActive ? 'Active' : 'Inactive'} /> },
               ]}
             />

@@ -85,15 +85,19 @@ interface DashboardData {
 export function DashboardView({
   onNavigate,
   isBuyer = false,
+  activeBuyerId = null,
+  onSelectActiveBuyer,
 }: {
   onNavigate: (moduleKey: string) => void;
   isBuyer?: boolean;
+  activeBuyerId?: number | null;
+  onSelectActiveBuyer?: (buyerId: number | null, jumpToModule?: string) => void;
 }) {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const [buyerId, setBuyerId] = useState('');
+  const [buyerId, setBuyerId] = useState(activeBuyerId ? String(activeBuyerId) : '');
   const [orderId, setOrderId] = useState('');
   const [department, setDepartment] = useState('All');
   const [fromDate, setFromDate] = useState('');
@@ -126,6 +130,12 @@ export function DashboardView({
   }
 
   useEffect(() => {
+    const next = activeBuyerId ? String(activeBuyerId) : '';
+    setBuyerId(next);
+    setOrderId('');
+  }, [activeBuyerId]);
+
+  useEffect(() => {
     void loadDashboard();
   }, [buyerId, orderId, department, fromDate, toDate]);
 
@@ -148,19 +158,45 @@ export function DashboardView({
   }
 
   const k = data?.kpis;
+  const effectiveBuyerId = activeBuyerId ? String(activeBuyerId) : buyerId;
+  const scopedBuyers = activeBuyerId
+    ? (data?.buyers ?? []).filter((b) => b.id === activeBuyerId)
+    : (data?.buyers ?? []);
+  const activeBuyerObj = activeBuyerId
+    ? (data?.buyers ?? []).find((b) => b.id === activeBuyerId) ?? null
+    : null;
   const visibleOrders = (data?.orders ?? []).filter(
-    (o) => !buyerId || !o.buyerId || String(o.buyerId) === buyerId,
+    (o) => !effectiveBuyerId || !o.buyerId || String(o.buyerId) === effectiveBuyerId,
   );
+
+  function resolveBuyerIdForRow(row: DashboardData['orderProfitability'][number]): number | null {
+    const ord = (data?.orders ?? []).find((o) => o.id === row.orderId);
+    if (ord?.buyerId) return ord.buyerId;
+    const byName = (data?.buyers ?? []).find(
+      (b) => b.companyName.trim().toLowerCase() === (row.buyerName || '').trim().toLowerCase(),
+    );
+    return byName?.id ?? null;
+  }
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title={isBuyer ? 'My Order Dashboard' : 'Executive Operations Dashboard'}
+        title={
+          isBuyer
+            ? 'My Order Dashboard'
+            : activeBuyerObj
+              ? `${activeBuyerObj.companyName} — Dashboard`
+              : 'Executive Operations Dashboard'
+        }
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" onClick={() => onNavigate('onhand')} className={btnTeal}>
               <Activity className="w-3.5 h-3.5" />
-              {isBuyer ? 'My Order Status' : 'All Buyer Status'}
+              {isBuyer
+                ? 'My Order Status'
+                : activeBuyerObj
+                  ? `All Details: ${activeBuyerObj.companyName}`
+                  : 'All Buyer Status'}
             </button>
             <button type="button" onClick={() => setProfileOpen(true)} className={btnSecondary}>
               <FileText className="w-3.5 h-3.5" />
@@ -174,21 +210,76 @@ export function DashboardView({
         }
       />
 
+      {/* Buyer Quick-Select Strip — click one buyer to check ALL their details */}
+      {!isBuyer && !activeBuyerId && (data?.buyers ?? []).length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2">
+          <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
+            Click a Buyer to View All Details (POs, Orders, Costing, Budget Fixing &amp; Status)
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {(data?.buyers ?? []).map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => onSelectActiveBuyer?.(b.id, 'onhand')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-teal-50 text-[#0F766E] border border-teal-200 hover:bg-[#0F766E] hover:text-white transition-colors cursor-pointer"
+              >
+                {b.companyName} →
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Focused Buyer Direct Links Panel */}
+      {!isBuyer && activeBuyerId && (
+        <div className="bg-teal-50 border border-teal-200 rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-teal-950">
+            Showing dashboard details for{' '}
+            <strong className="text-[#0F223D]">{activeBuyerObj?.companyName || `Buyer #${activeBuyerId}`}</strong> only.
+            Open any section below to check full details:
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                ['onhand', 'Full Order Status'],
+                ['orders', 'PO / Orders'],
+                ['costing', 'Costing'],
+                ['budget', 'Budget Fixing'],
+                ['purchasing', 'Purchase Orders'],
+                ['buyers', 'Buyer Profile'],
+              ] as const
+            ).map(([mod, label]) => (
+              <button
+                key={mod}
+                type="button"
+                onClick={() => onNavigate(mod)}
+                className="px-2.5 py-1.5 rounded text-xs font-semibold bg-white text-[#0F766E] border border-teal-300 hover:bg-[#0F766E] hover:text-white transition-colors cursor-pointer"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Filter Bar */}
       <div className="bg-white border border-slate-200 rounded-lg p-3.5 grid grid-cols-2 md:grid-cols-5 gap-3">
         <div>
           <label className="block text-[11px] font-medium text-slate-500 mb-1">Buyer</label>
           <select
-            value={isBuyer ? String(data?.buyers[0]?.id ?? '') : buyerId}
-            disabled={isBuyer}
+            value={isBuyer ? String(data?.buyers[0]?.id ?? '') : effectiveBuyerId}
+            disabled={isBuyer || Boolean(activeBuyerId)}
             onChange={(e) => {
-              setBuyerId(e.target.value);
+              const v = e.target.value;
+              setBuyerId(v);
               setOrderId('');
+              onSelectActiveBuyer?.(v ? Number(v) : null);
             }}
-            className={`${selectClass} ${isBuyer ? 'bg-slate-50 text-slate-700 cursor-not-allowed' : ''}`}
+            className={`${selectClass} ${isBuyer || activeBuyerId ? 'bg-teal-50 border-[#0F766E] text-[#0F766E] font-semibold cursor-not-allowed' : ''}`}
           >
-            {!isBuyer && <option value="">All buyers</option>}
-            {data?.buyers.map((b) => (
+            {!isBuyer && !activeBuyerId && <option value="">All buyers</option>}
+            {scopedBuyers.map((b) => (
               <option key={b.id} value={b.id}>
                 {b.companyName}
               </option>
@@ -490,7 +581,22 @@ export function DashboardView({
                     <div className="font-mono text-xs font-medium text-[#0F223D]">{row.orderNo}</div>
                     <div className="text-xs text-slate-500">{row.styleNumber}</div>
                   </td>
-                  <td className="px-4 py-2.5 text-slate-700">{row.buyerName}</td>
+                  <td className="px-4 py-2.5 text-slate-700">
+                    {(() => {
+                      const bId = resolveBuyerIdForRow(row);
+                      if (!bId || isBuyer) return row.buyerName;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => onSelectActiveBuyer?.(bId, 'onhand')}
+                          className="font-semibold text-[#0F223D] hover:text-[#0F766E] hover:underline text-left cursor-pointer"
+                          title={`Open all details for ${row.buyerName}`}
+                        >
+                          {row.buyerName}
+                        </button>
+                      );
+                    })()}
+                  </td>
                   <td className="px-4 py-2.5"><StatusText status={row.status} /></td>
                   <td className="px-4 py-2.5 text-right font-mono tabular-nums text-xs">
                     {formatNumber(row.orderQty)}

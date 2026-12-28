@@ -8,6 +8,30 @@ import {
   verifyLocalToken,
 } from '../server/credentials.ts';
 
+export function parseAssignedBuyerIds(raw: unknown): number[] {
+  let arr: unknown[] = [];
+  if (Array.isArray(raw)) {
+    arr = raw;
+  } else if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) arr = parsed;
+    } catch {
+      arr = raw.split(',');
+    }
+  }
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const item of arr) {
+    const num = Number(item);
+    if (Number.isInteger(num) && num > 0 && !seen.has(num)) {
+      seen.add(num);
+      out.push(num);
+    }
+  }
+  return out.sort((a, b) => a - b);
+}
+
 export interface ErpUserRecord {
   id: number;
   uid: string;
@@ -17,6 +41,7 @@ export interface ErpUserRecord {
   role: string;
   department: string;
   buyerId: number | null;
+  assignedBuyerIds: number[];
   supplierId: number | null;
   authProvider: string;
   isActive: boolean;
@@ -36,6 +61,7 @@ function toSafeUser(row: typeof users.$inferSelect): ErpUserRecord {
     role: row.role,
     department: row.department,
     buyerId: row.buyerId ?? null,
+    assignedBuyerIds: parseAssignedBuyerIds(row.assignedBuyerIds),
     supplierId: row.supplierId ?? null,
     authProvider: row.authProvider,
     isActive: row.isActive,

@@ -13,6 +13,7 @@ export interface LoginSuccessPayload {
     department: string;
     username?: string | null;
     buyerId?: number | null;
+    assignedBuyerIds?: number[];
   };
   permissions: Record<string, PermissionSet>;
 }

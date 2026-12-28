@@ -43,7 +43,7 @@ import {
   trimsApprovals,
   users,
 } from './src/db/schema.ts';
-import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { parseAssignedBuyerIds, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { seedInitialErpDataIfEmpty, ensureRolePermissionsSeeded } from './src/server/seed.ts';
 import {
   computeCostingTemplate,
@@ -290,6 +290,51 @@ function getScopedBuyerId(req: AuthRequest): number | null | 'none' {
   return null;
 }
 
+/**
+ * Returns the list of Buyer IDs visible to the signed-in user:
+ * - Buyer role: [buyerId] (or [] if unassigned)
+ * - Merchandiser / Merchandising Manager with assignedBuyerIds: strictly those IDs
+ * - Admin / Managing Director / unassigned staff: null (all buyers visible)
+ */
+function getScopedBuyerIds(req: AuthRequest): number[] | null {
+  if (!req.erpUser) return [];
+  if (req.erpUser.role === 'Buyer') {
+    return req.erpUser.buyerId ? [Number(req.erpUser.buyerId)] : [];
+  }
+  if (
+    (req.erpUser.role === 'Merchandiser' || req.erpUser.role === 'Merchandising Manager') &&
+    Array.isArray(req.erpUser.assignedBuyerIds) &&
+    req.erpUser.assignedBuyerIds.length > 0
+  ) {
+    return req.erpUser.assignedBuyerIds;
+  }
+  return null;
+}
+
+function canAccessBuyer(req: AuthRequest, buyerId: number | null | undefined): boolean {
+  const allowed = getScopedBuyerIds(req);
+  if (allowed === null) return true;
+  if (!buyerId || !Number.isInteger(Number(buyerId))) return false;
+  return allowed.includes(Number(buyerId));
+}
+
+async function canAccessOrder(req: AuthRequest, orderId: number | null | undefined): Promise<boolean> {
+  const allowed = getScopedBuyerIds(req);
+  if (allowed === null) return true;
+  if (!orderId || !Number.isInteger(Number(orderId))) return false;
+  const [ord] = await db
+    .select({ buyerId: orders.buyerId })
+    .from(orders)
+    .where(eq(orders.id, Number(orderId)))
+    .limit(1);
+  if (!ord) return false;
+  return allowed.includes(Number(ord.buyerId));
+}
+
+function formatUserResponse<T extends { assignedBuyerIds?: unknown }>(u: T): Omit<T, 'assignedBuyerIds'> & { assignedBuyerIds: number[] } {
+  return { ...u, assignedBuyerIds: parseAssignedBuyerIds(u.assignedBuyerIds) };
+}
+
 function getScopedSupplierId(req: AuthRequest): number | null | 'none' {
   if (req.erpUser?.role === 'Supplier') {
     return req.erpUser.supplierId ? Number(req.erpUser.supplierId) : 'none';
@@ -327,6 +372,7 @@ const publicUserColumns = {
   role: users.role,
   department: users.department,
   buyerId: users.buyerId,
+  assignedBuyerIds: users.assignedBuyerIds,
   supplierId: users.supplierId,
   authProvider: users.authProvider,
   isActive: users.isActive,
@@ -487,6 +533,7 @@ app.post('/api/auth/setup-admin', async (req, res) => {
         role: adminRow.role,
         department: adminRow.department,
         buyerId: adminRow.buyerId,
+        assignedBuyerIds: parseAssignedBuyerIds(adminRow.assignedBuyerIds),
         supplierId: adminRow.supplierId,
         authProvider: adminRow.authProvider,
         isActive: adminRow.isActive,
@@ -566,6 +613,7 @@ app.post('/api/auth/login', async (req, res) => {
         role: userRow.role,
         department: userRow.department,
         buyerId: userRow.buyerId,
+        assignedBuyerIds: parseAssignedBuyerIds(userRow.assignedBuyerIds),
         supplierId: userRow.supplierId,
         authProvider: userRow.authProvider,
         isActive: userRow.isActive,
@@ -612,15 +660,20 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
   if (denySupplier(req, res)) return;
   try {
     const scopedBuyer = getScopedBuyerId(req);
+    const scopedBuyerIds = getScopedBuyerIds(req);
     const isBuyerScoped = scopedBuyer !== null;
     const rawQueryBuyerId = req.query.buyerId ? Number(req.query.buyerId) : null;
+    const requestedBuyerId =
+      rawQueryBuyerId && Number.isInteger(rawQueryBuyerId) && rawQueryBuyerId > 0
+        ? rawQueryBuyerId
+        : null;
     const buyerIdFilter =
       scopedBuyer === 'none'
         ? -1
         : scopedBuyer !== null
           ? scopedBuyer
-          : rawQueryBuyerId && Number.isInteger(rawQueryBuyerId) && rawQueryBuyerId > 0
-            ? rawQueryBuyerId
+          : requestedBuyerId && (scopedBuyerIds === null || scopedBuyerIds.includes(requestedBuyerId))
+            ? requestedBuyerId
             : null;
     const rawOrderId = req.query.orderId ? Number(req.query.orderId) : null;
     const orderIdFilter =
@@ -630,9 +683,9 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
     const toDate = typeof req.query.toDate === 'string' ? req.query.toDate : '';
 
     const [
-      allBuyers,
+      allBuyersRaw,
       allSuppliers,
-      allOrders,
+      allOrdersRaw,
       allItems,
       allPos,
       allSamples,
@@ -655,6 +708,11 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
       db.select().from(qualityInspections),
     ]);
 
+    const allBuyers =
+      scopedBuyerIds !== null ? allBuyersRaw.filter((b) => scopedBuyerIds.includes(b.id)) : allBuyersRaw;
+    const allOrders =
+      scopedBuyerIds !== null ? allOrdersRaw.filter((o) => scopedBuyerIds.includes(o.buyerId)) : allOrdersRaw;
+
     const buyerScopedOrders = buyerIdFilter
       ? allOrders.filter((o) => o.buyerId === buyerIdFilter)
       : allOrders;
@@ -664,7 +722,7 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
       return true;
     });
     const orderIdSet = new Set(filteredOrders.map((o) => o.id));
-    const hasOrderScope = Boolean(orderIdFilter || buyerIdFilter);
+    const hasOrderScope = Boolean(orderIdFilter || buyerIdFilter || scopedBuyerIds !== null);
 
     const filteredProd = allProdLogs.filter((p) => {
       if (hasOrderScope && !orderIdSet.has(p.orderId)) return false;
@@ -993,10 +1051,13 @@ app.get('/api/onhand-buyer-status', requireAuth, async (req: AuthRequest, res) =
       finByOrder.set(f.orderId, arr);
     }
 
+    const scopedBuyerIdsForStatus = getScopedBuyerIds(req);
     const merchSet = new Set<string>();
     const visibleBuyers = buyerIdFilter
-      ? allBuyers.filter((b) => b.id === buyerIdFilter)
-      : allBuyers;
+      ? allBuyers.filter((b) => b.id === buyerIdFilter && (scopedBuyerIdsForStatus === null || scopedBuyerIdsForStatus.includes(b.id)))
+      : scopedBuyerIdsForStatus !== null
+        ? allBuyers.filter((b) => scopedBuyerIdsForStatus.includes(b.id))
+        : allBuyers;
 
     let totalOnHandOrders = 0;
     let totalOnHandQty = 0;
@@ -1364,14 +1425,14 @@ app.get('/api/onhand-buyer-status', requireAuth, async (req: AuthRequest, res) =
 app.get('/api/buyers', requireAuth, async (req: AuthRequest, res) => {
   if (denySupplier(req, res)) return;
   try {
-    const scopedBuyer = getScopedBuyerId(req);
-    if (scopedBuyer === 'none') {
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    if (scopedBuyerIds !== null && scopedBuyerIds.length === 0) {
       res.json([]);
       return;
     }
     const rows =
-      scopedBuyer !== null
-        ? await db.select().from(buyers).where(eq(buyers.id, scopedBuyer))
+      scopedBuyerIds !== null
+        ? await db.select().from(buyers).where(inArray(buyers.id, scopedBuyerIds)).orderBy(desc(buyers.id))
         : await db.select().from(buyers).orderBy(desc(buyers.id));
     res.json(rows);
   } catch (err) {
@@ -1481,6 +1542,7 @@ app.post('/api/buyers', requireAuth, async (req: AuthRequest, res) => {
         country: String(body.country ?? 'India'),
         paymentTerms: String(body.paymentTerms ?? 'Net 30 Days'),
         currency: String(body.currency ?? 'USD'),
+        merchandiserName: String(body.merchandiserName ?? ''),
         requirements: String(body.requirements ?? ''),
         isActive: body.isActive !== false,
       })
@@ -1512,6 +1574,10 @@ app.put('/api/buyers/:id', requireAuth, async (req: AuthRequest, res) => {
       res.status(400).json({ error: 'Invalid buyer ID.' });
       return;
     }
+    if (!canAccessBuyer(req, id)) {
+      res.status(403).json({ error: 'You do not have access to modify this buyer.' });
+      return;
+    }
     const b = req.body ?? {};
     const updated = await db
       .update(buyers)
@@ -1525,6 +1591,7 @@ app.put('/api/buyers/:id', requireAuth, async (req: AuthRequest, res) => {
         country: b.country,
         paymentTerms: b.paymentTerms,
         currency: b.currency,
+        ...(b.merchandiserName !== undefined ? { merchandiserName: String(b.merchandiserName ?? '') } : {}),
         requirements: b.requirements,
         isActive: b.isActive,
       })
@@ -2240,14 +2307,14 @@ app.delete('/api/suppliers/:id', requireAuth, async (req: AuthRequest, res) => {
 app.get('/api/orders', requireAuth, async (req: AuthRequest, res) => {
   if (denySupplier(req, res)) return;
   try {
-    const scopedBuyer = getScopedBuyerId(req);
-    if (scopedBuyer === 'none') {
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    if (scopedBuyerIds !== null && scopedBuyerIds.length === 0) {
       res.json([]);
       return;
     }
     const [allOrders, allBuyers, allItems, allTrims] = await Promise.all([
-      scopedBuyer !== null
-        ? db.select().from(orders).where(eq(orders.buyerId, scopedBuyer)).orderBy(desc(orders.id))
+      scopedBuyerIds !== null
+        ? db.select().from(orders).where(inArray(orders.buyerId, scopedBuyerIds)).orderBy(desc(orders.id))
         : db.select().from(orders).orderBy(desc(orders.id)),
       db.select().from(buyers),
       db.select().from(orderItems),
@@ -2381,6 +2448,10 @@ app.post('/api/orders', requireAuth, async (req: AuthRequest, res) => {
       res.status(400).json({ error: 'Buyer and style number are required.' });
       return;
     }
+    if (!canAccessBuyer(req, Number(o.buyerId))) {
+      res.status(403).json({ error: 'Access restricted: you can only create orders for your assigned buyers.' });
+      return;
+    }
     const orderNo = o.orderNo?.trim() || `AA-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
     const inserted = await db
       .insert(orders)
@@ -2445,7 +2516,15 @@ app.put('/api/orders/:id', requireAuth, async (req: AuthRequest, res) => {
       res.status(400).json({ error: 'Invalid order ID.' });
       return;
     }
+    if (!(await canAccessOrder(req, id))) {
+      res.status(403).json({ error: 'Access restricted to your assigned buyers.' });
+      return;
+    }
     const o = req.body ?? {};
+    if (o.buyerId && Number.isFinite(Number(o.buyerId)) && !canAccessBuyer(req, Number(o.buyerId))) {
+      res.status(403).json({ error: 'Access restricted: cannot reassign order to an unassigned buyer.' });
+      return;
+    }
     const updatePayload: Record<string, unknown> = {
       buyerPoNumber: String(o.buyerPoNumber ?? ''),
       styleNumber: String(o.styleNumber ?? ''),
@@ -2508,13 +2587,17 @@ app.delete('/api/orders/:id', requireAuth, async (req: AuthRequest, res) => {
     }
 
     const [existing] = await db
-      .select({ id: orders.id, orderNo: orders.orderNo })
+      .select({ id: orders.id, orderNo: orders.orderNo, buyerId: orders.buyerId })
       .from(orders)
       .where(eq(orders.id, id))
       .limit(1);
 
     if (!existing) {
       res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (!canAccessBuyer(req, existing.buyerId)) {
+      res.status(403).json({ error: 'Access restricted to your assigned buyers.' });
       return;
     }
 
@@ -3104,6 +3187,10 @@ app.get('/api/costing/order-budget/:orderId', requireAuth, async (req: AuthReque
       res.status(400).json({ error: 'Invalid order ID.' });
       return;
     }
+    if (!(await canAccessOrder(req, orderId))) {
+      res.status(403).json({ error: 'Access restricted to your assigned buyers.' });
+      return;
+    }
     const excludePoId = req.query.excludePoId ? Number(req.query.excludePoId) : undefined;
     const budget = await getOrderCostBudget(orderId, excludePoId);
     res.json(budget);
@@ -3115,8 +3202,13 @@ app.get('/api/costing/order-budget/:orderId', requireAuth, async (req: AuthReque
 app.get('/api/budgets/overview', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
-    const [allOrds, allBuyers, allCostings, allBudgetSheets] = await Promise.all([
-      db.select().from(orders).orderBy(desc(orders.id)),
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    const [allOrdsRaw, allBuyers, allCostings, allBudgetSheets] = await Promise.all([
+      scopedBuyerIds !== null && scopedBuyerIds.length > 0
+        ? db.select().from(orders).where(inArray(orders.buyerId, scopedBuyerIds)).orderBy(desc(orders.id))
+        : scopedBuyerIds !== null
+          ? Promise.resolve([])
+          : db.select().from(orders).orderBy(desc(orders.id)),
       db.select({ id: buyers.id, companyName: buyers.companyName }).from(buyers),
       db
         .select({
@@ -3129,6 +3221,7 @@ app.get('/api/budgets/overview', requireAuth, async (req: AuthRequest, res) => {
         .from(costingSheets),
       db.select().from(orderBudgetSheets),
     ]);
+    const allOrds = allOrdsRaw;
     const buyerMap = new Map(allBuyers.map((b) => [b.id, b.companyName]));
     const bsMap = new Map(allBudgetSheets.map((bs) => [bs.orderId, bs]));
 
@@ -3209,6 +3302,10 @@ app.get('/api/budget-sheets/:orderId', requireAuth, async (req: AuthRequest, res
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
+    if (!canAccessBuyer(req, ord.buyerId)) {
+      res.status(403).json({ error: 'Access restricted to your assigned buyers.' });
+      return;
+    }
     const costingMatch = await findCostingForOrder(ord);
     const lockedCost = costingMatch.costing;
     const fx = lockedCost ? toInr(1, lockedCost.currency) : 1;
@@ -3266,6 +3363,10 @@ app.put('/api/budget-sheets/:orderId', requireAuth, async (req: AuthRequest, res
     const orderId = Number(req.params.orderId);
     if (!Number.isInteger(orderId) || orderId <= 0) {
       res.status(400).json({ error: 'Invalid order ID.' });
+      return;
+    }
+    if (!(await canAccessOrder(req, orderId))) {
+      res.status(403).json({ error: 'Access restricted to your assigned buyers.' });
       return;
     }
     const existing = await db.select().from(orderBudgetSheets).where(eq(orderBudgetSheets.orderId, orderId)).limit(1);
@@ -3329,6 +3430,10 @@ app.post('/api/budget-sheets/:orderId/fix', requireAuth, async (req: AuthRequest
     const orderId = Number(req.params.orderId);
     if (!Number.isInteger(orderId) || orderId <= 0) {
       res.status(400).json({ error: 'Invalid order ID.' });
+      return;
+    }
+    if (!(await canAccessOrder(req, orderId))) {
+      res.status(403).json({ error: 'Access restricted to your assigned buyers.' });
       return;
     }
     const [existing] = await db.select().from(orderBudgetSheets).where(eq(orderBudgetSheets.orderId, orderId)).limit(1);
@@ -4006,7 +4111,8 @@ app.get('/api/costing', requireAuth, async (req: AuthRequest, res) => {
       billSumByOrder.set(tx.orderId, (billSumByOrder.get(tx.orderId) ?? 0) + amt);
     }
 
-    const enriched = rows.map((r) => {
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    const enrichedAll = rows.map((r) => {
       const ord = r.orderId ? orderMap.get(r.orderId) : undefined;
       const resolvedBuyerId = r.buyerId ?? ord?.buyerId ?? null;
       const buyer = resolvedBuyerId ? buyerMap.get(resolvedBuyerId) : undefined;
@@ -4033,6 +4139,10 @@ app.get('/api/costing', requireAuth, async (req: AuthRequest, res) => {
         },
       };
     });
+    const enriched =
+      scopedBuyerIds !== null
+        ? enrichedAll.filter((r) => r.buyerId !== null && scopedBuyerIds.includes(r.buyerId))
+        : enrichedAll;
     res.json(enriched);
   } catch (err) {
     sendError(res, err, 'Failed to fetch costing sheets.');
@@ -4133,6 +4243,10 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
     const linkCheck = await resolveBuyerAndOrderForCosting(c.buyerId, c.orderId);
     if (!linkCheck.ok) {
       res.status(400).json({ error: linkCheck.error });
+      return;
+    }
+    if (!canAccessBuyer(req, linkCheck.buyerId)) {
+      res.status(403).json({ error: 'Access restricted: you can only create costing sheets for your assigned buyers.' });
       return;
     }
     const existingVersions = await db
@@ -4385,6 +4499,15 @@ app.post('/api/costing/:id/approve', requireAuth, async (req: AuthRequest, res) 
       res.status(400).json({ error: 'Invalid costing sheet ID.' });
       return;
     }
+    const [checkSheet] = await db.select({ buyerId: costingSheets.buyerId, orderId: costingSheets.orderId }).from(costingSheets).where(eq(costingSheets.id, id)).limit(1);
+    if (!checkSheet) {
+      res.status(404).json({ error: 'Costing sheet not found.' });
+      return;
+    }
+    if (!canAccessBuyer(req, checkSheet.buyerId) && !(checkSheet.orderId && (await canAccessOrder(req, checkSheet.orderId)))) {
+      res.status(403).json({ error: 'Access restricted to your assigned buyers.' });
+      return;
+    }
     const updated = await db
       .update(costingSheets)
       .set({
@@ -4490,6 +4613,10 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
     const existingSheet = existingRows[0];
     if (!existingSheet) {
       res.status(404).json({ error: 'Costing sheet not found.' });
+      return;
+    }
+    if (!canAccessBuyer(req, existingSheet.buyerId) && !(existingSheet.orderId && (await canAccessOrder(req, existingSheet.orderId)))) {
+      res.status(403).json({ error: 'Access restricted to your assigned buyers.' });
       return;
     }
     if ((existingSheet.isLocked || existingSheet.status === 'Approved') && req.erpUser?.role !== 'Managing Director') {
@@ -4770,6 +4897,15 @@ app.delete('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
       res.status(400).json({ error: 'Invalid costing sheet ID.' });
+      return;
+    }
+    const [delCheck] = await db.select({ buyerId: costingSheets.buyerId, orderId: costingSheets.orderId }).from(costingSheets).where(eq(costingSheets.id, id)).limit(1);
+    if (!delCheck) {
+      res.status(404).json({ error: 'Costing sheet not found.' });
+      return;
+    }
+    if (!canAccessBuyer(req, delCheck.buyerId) && !(delCheck.orderId && (await canAccessOrder(req, delCheck.orderId)))) {
+      res.status(403).json({ error: 'Access restricted to your assigned buyers.' });
       return;
     }
     const deleted = await db
@@ -5525,8 +5661,16 @@ app.get('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
         costingByOrder.set(c.orderId, { versionNo: c.versionNo, status: c.status, isLocked: c.isLocked });
       }
     }
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    const visiblePos =
+      scopedBuyerIds !== null
+        ? pos.filter((p) => {
+            const ord = p.orderId ? oMap.get(p.orderId) : undefined;
+            return Boolean(ord && scopedBuyerIds.includes(ord.buyerId));
+          })
+        : pos;
     res.json(
-      pos.map((p) => {
+      visiblePos.map((p) => {
         const sup = sMap.get(p.supplierId);
         const ord = p.orderId ? oMap.get(p.orderId) : undefined;
         const costMeta = p.orderId ? costingByOrder.get(p.orderId) : undefined;
@@ -7079,7 +7223,13 @@ app.get('/api/admin', requireAuth, async (req: AuthRequest, res) => {
       db.select().from(rolePermissions).orderBy(rolePermissions.role, rolePermissions.moduleKey),
       db.select().from(activityLogs).orderBy(desc(activityLogs.id)).limit(100),
     ]);
-    res.json({ users: allUsers, buyers: allBuyers, suppliers: allSuppliers, permissions: perms, activityLogs: logs });
+    res.json({
+      users: allUsers.map(formatUserResponse),
+      buyers: allBuyers,
+      suppliers: allSuppliers,
+      permissions: perms,
+      activityLogs: logs,
+    });
   } catch (err) {
     sendError(res, err, 'Failed to fetch admin configuration.');
   }
@@ -7208,6 +7358,9 @@ app.post('/api/admin/users', requireAuth, async (req: AuthRequest, res) => {
       }
     }
 
+    const isMerchRole = role === 'Merchandiser' || role === 'Merchandising Manager';
+    const assignedBuyerIds = isMerchRole ? parseAssignedBuyerIds(body.assignedBuyerIds) : [];
+
     const uid = `local_${crypto.randomBytes(12).toString('hex')}`;
     const [created] = await db
       .insert(users)
@@ -7220,11 +7373,24 @@ app.post('/api/admin/users', requireAuth, async (req: AuthRequest, res) => {
         role,
         department,
         buyerId,
+        assignedBuyerIds: JSON.stringify(assignedBuyerIds),
         supplierId,
         authProvider: 'local',
         isActive: body.isActive !== false,
       })
       .returning(publicUserColumns);
+
+    if (isMerchRole && assignedBuyerIds.length > 0) {
+      const merchDisplayName = (fullName || username).trim();
+      await db
+        .update(buyers)
+        .set({ merchandiserName: merchDisplayName })
+        .where(inArray(buyers.id, assignedBuyerIds));
+      await db
+        .update(orders)
+        .set({ merchandiserName: merchDisplayName })
+        .where(inArray(orders.buyerId, assignedBuyerIds));
+    }
 
     await logActivity(
       req,
@@ -7232,11 +7398,11 @@ app.post('/api/admin/users', requireAuth, async (req: AuthRequest, res) => {
       'CREATE_USER',
       'user',
       created.id,
-      `Created ${role} login: ${username}${buyerId ? ` (Buyer #${buyerId})` : ''}${supplierId ? ` (Supplier #${supplierId})` : ''}`,
+      `Created ${role} login: ${username}${buyerId ? ` (Buyer #${buyerId})` : ''}${assignedBuyerIds.length ? ` (Assigned Buyers: ${assignedBuyerIds.join(', ')})` : ''}${supplierId ? ` (Supplier #${supplierId})` : ''}`,
     );
 
     res.status(201).json({
-      user: created,
+      user: formatUserResponse(created),
       generatedPassword: plainPassword,
     });
   } catch (err) {
@@ -7553,6 +7719,13 @@ app.put('/api/admin/users/:id', requireAuth, async (req: AuthRequest, res) => {
       }
     }
 
+    const isMerchRole = nextRole === 'Merchandiser' || nextRole === 'Merchandising Manager';
+    const nextAssignedBuyerIds = isMerchRole
+      ? req.body?.assignedBuyerIds !== undefined
+        ? parseAssignedBuyerIds(req.body.assignedBuyerIds)
+        : parseAssignedBuyerIds(existing.assignedBuyerIds)
+      : [];
+
     const updateSet: Partial<typeof users.$inferInsert> = {
       role: nextRole,
       department: department !== undefined ? String(department) : existing.department,
@@ -7561,6 +7734,7 @@ app.put('/api/admin/users/:id', requireAuth, async (req: AuthRequest, res) => {
       email: email !== undefined ? String(email).trim().toLowerCase() : existing.email,
       username: nextUsername,
       buyerId: nextBuyerId,
+      assignedBuyerIds: JSON.stringify(nextAssignedBuyerIds),
       supplierId: nextSupplierId,
       updatedAt: new Date(),
     };
@@ -7579,8 +7753,27 @@ app.put('/api/admin/users/:id', requireAuth, async (req: AuthRequest, res) => {
       .where(eq(users.id, id))
       .returning(publicUserColumns);
 
-    await logActivity(req, 'admin', 'UPDATE_USER', 'user', id, `Updated ${updated[0].username || updated[0].email} (${nextRole})`);
-    res.json(updated[0]);
+    if (isMerchRole && nextAssignedBuyerIds.length > 0) {
+      const merchDisplayName = (updated[0].fullName || updated[0].username || '').trim();
+      await db
+        .update(buyers)
+        .set({ merchandiserName: merchDisplayName })
+        .where(inArray(buyers.id, nextAssignedBuyerIds));
+      await db
+        .update(orders)
+        .set({ merchandiserName: merchDisplayName })
+        .where(inArray(orders.buyerId, nextAssignedBuyerIds));
+    }
+
+    await logActivity(
+      req,
+      'admin',
+      'UPDATE_USER',
+      'user',
+      id,
+      `Updated ${updated[0].username || updated[0].email} (${nextRole})${nextAssignedBuyerIds.length ? ` · Buyers: ${nextAssignedBuyerIds.join(', ')}` : ''}`,
+    );
+    res.json(formatUserResponse(updated[0]));
   } catch (err) {
     sendError(res, err, 'Failed to update user account.');
   }
@@ -7930,6 +8123,10 @@ app.post('/api/costing/:id/revise', requireAuth, async (req: AuthRequest, res) =
     const [orig] = await db.select().from(costingSheets).where(eq(costingSheets.id, id)).limit(1);
     if (!orig) {
       res.status(404).json({ error: 'Costing sheet not found.' });
+      return;
+    }
+    if (!canAccessBuyer(req, orig.buyerId) && !(orig.orderId && (await canAccessOrder(req, orig.orderId)))) {
+      res.status(403).json({ error: 'Access restricted to your assigned buyers.' });
       return;
     }
 

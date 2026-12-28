@@ -151,9 +151,13 @@ function daysUntil(dateStr: string): number | null {
 export function OnHandBuyerStatusView({
   onNavigate,
   isBuyer = false,
+  activeBuyerId = null,
+  onSelectActiveBuyer,
 }: {
   onNavigate: (moduleKey: ModuleKey) => void;
   isBuyer?: boolean;
+  activeBuyerId?: number | null;
+  onSelectActiveBuyer?: (buyerId: number | null) => void;
 }) {
   const [data, setData] = useState<OnHandResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -225,11 +229,26 @@ export function OnHandBuyerStatusView({
     return true;
   }
 
-  const filteredBuyers = useMemo(() => {
+  useEffect(() => {
+    if (activeBuyerId) {
+      setBuyerFilter(String(activeBuyerId));
+      setExpandedBuyers(new Set([activeBuyerId]));
+    } else {
+      setBuyerFilter('');
+    }
+  }, [activeBuyerId]);
+
+  const scopedBuyersList = useMemo(() => {
     const list = data?.buyers ?? [];
+    return activeBuyerId ? list.filter((b) => b.buyerId === activeBuyerId) : list;
+  }, [data, activeBuyerId]);
+
+  const effectiveBuyerFilter = activeBuyerId ? String(activeBuyerId) : buyerFilter;
+
+  const filteredBuyers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return list
-      .filter((b) => (!buyerFilter || String(b.buyerId) === buyerFilter))
+    return scopedBuyersList
+      .filter((b) => (!effectiveBuyerFilter || String(b.buyerId) === effectiveBuyerFilter))
       .map((b) => {
         const matchingOrders = b.orders.filter((o) => matchesOrderFilters(b, o));
         return { buyer: b, matchingOrders };
@@ -242,7 +261,7 @@ export function OnHandBuyerStatusView({
         if (!q) return true;
         return `${buyer.companyName} ${buyer.buyerCode} ${buyer.country}`.toLowerCase().includes(q);
       });
-  }, [data, buyerFilter, statusFilter, merchFilter, dueFilter, search, showEmptyBuyers]);
+  }, [scopedBuyersList, effectiveBuyerFilter, statusFilter, merchFilter, dueFilter, search, showEmptyBuyers]);
 
   const flatRows = useMemo(() => {
     const rows: Array<{ buyer: BuyerOnHandSummary; order: LinkedOrderStatus }> = [];
@@ -295,13 +314,37 @@ export function OnHandBuyerStatusView({
     exportToCsv(`Ayngaran_All_Buyer_OnHand_Status_${new Date().toISOString().slice(0, 10)}.csv`, rows);
   }
 
-  const t = data?.totals;
+  const t = useMemo(() => {
+    if (!data) return null;
+    if (!activeBuyerId) return data.totals;
+    const list = scopedBuyersList;
+    return {
+      totalBuyers: list.length,
+      activeBuyersWithOnHand: list.filter((b) => b.onHandOrders > 0).length,
+      totalOnHandOrders: list.reduce((s, b) => s + b.onHandOrders, 0),
+      totalOnHandQty: list.reduce((s, b) => s + b.onHandQty, 0),
+      totalOnHandValueInr: list.reduce((s, b) => s + b.onHandValueInr, 0),
+      overdueOrders: list.reduce((s, b) => s + b.overdueOrders, 0),
+      totalPackedQty: list.reduce((s, b) => s + b.shipments.packedQty, 0),
+      totalShippedQty: list.reduce((s, b) => s + b.shipments.shippedQty, 0),
+      totalReceivablesInr: list.reduce((s, b) => s + b.finance.balanceDueInr, 0),
+      pendingSamples: list.reduce((s, b) => s + b.sampling.pending, 0),
+      pendingTrims: list.reduce((s, b) => s + b.trims.pending, 0),
+      openQualityCaps: list.reduce((s, b) => s + b.quality.openCaps, 0),
+    };
+  }, [data, activeBuyerId, scopedBuyersList]);
+
+  const focusedBuyerObj = activeBuyerId ? scopedBuyersList[0] ?? null : null;
 
   return (
     <div className="space-y-5">
       <PageHeader
-        title="All On-Hand Buyer Status"
-        subtitle="Unified live tracker linking every buyer's orders in hand across Costing, Sampling, Trims, Fabric, Purchasing, Production, Quality, Shipments & Finance."
+        title={focusedBuyerObj ? `${focusedBuyerObj.companyName} — All Details` : 'All On-Hand Buyer Status'}
+        subtitle={
+          focusedBuyerObj
+            ? 'Showing only this buyer across Orders, Costing, Sampling, Trims, Fabric, Purchasing, Production, Quality, Shipments & Finance.'
+            : "Unified live tracker linking every buyer's orders in hand across Costing, Sampling, Trims, Fabric, Purchasing, Production, Quality, Shipments & Finance."
+        }
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" onClick={handleExportCsv} disabled={flatRows.length === 0} className={btnSecondary}>
@@ -361,13 +404,17 @@ export function OnHandBuyerStatusView({
             />
           </div>
           <select
-            value={isBuyer ? String(data?.buyers[0]?.buyerId ?? '') : buyerFilter}
-            disabled={isBuyer}
-            onChange={(e) => setBuyerFilter(e.target.value)}
-            className={`${selectClass} ${isBuyer ? 'bg-slate-50 text-slate-700 cursor-not-allowed' : ''}`}
+            value={isBuyer ? String(data?.buyers[0]?.buyerId ?? '') : effectiveBuyerFilter}
+            disabled={isBuyer || Boolean(activeBuyerId)}
+            onChange={(e) => {
+              const v = e.target.value;
+              setBuyerFilter(v);
+              onSelectActiveBuyer?.(v ? Number(v) : null);
+            }}
+            className={`${selectClass} ${isBuyer || activeBuyerId ? 'bg-teal-50 border-[#0F766E] text-[#0F766E] font-semibold cursor-not-allowed' : ''}`}
           >
-            {!isBuyer && <option value="">All buyers</option>}
-            {(data?.buyers ?? []).map((b) => (
+            {!isBuyer && !activeBuyerId && <option value="">All buyers</option>}
+            {scopedBuyersList.map((b) => (
               <option key={b.buyerId} value={b.buyerId}>
                 {b.companyName} ({b.onHandOrders} on-hand)
               </option>
@@ -483,6 +530,26 @@ export function OnHandBuyerStatusView({
                           </span>
                           <span className="font-mono text-[11px] text-slate-500">{buyer.buyerCode}</span>
                           <span className="text-[11px] text-slate-400">· {buyer.country}</span>
+                          {!isBuyer && !activeBuyerId && onSelectActiveBuyer && (
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectActiveBuyer(buyer.buyerId);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  onSelectActiveBuyer(buyer.buyerId);
+                                }
+                              }}
+                              className="px-2 py-0.5 rounded bg-teal-50 text-[#0F766E] border border-teal-200 hover:bg-[#0F766E] hover:text-white text-[10px] font-semibold transition-colors cursor-pointer"
+                            >
+                              Focus Only This Buyer →
+                            </span>
+                          )}
                           {buyer.overdueOrders > 0 && (
                             <span className="text-[11px] font-semibold text-rose-700">
                               · {buyer.overdueOrders} Overdue
