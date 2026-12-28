@@ -31,8 +31,12 @@ import {
   SlidersHorizontal,
   History,
   Target,
+  Search,
+  HelpCircle,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo.tsx';
+import { QuickSearchPalette } from './QuickSearchPalette.tsx';
+import { ErpGuideModal } from './ErpGuideModal.tsx';
 import type { NavModuleKey } from '../lib/erp-constants.ts';
 
 interface NavGroup {
@@ -128,6 +132,34 @@ export function ErpLayout({
   children: React.ReactNode;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [quickFindOpen, setQuickFindOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setQuickFindOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const visibleNavFlat = React.useMemo(
+    () =>
+      NAV_GROUPS.flatMap((group) =>
+        group.items
+          .filter((item) => {
+            if (user.role === 'Managing Director') return true;
+            if (item.key === 'onhand') return allowedModules.has('dashboard') || allowedModules.has('orders');
+            return allowedModules.has(item.key);
+          })
+          .map((item) => ({ key: item.key, label: item.label, group: group.label })),
+      ),
+    [user.role, allowedModules],
+  );
+
   const canSwitchBuyer = !isBuyerLocked && user.role !== 'Buyer' && Boolean(onSelectActiveBuyer) && buyers.length > 0;
   const quickBuyerTabDefs: Array<{ key: NavModuleKey; label: string }> = [
     { key: 'onhand', label: 'Status' },
@@ -264,7 +296,28 @@ export function ErpLayout({
               <span className="font-semibold text-[#0F223D]">{currentLabel}</span>
             </div>
           </div>
-          <div className="flex items-center gap-3 text-xs text-slate-500 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 text-xs text-slate-500 shrink-0">
+            <button
+              type="button"
+              onClick={() => setQuickFindOpen(true)}
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-slate-300 bg-slate-50 text-slate-600 hover:bg-white hover:border-[#0F766E] hover:text-[#0F223D] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+              title="Quick Find (Ctrl+K)"
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Quick Find</span>
+              <span className="hidden lg:inline font-mono text-[10px] text-slate-400 border border-slate-200 rounded px-1">
+                ⌘K
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setGuideOpen(true)}
+              className="inline-flex items-center justify-center h-8 w-8 rounded-md border border-slate-300 bg-white text-slate-600 hover:border-[#0F766E] hover:text-[#0F766E] transition-colors cursor-pointer"
+              title="ERP Workflow Guide & Tips"
+              aria-label="ERP Workflow Guide & Tips"
+            >
+              <HelpCircle className="w-4 h-4" />
+            </button>
             {canOpenTna && user.role !== 'Buyer' && user.role !== 'Supplier' && (
               <button
                 type="button"
@@ -359,7 +412,58 @@ export function ErpLayout({
         <main className="flex-1 px-4 lg:px-6 py-5 max-w-[1480px] w-full mx-auto">
           {children}
         </main>
+
+        <footer className="mt-auto border-t border-slate-200 bg-white px-4 lg:px-6 py-3 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            © {new Date().getFullYear()} <strong className="font-semibold text-[#0F223D]">Ayngaran Apparels</strong>, Tiruppur, Tamil Nadu, India. All rights reserved.
+          </span>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setQuickFindOpen(true)}
+              className="hover:text-[#0F766E] font-medium cursor-pointer"
+            >
+              Quick Find (Ctrl+K)
+            </button>
+            <span className="text-slate-300" aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => setGuideOpen(true)}
+              className="hover:text-[#0F766E] font-medium cursor-pointer"
+            >
+              Workflow Guide
+            </button>
+            {canOpenTna && user.role !== 'Buyer' && user.role !== 'Supplier' && (
+              <>
+                <span className="text-slate-300" aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => onSelectModule('tna')}
+                  className="hover:text-[#0F766E] font-medium cursor-pointer"
+                >
+                  T&amp;A Calendar
+                </button>
+              </>
+            )}
+          </div>
+        </footer>
       </div>
+
+      <QuickSearchPalette
+        open={quickFindOpen}
+        onClose={() => setQuickFindOpen(false)}
+        navItems={visibleNavFlat}
+        onSelectModule={onSelectModule}
+        onSelectActiveBuyer={onSelectActiveBuyer}
+      />
+
+      <ErpGuideModal
+        open={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        allowedModules={allowedModules}
+        isAdmin={user.role === 'Managing Director'}
+        onNavigate={onSelectModule}
+      />
     </div>
   );
 }

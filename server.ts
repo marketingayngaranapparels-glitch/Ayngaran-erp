@@ -662,6 +662,143 @@ function costingToInrFactor(costingRow: { currency?: string | null; templateJson
   return toInr(1, costingRow.currency || 'INR');
 }
 
+// ================= GLOBAL QUICK SEARCH (COMMAND PALETTE) =================
+app.get('/api/quick-search', requireAuth, async (req: AuthRequest, res) => {
+  if (denySupplier(req, res)) return;
+  try {
+    const q = String(req.query.q ?? '').trim().toLowerCase();
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    const isBuyerRole = req.erpUser?.role === 'Buyer';
+    const hasRestrictedScope = scopedBuyerIds !== null && scopedBuyerIds.length === 0;
+
+    const [allBuyers, allOrders, allSuppliers, allPos] = await Promise.all([
+      hasRestrictedScope
+        ? Promise.resolve([])
+        : scopedBuyerIds !== null
+          ? db
+              .select({
+                id: buyers.id,
+                buyerCode: buyers.buyerCode,
+                companyName: buyers.companyName,
+                merchandiserName: buyers.merchandiserName,
+              })
+              .from(buyers)
+              .where(inArray(buyers.id, scopedBuyerIds))
+          : db
+              .select({
+                id: buyers.id,
+                buyerCode: buyers.buyerCode,
+                companyName: buyers.companyName,
+                merchandiserName: buyers.merchandiserName,
+              })
+              .from(buyers),
+      hasRestrictedScope
+        ? Promise.resolve([])
+        : scopedBuyerIds !== null
+          ? db
+              .select({
+                id: orders.id,
+                orderNo: orders.orderNo,
+                buyerId: orders.buyerId,
+                buyerPoNumber: orders.buyerPoNumber,
+                styleNumber: orders.styleNumber,
+                orderQty: orders.orderQty,
+                status: orders.status,
+              })
+              .from(orders)
+              .where(inArray(orders.buyerId, scopedBuyerIds))
+              .orderBy(desc(orders.id))
+          : db
+              .select({
+                id: orders.id,
+                orderNo: orders.orderNo,
+                buyerId: orders.buyerId,
+                buyerPoNumber: orders.buyerPoNumber,
+                styleNumber: orders.styleNumber,
+                orderQty: orders.orderQty,
+                status: orders.status,
+              })
+              .from(orders)
+              .orderBy(desc(orders.id)),
+      isBuyerRole
+        ? Promise.resolve([])
+        : db
+            .select({
+              id: suppliers.id,
+              supplierCode: suppliers.supplierCode,
+              companyName: suppliers.companyName,
+              category: suppliers.category,
+            })
+            .from(suppliers),
+      isBuyerRole || hasRestrictedScope
+        ? Promise.resolve([])
+        : db
+            .select({
+              id: purchaseOrders.id,
+              poNumber: purchaseOrders.poNumber,
+              department: purchaseOrders.department,
+              orderId: purchaseOrders.orderId,
+              supplierId: purchaseOrders.supplierId,
+              status: purchaseOrders.status,
+            })
+            .from(purchaseOrders)
+            .orderBy(desc(purchaseOrders.id)),
+    ]);
+
+    const buyerMap = new Map(allBuyers.map((b) => [b.id, b.companyName]));
+    const allowedOrderIds = new Set(allOrders.map((o) => o.id));
+    const supplierMap = new Map(allSuppliers.map((s) => [s.id, s.companyName]));
+
+    const matches = (val: unknown) => !q || String(val ?? '').toLowerCase().includes(q);
+
+    const matchedBuyers = allBuyers
+      .filter((b) => matches(b.companyName) || matches(b.buyerCode) || matches(b.merchandiserName))
+      .slice(0, 8);
+
+    const matchedOrders = allOrders
+      .filter(
+        (o) =>
+          matches(o.orderNo) ||
+          matches(o.buyerPoNumber) ||
+          matches(o.styleNumber) ||
+          matches(buyerMap.get(o.buyerId)),
+      )
+      .slice(0, 10)
+      .map((o) => ({
+        ...o,
+        buyerName: buyerMap.get(o.buyerId) ?? '',
+      }));
+
+    const matchedSuppliers = allSuppliers
+      .filter((s) => matches(s.companyName) || matches(s.supplierCode) || matches(s.category))
+      .slice(0, 8);
+
+    const matchedPos = allPos
+      .filter((p) => {
+        if (scopedBuyerIds !== null && (!p.orderId || !allowedOrderIds.has(p.orderId))) return false;
+        return (
+          matches(p.poNumber) ||
+          matches(p.department) ||
+          matches(supplierMap.get(p.supplierId))
+        );
+      })
+      .slice(0, 8)
+      .map((p) => ({
+        ...p,
+        supplierName: supplierMap.get(p.supplierId) ?? '',
+      }));
+
+    res.json({
+      buyers: matchedBuyers,
+      orders: matchedOrders,
+      suppliers: matchedSuppliers,
+      purchaseOrders: matchedPos,
+    });
+  } catch (err) {
+    sendError(res, err, 'Quick search failed.');
+  }
+});
+
 // ================= DASHBOARD =================
 app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
   if (denySupplier(req, res)) return;
