@@ -6192,6 +6192,9 @@ app.post('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
       inserted[0].id,
       `${inserted[0].poNumber}${costApprovalStatus ? ` [${costApprovalStatus}]` : ''}`,
     );
+    if (inserted[0].orderId) {
+      await safeSyncOrderTna(inserted[0].orderId);
+    }
     res.status(201).json(inserted[0]);
   } catch (err) {
     sendError(res, err, 'Failed to create purchase order.');
@@ -6378,6 +6381,9 @@ app.put('/api/purchasing/:id', requireAuth, async (req: AuthRequest, res) => {
       .where(eq(purchaseOrders.id, id))
       .returning();
     await logActivity(req, 'purchasing', 'UPDATE', 'po', id, `Status -> ${nextStatus}`);
+    if (updated[0]?.orderId) {
+      await safeSyncOrderTna(updated[0].orderId);
+    }
     res.json(updated[0]);
   } catch (err) {
     sendError(res, err, 'Failed to update purchase order.');
@@ -6474,18 +6480,40 @@ app.delete('/api/purchasing/:id', requireAuth, async (req: AuthRequest, res) => 
 app.get('/api/production', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
-    const [logs, allOrders] = await Promise.all([
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    if (scopedBuyerIds !== null && scopedBuyerIds.length === 0) {
+      res.json([]);
+      return;
+    }
+    const [logs, allOrders, allBuyers] = await Promise.all([
       db.select().from(productionLogs).orderBy(desc(productionLogs.logDate), desc(productionLogs.id)),
       db.select().from(orders),
+      db.select({ id: buyers.id, companyName: buyers.companyName, buyerCode: buyers.buyerCode }).from(buyers),
     ]);
     const oMap = new Map(allOrders.map((o) => [o.id, o]));
+    const bMap = new Map(allBuyers.map((b) => [b.id, b]));
+    const allowedSet = scopedBuyerIds !== null ? new Set(scopedBuyerIds) : null;
     res.json(
-      logs.map((l) => ({
-        ...l,
-        orderNo: oMap.get(l.orderId)?.orderNo ?? '—',
-        styleNumber: oMap.get(l.orderId)?.styleNumber ?? '—',
-        orderQty: oMap.get(l.orderId)?.orderQty ?? 0,
-      })),
+      logs
+        .filter((l) => {
+          if (!allowedSet) return true;
+          const ord = oMap.get(l.orderId);
+          return Boolean(ord && allowedSet.has(ord.buyerId));
+        })
+        .map((l) => {
+          const ord = oMap.get(l.orderId);
+          const buyer = ord ? bMap.get(ord.buyerId) : undefined;
+          return {
+            ...l,
+            buyerId: ord?.buyerId ?? null,
+            buyerName: buyer?.companyName ?? '—',
+            buyerCode: buyer?.buyerCode ?? '',
+            buyerPoNumber: ord?.buyerPoNumber ?? '',
+            orderNo: ord?.orderNo ?? '—',
+            styleNumber: ord?.styleNumber ?? '—',
+            orderQty: ord?.orderQty ?? 0,
+          };
+        }),
     );
   } catch (err) {
     sendError(res, err, 'Failed to fetch production logs.');
@@ -6530,6 +6558,7 @@ app.post('/api/production', requireAuth, async (req: AuthRequest, res) => {
       })
       .returning();
     await logActivity(req, 'production', 'CREATE', 'production_log', inserted[0].id, `${inserted[0].stage}: ${actualQty} pcs`);
+    if (inserted[0].orderId) await safeSyncOrderTna(inserted[0].orderId);
     res.status(201).json(inserted[0]);
   } catch (err) {
     sendError(res, err, 'Failed to record production entry.');
@@ -6580,6 +6609,7 @@ app.put('/api/production/:id', requireAuth, async (req: AuthRequest, res) => {
       return;
     }
     await logActivity(req, 'production', 'UPDATE', 'production_log', id, `${updated[0].stage}: ${actualQty} pcs`);
+    if (updated[0].orderId) await safeSyncOrderTna(updated[0].orderId);
     res.json(updated[0]);
   } catch (err) {
     sendError(res, err, 'Failed to update production entry.');
@@ -6654,6 +6684,7 @@ app.post('/api/quality', requireAuth, async (req: AuthRequest, res) => {
       })
       .returning();
     await logActivity(req, 'quality', 'CREATE', 'inspection', inserted[0].id, `${inserted[0].inspectionType} (${inserted[0].status})`);
+    if (inserted[0].orderId) await safeSyncOrderTna(inserted[0].orderId);
     res.status(201).json(inserted[0]);
   } catch (err) {
     sendError(res, err, 'Failed to save quality inspection.');
@@ -6693,6 +6724,7 @@ app.put('/api/quality/:id', requireAuth, async (req: AuthRequest, res) => {
       return;
     }
     await logActivity(req, 'quality', 'UPDATE', 'inspection', id, `${updated[0].inspectionType} (${updated[0].status})`);
+    if (updated[0].orderId) await safeSyncOrderTna(updated[0].orderId);
     res.json(updated[0]);
   } catch (err) {
     sendError(res, err, 'Failed to update quality inspection.');
@@ -6778,6 +6810,7 @@ app.post('/api/shipments', requireAuth, async (req: AuthRequest, res) => {
       })
       .returning();
     await logActivity(req, 'shipments', 'CREATE', 'shipment', inserted[0].id, inserted[0].packingListNo);
+    if (inserted[0].orderId) await safeSyncOrderTna(inserted[0].orderId);
     res.status(201).json(inserted[0]);
   } catch (err) {
     sendError(res, err, 'Failed to create packing list / shipment.');
@@ -6820,6 +6853,7 @@ app.put('/api/shipments/:id', requireAuth, async (req: AuthRequest, res) => {
       return;
     }
     await logActivity(req, 'shipments', 'UPDATE', 'shipment', id, updated[0].packingListNo);
+    if (updated[0].orderId) await safeSyncOrderTna(updated[0].orderId);
     res.json(updated[0]);
   } catch (err) {
     sendError(res, err, 'Failed to update shipment.');
@@ -8720,6 +8754,369 @@ function addDaysIso(baseIso: string, days: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
+function isDonePoStatus(status: string): boolean {
+  const s = (status || '').toLowerCase();
+  return s.includes('grn') || s.includes('received') || s.includes('closed') || s.includes('completed');
+}
+
+function isInProgressPoStatus(status: string): boolean {
+  const s = (status || '').toLowerCase();
+  return s.includes('issued') || s.includes('sent') || s.includes('approved') || s.includes('partial') || s.includes('transit') || s.includes('confirmed');
+}
+
+function prodStageBucket(stage: string): 'cutting' | 'printEmb' | 'sewing' | 'finishing' | 'packing' | 'other' {
+  const s = (stage || '').toLowerCase();
+  if (s.includes('cut')) return 'cutting';
+  if (s.includes('print') || s.includes('embroid')) return 'printEmb';
+  if (s.includes('sew') || s.includes('stitch')) return 'sewing';
+  if (s.includes('wash') || s.includes('finish') || s.includes('iron') || s.includes('check')) return 'finishing';
+  if (s.includes('pack') || s.includes('fold')) return 'packing';
+  return 'other';
+}
+
+function dateOf(val: unknown): string {
+  if (!val) return '';
+  if (typeof val === 'string') return val.slice(0, 10);
+  if (val instanceof Date) return val.toISOString().slice(0, 10);
+  return '';
+}
+
+async function syncOrderTnaMilestones(
+  orderId: number,
+  options?: { createIfMissing?: boolean },
+): Promise<{ orderId: number; created: number; updated: number }> {
+  const [ord] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+  if (!ord) return { orderId, created: 0, updated: 0 };
+
+  let tasks = await db
+    .select()
+    .from(tnaTasks)
+    .where(eq(tnaTasks.orderId, orderId))
+    .orderBy(asc(tnaTasks.sortOrder), asc(tnaTasks.id));
+
+  let created = 0;
+  if (tasks.length === 0 && options?.createIfMissing) {
+    const startDate = ord.createdAt ? new Date(ord.createdAt).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
+    const targetEnd = ord.shipmentDate || ord.deliveryDate || addDaysIso(startDate, 60);
+    const totalDays = Math.max(15, Math.round((new Date(targetEnd).getTime() - new Date(startDate).getTime()) / (1000 * 60 * 60 * 24)));
+    tasks = await db
+      .insert(tnaTasks)
+      .values(
+        DEFAULT_TNA_MILESTONES.map((m, idx) => ({
+          orderId,
+          styleNumber: ord.styleNumber,
+          milestone: m.milestone,
+          department: m.department,
+          responsibleName: ord.merchandiserName || '',
+          plannedStart: addDaysIso(startDate, (totalDays * m.startOffsetPct) / 100),
+          plannedEnd: addDaysIso(startDate, (totalDays * m.endOffsetPct) / 100),
+          status: idx === 0 ? 'Completed' : 'Pending',
+          actualStart: idx === 0 ? startDate : '',
+          actualEnd: idx === 0 ? startDate : '',
+          dependency: m.dependency,
+          sortOrder: idx + 1,
+          remarks: '',
+          syncSource: idx === 0 ? 'Order' : '',
+          lastSyncedAt: idx === 0 ? new Date().toISOString().slice(0, 10) : '',
+        })),
+      )
+      .returning();
+    created = tasks.length;
+  }
+
+  if (tasks.length === 0) return { orderId, created: 0, updated: 0 };
+
+  const [pos, challans, grns, orderSamples, trims, costings, prodLogs, qcs, ships, allSuppliers] = await Promise.all([
+    db.select().from(purchaseOrders).where(eq(purchaseOrders.orderId, orderId)).orderBy(desc(purchaseOrders.id)),
+    db.select().from(jobWorkChallans).where(eq(jobWorkChallans.orderId, orderId)).orderBy(desc(jobWorkChallans.id)),
+    db.select().from(grnReceipts).where(eq(grnReceipts.orderId, orderId)).orderBy(desc(grnReceipts.id)),
+    db.select().from(samples).where(eq(samples.orderId, orderId)).orderBy(desc(samples.id)),
+    db.select().from(trimsApprovals).where(eq(trimsApprovals.orderId, orderId)).orderBy(desc(trimsApprovals.id)),
+    db
+      .select({
+        id: costingSheets.id,
+        status: costingSheets.status,
+        isLocked: costingSheets.isLocked,
+        approvedAt: costingSheets.approvedAt,
+        createdAt: costingSheets.createdAt,
+      })
+      .from(costingSheets)
+      .where(eq(costingSheets.orderId, orderId))
+      .orderBy(desc(costingSheets.versionNo)),
+    db.select().from(productionLogs).where(eq(productionLogs.orderId, orderId)).orderBy(asc(productionLogs.logDate), asc(productionLogs.id)),
+    db.select().from(qualityInspections).where(eq(qualityInspections.orderId, orderId)).orderBy(desc(qualityInspections.inspectionDate)),
+    db.select().from(shipments).where(eq(shipments.orderId, orderId)).orderBy(desc(shipments.id)),
+    db.select({ id: suppliers.id, companyName: suppliers.companyName }).from(suppliers),
+  ]);
+
+  const supName = (id: number | null | undefined) => (id ? allSuppliers.find((s) => s.id === id)?.companyName ?? '' : '');
+  const today = new Date().toISOString().slice(0, 10);
+  const orderQty = Number(ord.orderQty || 0);
+
+  const fabricPos = pos.filter((p) => /fabric|yarn|knit|dye/i.test(`${p.department} ${p.category}`));
+  const trimPos = pos.filter((p) => /trim|accessor|label|pack|button|zip|thread|poly/i.test(`${p.department} ${p.category}`));
+  const matchChallans = (rx: RegExp) => challans.filter((c) => rx.test(c.processName || ''));
+  const matchProd = (bucket: ReturnType<typeof prodStageBucket>) => prodLogs.filter((l) => prodStageBucket(l.stage) === bucket);
+
+  let updated = 0;
+
+  for (const task of tasks) {
+    const ml = (task.milestone || '').toLowerCase();
+    let patch: Record<string, unknown> | null = null;
+
+    const applyProd = (bucket: ReturnType<typeof prodStageBucket>, label: string, extraChallans: typeof challans = []) => {
+      const logs = matchProd(bucket);
+      if (logs.length === 0 && extraChallans.length === 0) return;
+      const dates = logs.map((l) => l.logDate).filter(Boolean).sort();
+      const totalGood = logs.reduce((s, l) => s + Number(l.goodQty || 0), 0);
+      const totalActual = logs.reduce((s, l) => s + Number(l.actualQty || 0), 0);
+      const pct = orderQty > 0 ? Math.min(100, Math.round((totalGood / orderQty) * 100)) : 0;
+      const latestChallan = extraChallans[0];
+      let nextStatus = task.status;
+      if (logs.length > 0) {
+        if (orderQty > 0 && totalGood >= orderQty) nextStatus = 'Completed';
+        else if (totalActual > 0 && nextStatus !== 'Completed') nextStatus = 'In Progress';
+      } else if (latestChallan) {
+        const cs = (latestChallan.status || '').toLowerCase();
+        if (cs === 'completed' || cs === 'returned') nextStatus = 'Completed';
+        else if (nextStatus !== 'Completed') nextStatus = 'In Progress';
+      }
+      const notes: string[] = [];
+      if (logs.length > 0) notes.push(`${label}: ${totalGood.toLocaleString('en-IN')}${orderQty > 0 ? `/${orderQty.toLocaleString('en-IN')} (${pct}%)` : ' pcs'}`);
+      if (latestChallan) notes.push(`DC ${latestChallan.challanNo} (${supName(latestChallan.supplierId) || 'Job Worker'})`);
+      patch = {
+        status: nextStatus,
+        actualStart: task.actualStart || dates[0] || latestChallan?.challanDate || today,
+        actualEnd: nextStatus === 'Completed' ? task.actualEnd || dates[dates.length - 1] || today : task.actualEnd,
+        supplierId: latestChallan?.supplierId ?? task.supplierId ?? null,
+        syncSource: logs.length > 0 ? 'Production' : 'JobWork',
+        remarks: notes.join(' · '),
+        lastSyncedAt: today,
+      };
+    };
+
+    const applyChallans = (list: typeof challans) => {
+      if (list.length === 0) return;
+      const latest = list[0];
+      const allDone = list.every((c) => ['completed', 'returned'].includes((c.status || '').toLowerCase()));
+      const outKg = list.reduce((s, c) => s + Number(c.outwardWeightKg || 0), 0);
+      const retKg = list.reduce((s, c) => s + Number(c.returnWeightKg || 0), 0);
+      const dates = list.map((c) => c.challanDate).filter(Boolean).sort();
+      const nextStatus = allDone ? 'Completed' : task.status === 'Completed' ? 'Completed' : 'In Progress';
+      patch = {
+        status: nextStatus,
+        supplierId: latest.supplierId,
+        actualStart: task.actualStart || dates[0] || today,
+        actualEnd: nextStatus === 'Completed' ? task.actualEnd || today : task.actualEnd,
+        syncSource: 'JobWork',
+        remarks: `DC ${latest.challanNo} · ${supName(latest.supplierId) || 'Vendor'} · Out ${outKg.toFixed(1)}kg / Ret ${retKg.toFixed(1)}kg (${latest.status})`,
+        lastSyncedAt: today,
+      };
+    };
+
+    const applyPos = (list: typeof pos, label: string) => {
+      if (list.length === 0) return;
+      const latest = list[0];
+      const allDone = list.every((p) => isDonePoStatus(p.status));
+      const anyActive = list.some((p) => isInProgressPoStatus(p.status) || isDonePoStatus(p.status));
+      const linkedGrn = grns.find((g) => list.some((p) => p.id === g.poId));
+      let nextStatus = task.status;
+      if (allDone || linkedGrn?.postedToStock) nextStatus = 'Completed';
+      else if (anyActive && nextStatus !== 'Completed') nextStatus = 'In Progress';
+      patch = {
+        status: nextStatus,
+        poId: latest.id,
+        supplierId: latest.supplierId,
+        actualStart: task.actualStart || dateOf(latest.createdAt) || today,
+        actualEnd: nextStatus === 'Completed' ? task.actualEnd || linkedGrn?.grnDate || today : task.actualEnd,
+        syncSource: linkedGrn ? 'GRN' : 'PO',
+        remarks: `${label}: ${list.map((p) => p.poNumber).slice(0, 3).join(', ')} (${supName(latest.supplierId) || 'Vendor'} · ${latest.status}${latest.expectedDelivery ? ` · ETA ${latest.expectedDelivery}` : ''})`,
+        lastSyncedAt: today,
+      };
+    };
+
+    if (ml.includes('order confirmation')) {
+      const ordDate = dateOf(ord.createdAt) || today;
+      patch = {
+        status: 'Completed',
+        actualStart: task.actualStart || ordDate,
+        actualEnd: task.actualEnd || ordDate,
+        syncSource: 'Order',
+        remarks: `Order ${ord.orderNo}${ord.buyerPoNumber ? ` · PO ${ord.buyerPoNumber}` : ''} (${orderQty.toLocaleString('en-IN')} pcs)`,
+        lastSyncedAt: today,
+      };
+    } else if (ml.includes('techpack') || ml.includes('cad')) {
+      if (costings.length > 0) {
+        const c = costings[0];
+        const done = c.isLocked || /approved|confirmed|final/i.test(c.status);
+        patch = {
+          status: done ? 'Completed' : task.status === 'Completed' ? 'Completed' : 'In Progress',
+          actualStart: task.actualStart || dateOf(c.createdAt) || today,
+          actualEnd: done ? task.actualEnd || dateOf(c.approvedAt) || today : task.actualEnd,
+          syncSource: 'Costing',
+          remarks: `Costing ${c.status}${c.isLocked ? ' (Locked)' : ''}`,
+          lastSyncedAt: today,
+        };
+      }
+    } else if (ml.includes('lab dip')) {
+      const dipSamples = orderSamples.filter((s) => /lab|dip|proto/i.test(s.sampleType || ''));
+      if (dipSamples.length > 0) {
+        const s = dipSamples[0];
+        const done = /approved/i.test(s.approvalStatus);
+        patch = {
+          status: done ? 'Completed' : task.status === 'Completed' ? 'Completed' : 'In Progress',
+          actualStart: task.actualStart || s.submissionDate || today,
+          actualEnd: done ? task.actualEnd || s.finalApprovalDate || today : task.actualEnd,
+          syncSource: 'Sample',
+          remarks: `${s.sampleType} Rev ${s.revisionNo}: ${s.approvalStatus}`,
+          lastSyncedAt: today,
+        };
+      }
+    } else if (ml.includes('fabric booking') || ml.includes('yarn')) {
+      applyPos(fabricPos, 'Fabric/Yarn PO');
+    } else if (ml.includes('knitting')) {
+      const kChallans = matchChallans(/knit/i);
+      if (kChallans.length > 0) applyChallans(kChallans);
+      else {
+        const kPos = pos.filter((p) => /knit/i.test(`${p.department} ${p.category} ${p.notes}`));
+        if (kPos.length > 0) applyPos(kPos, 'Knitting PO');
+      }
+    } else if (ml.includes('dyeing')) {
+      const dChallans = matchChallans(/dye/i);
+      if (dChallans.length > 0) applyChallans(dChallans);
+      else {
+        const dPos = pos.filter((p) => /dye/i.test(`${p.department} ${p.category} ${p.notes}`));
+        if (dPos.length > 0) applyPos(dPos, 'Dyeing PO');
+      }
+    } else if (ml.includes('fabric finishing') || ml.includes('heat set') || ml.includes('stenter') || ml.includes('compact')) {
+      const fChallans = matchChallans(/heat|compact|stenter|brush/i);
+      if (fChallans.length > 0) applyChallans(fChallans);
+    } else if (ml.includes('fabric inspection')) {
+      const fQc = qcs.filter((q) => /fabric/i.test(q.inspectionType || ''));
+      const fGrn = grns.filter((g) => g.inspectionStatus && g.inspectionStatus !== 'Pending');
+      if (fQc.length > 0) {
+        const q = fQc[0];
+        const done = /pass|closed/i.test(q.status);
+        patch = {
+          status: done ? 'Completed' : 'In Progress',
+          actualStart: task.actualStart || q.inspectionDate || today,
+          actualEnd: done ? task.actualEnd || q.inspectionDate || today : task.actualEnd,
+          syncSource: 'Quality',
+          remarks: `Fabric QC: ${q.passedQty}/${q.checkedQty} passed (${q.status})`,
+          lastSyncedAt: today,
+        };
+      } else if (fGrn.length > 0) {
+        const g = fGrn[0];
+        const done = /approved|pass/i.test(g.inspectionStatus);
+        patch = {
+          status: done ? 'Completed' : 'In Progress',
+          supplierId: g.supplierId ?? task.supplierId ?? null,
+          poId: g.poId ?? task.poId ?? null,
+          actualStart: task.actualStart || g.grnDate || today,
+          actualEnd: done ? task.actualEnd || g.grnDate || today : task.actualEnd,
+          syncSource: 'GRN',
+          remarks: `GRN ${g.grnNumber}: ${g.acceptedQty} ${g.unit} accepted (${g.inspectionStatus})`,
+          lastSyncedAt: today,
+        };
+      }
+    } else if (ml.includes('trims approval')) {
+      if (trims.length > 0) {
+        const approvedCount = trims.filter((t) => /approved/i.test(t.status)).length;
+        const done = approvedCount === trims.length;
+        const supId = trims.find((t) => t.supplierId)?.supplierId ?? task.supplierId ?? null;
+        patch = {
+          status: done ? 'Completed' : task.status === 'Completed' ? 'Completed' : 'In Progress',
+          supplierId: supId,
+          actualStart: task.actualStart || trims[0].submissionDate || today,
+          actualEnd: done ? task.actualEnd || trims[0].approvalDate || today : task.actualEnd,
+          syncSource: 'Trims',
+          remarks: `${approvedCount}/${trims.length} trims approved`,
+          lastSyncedAt: today,
+        };
+      }
+    } else if (ml.includes('trims purchase') || ml.includes('trims inward')) {
+      applyPos(trimPos, 'Trims PO');
+    } else if (ml.includes('cutting')) {
+      applyProd('cutting', 'Cut');
+    } else if (ml.includes('printing') || ml.includes('embroidery')) {
+      applyProd('printEmb', 'Print/Emb', matchChallans(/print|embroid/i));
+    } else if (ml.includes('sewing')) {
+      applyProd('sewing', 'Sewn');
+    } else if (ml.includes('washing') || ml.includes('finishing')) {
+      applyProd('finishing', 'Finished', matchChallans(/wash/i));
+    } else if (ml.includes('final inspection')) {
+      const finQc = qcs.filter((q) => /final|audit/i.test(q.inspectionType || ''));
+      if (finQc.length > 0) {
+        const q = finQc[0];
+        const done = /pass|closed/i.test(q.status);
+        patch = {
+          status: done ? 'Completed' : 'In Progress',
+          actualStart: task.actualStart || q.inspectionDate || today,
+          actualEnd: done ? task.actualEnd || q.inspectionDate || today : task.actualEnd,
+          syncSource: 'Quality',
+          remarks: `${q.inspectionType}: ${q.passedQty}/${q.checkedQty} passed (${q.status})`,
+          lastSyncedAt: today,
+        };
+      }
+    } else if (ml.includes('packing')) {
+      const pLogs = matchProd('packing');
+      const totalPacked = ships.reduce((s, sh) => s + Number(sh.packedQty || 0), 0);
+      if (pLogs.length > 0) {
+        applyProd('packing', 'Packed');
+      } else if (totalPacked > 0) {
+        const done = orderQty > 0 && totalPacked >= orderQty;
+        patch = {
+          status: done ? 'Completed' : 'In Progress',
+          actualStart: task.actualStart || ships[0].shipmentDate || today,
+          actualEnd: done ? task.actualEnd || ships[0].shipmentDate || today : task.actualEnd,
+          syncSource: 'Shipment',
+          remarks: `Packed: ${totalPacked.toLocaleString('en-IN')}${orderQty > 0 ? `/${orderQty.toLocaleString('en-IN')}` : ' pcs'} (${ships[0].cartonCount} ctns)`,
+          lastSyncedAt: today,
+        };
+      }
+    } else if (ml.includes('shipment') || ml.includes('dispatch')) {
+      if (ships.length > 0) {
+        const totalPacked = ships.reduce((s, sh) => s + Number(sh.packedQty || 0), 0);
+        const dispatched = ships.every((sh) => /dispatch|shipped|delivered/i.test(sh.dispatchStatus || ''));
+        patch = {
+          status: dispatched ? 'Completed' : task.status === 'Completed' ? 'Completed' : 'In Progress',
+          actualStart: task.actualStart || ships[0].shipmentDate || today,
+          actualEnd: dispatched ? task.actualEnd || ships[0].shipmentDate || today : task.actualEnd,
+          syncSource: 'Shipment',
+          remarks: `${ships[0].packingListNo}: ${totalPacked.toLocaleString('en-IN')} pcs (${ships[0].dispatchStatus})`,
+          lastSyncedAt: today,
+        };
+      }
+    }
+
+    if (patch) {
+      const needsUpdate =
+        (patch.status !== undefined && patch.status !== task.status) ||
+        (patch.supplierId !== undefined && patch.supplierId !== task.supplierId) ||
+        (patch.poId !== undefined && patch.poId !== task.poId) ||
+        (patch.syncSource !== undefined && patch.syncSource !== task.syncSource) ||
+        (patch.remarks !== undefined && patch.remarks !== task.remarks) ||
+        (patch.actualStart !== undefined && patch.actualStart !== task.actualStart) ||
+        (patch.actualEnd !== undefined && patch.actualEnd !== task.actualEnd);
+      if (needsUpdate) {
+        await db.update(tnaTasks).set(patch).where(eq(tnaTasks.id, task.id));
+        updated += 1;
+      }
+    }
+  }
+
+  return { orderId, created, updated };
+}
+
+async function safeSyncOrderTna(orderId: number | null | undefined) {
+  if (!orderId || !Number.isInteger(orderId) || orderId <= 0) return;
+  try {
+    await syncOrderTnaMilestones(orderId);
+  } catch (err) {
+    console.warn(`[TNA auto-sync] skipped for order ${orderId}:`, err instanceof Error ? err.message : err);
+  }
+}
+
 app.get('/api/tna', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
@@ -8729,15 +9126,37 @@ app.get('/api/tna', requireAuth, async (req: AuthRequest, res) => {
       return;
     }
     const orderIdFilter = req.query.orderId ? Number(req.query.orderId) : null;
-    const [tasks, allOrders, allBuyers] = await Promise.all([
+    const [tasks, allOrders, allBuyers, allSuppliers, allPos] = await Promise.all([
       orderIdFilter && Number.isInteger(orderIdFilter)
         ? db.select().from(tnaTasks).where(eq(tnaTasks.orderId, orderIdFilter)).orderBy(asc(tnaTasks.sortOrder), asc(tnaTasks.id))
         : db.select().from(tnaTasks).orderBy(asc(tnaTasks.orderId), asc(tnaTasks.sortOrder), asc(tnaTasks.id)),
-      db.select({ id: orders.id, orderNo: orders.orderNo, buyerId: orders.buyerId, styleNumber: orders.styleNumber, deliveryDate: orders.deliveryDate, shipmentDate: orders.shipmentDate }).from(orders),
-      db.select({ id: buyers.id, companyName: buyers.companyName }).from(buyers),
+      db.select({
+        id: orders.id,
+        orderNo: orders.orderNo,
+        buyerId: orders.buyerId,
+        buyerPoNumber: orders.buyerPoNumber,
+        styleNumber: orders.styleNumber,
+        orderQty: orders.orderQty,
+        deliveryDate: orders.deliveryDate,
+        shipmentDate: orders.shipmentDate,
+      }).from(orders),
+      db.select({ id: buyers.id, companyName: buyers.companyName, buyerCode: buyers.buyerCode }).from(buyers),
+      db.select({ id: suppliers.id, companyName: suppliers.companyName, category: suppliers.category }).from(suppliers),
+      db.select({
+        id: purchaseOrders.id,
+        poNumber: purchaseOrders.poNumber,
+        status: purchaseOrders.status,
+        department: purchaseOrders.department,
+        supplierId: purchaseOrders.supplierId,
+        expectedDelivery: purchaseOrders.expectedDelivery,
+        totalAmount: purchaseOrders.totalAmount,
+        currency: purchaseOrders.currency,
+      }).from(purchaseOrders),
     ]);
     const orderMap = new Map(allOrders.map((o) => [o.id, o]));
     const buyerMap = new Map(allBuyers.map((b) => [b.id, b]));
+    const supMap = new Map(allSuppliers.map((s) => [s.id, s]));
+    const poMap = new Map(allPos.map((p) => [p.id, p]));
     const today = new Date().toISOString().slice(0, 10);
     const allowedSet = scopedBuyerIds !== null ? new Set(scopedBuyerIds) : null;
     res.json(
@@ -8750,14 +9169,31 @@ app.get('/api/tna', requireAuth, async (req: AuthRequest, res) => {
         .map((t) => {
           const ord = orderMap.get(t.orderId);
           const buyer = ord ? buyerMap.get(ord.buyerId) : undefined;
+          const po = t.poId ? poMap.get(t.poId) : undefined;
+          const resolvedSupId = t.supplierId ?? po?.supplierId ?? null;
+          const sup = resolvedSupId ? supMap.get(resolvedSupId) : undefined;
           const isOverdue =
             t.status !== 'Completed' &&
             Boolean(t.plannedEnd) &&
             t.plannedEnd < today;
           return {
             ...t,
+            supplierId: resolvedSupId,
+            supplierName: sup?.companyName ?? '',
+            supplierCategory: sup?.category ?? '',
+            poNumber: po?.poNumber ?? '',
+            poStatus: po?.status ?? '',
+            poDepartment: po?.department ?? '',
+            poExpectedDelivery: po?.expectedDelivery ?? '',
+            poTotalAmount: po?.totalAmount ?? 0,
+            poCurrency: po?.currency ?? 'INR',
             buyerId: ord?.buyerId ?? null,
+            buyerCode: buyer?.buyerCode ?? '',
+            buyerPoNumber: ord?.buyerPoNumber ?? '',
             orderNo: ord?.orderNo ?? '',
+            orderQty: ord?.orderQty ?? 0,
+            deliveryDate: ord?.deliveryDate ?? '',
+            shipmentDate: ord?.shipmentDate ?? '',
             buyerName: buyer?.companyName ?? '',
             isOverdue,
           };
@@ -8765,6 +9201,306 @@ app.get('/api/tna', requireAuth, async (req: AuthRequest, res) => {
     );
   } catch (err) {
     sendError(res, err, 'Failed to fetch T&A tasks.');
+  }
+});
+
+app.get('/api/tna/overview', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  try {
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    if (scopedBuyerIds !== null && scopedBuyerIds.length === 0) {
+      res.json({ orderSummaries: [], supplierSummaries: [], dailyProduction: [], todaySummary: { date: new Date().toISOString().slice(0, 10), targetQty: 0, actualQty: 0, goodQty: 0, rejectedQty: 0, reworkQty: 0, avgEfficiencyPct: 0, entries: 0 } });
+      return;
+    }
+    const buyerIdParam = req.query.buyerId ? Number(req.query.buyerId) : null;
+    const orderIdParam = req.query.orderId ? Number(req.query.orderId) : null;
+    const dateParam = typeof req.query.date === 'string' && req.query.date.trim() ? req.query.date.trim() : '';
+
+    const [allOrders, allBuyers, allSuppliers, allTasks, allPos, allChallans, allProdLogs] = await Promise.all([
+      db.select({
+        id: orders.id,
+        orderNo: orders.orderNo,
+        buyerId: orders.buyerId,
+        buyerPoNumber: orders.buyerPoNumber,
+        styleNumber: orders.styleNumber,
+        orderQty: orders.orderQty,
+        deliveryDate: orders.deliveryDate,
+        shipmentDate: orders.shipmentDate,
+        status: orders.status,
+        merchandiserName: orders.merchandiserName,
+      }).from(orders).orderBy(desc(orders.id)),
+      db.select({ id: buyers.id, buyerCode: buyers.buyerCode, companyName: buyers.companyName }).from(buyers),
+      db.select({ id: suppliers.id, supplierCode: suppliers.supplierCode, companyName: suppliers.companyName, category: suppliers.category }).from(suppliers),
+      db.select().from(tnaTasks).orderBy(asc(tnaTasks.sortOrder), asc(tnaTasks.id)),
+      db.select({
+        id: purchaseOrders.id,
+        poNumber: purchaseOrders.poNumber,
+        orderId: purchaseOrders.orderId,
+        supplierId: purchaseOrders.supplierId,
+        department: purchaseOrders.department,
+        status: purchaseOrders.status,
+        expectedDelivery: purchaseOrders.expectedDelivery,
+        totalAmount: purchaseOrders.totalAmount,
+        currency: purchaseOrders.currency,
+      }).from(purchaseOrders),
+      db.select({
+        id: jobWorkChallans.id,
+        challanNo: jobWorkChallans.challanNo,
+        orderId: jobWorkChallans.orderId,
+        supplierId: jobWorkChallans.supplierId,
+        processName: jobWorkChallans.processName,
+        outwardWeightKg: jobWorkChallans.outwardWeightKg,
+        returnWeightKg: jobWorkChallans.returnWeightKg,
+        status: jobWorkChallans.status,
+      }).from(jobWorkChallans),
+      db.select().from(productionLogs).orderBy(desc(productionLogs.logDate), desc(productionLogs.id)),
+    ]);
+
+    const allowedSet = scopedBuyerIds !== null ? new Set(scopedBuyerIds) : null;
+    const filteredOrders = allOrders.filter((o) => {
+      if (allowedSet && !allowedSet.has(o.buyerId)) return false;
+      if (buyerIdParam && o.buyerId !== buyerIdParam) return false;
+      if (orderIdParam && o.id !== orderIdParam) return false;
+      return true;
+    });
+    const orderIdSet = new Set(filteredOrders.map((o) => o.id));
+    const buyerMap = new Map(allBuyers.map((b) => [b.id, b]));
+    const supMap = new Map(allSuppliers.map((s) => [s.id, s]));
+    const orderMap = new Map(allOrders.map((o) => [o.id, o]));
+    const today = new Date().toISOString().slice(0, 10);
+
+    // Order-wise summary
+    const orderSummaries = filteredOrders.map((ord) => {
+      const buyer = buyerMap.get(ord.buyerId);
+      const oTasks = allTasks.filter((t) => t.orderId === ord.id);
+      const oPos = allPos.filter((p) => p.orderId === ord.id);
+      const oChallans = allChallans.filter((c) => c.orderId === ord.id);
+      const oLogs = allProdLogs.filter((l) => l.orderId === ord.id);
+
+      const completed = oTasks.filter((t) => t.status === 'Completed').length;
+      const inProgress = oTasks.filter((t) => t.status === 'In Progress').length;
+      const overdue = oTasks.filter((t) => t.status !== 'Completed' && Boolean(t.plannedEnd) && t.plannedEnd < today).length;
+      const nextMilestone = oTasks.find((t) => t.status !== 'Completed');
+
+      const supplierIdSet = new Set<number>();
+      for (const p of oPos) if (p.supplierId) supplierIdSet.add(p.supplierId);
+      for (const c of oChallans) if (c.supplierId) supplierIdSet.add(c.supplierId);
+      for (const t of oTasks) if (t.supplierId) supplierIdSet.add(t.supplierId);
+      const linkedSuppliers = Array.from(supplierIdSet)
+        .map((sid) => {
+          const s = supMap.get(sid);
+          return s ? { id: s.id, name: s.companyName, category: s.category } : null;
+        })
+        .filter(Boolean);
+
+      const stages = { cutting: 0, printEmb: 0, sewing: 0, finishing: 0, packing: 0 };
+      let todayOutputQty = 0;
+      let latestLogDate = '';
+      for (const l of oLogs) {
+        const b = prodStageBucket(l.stage);
+        if (b !== 'other') stages[b] += Number(l.goodQty || 0);
+        if (l.logDate === today) todayOutputQty += Number(l.goodQty || 0);
+        if (l.logDate && l.logDate > latestLogDate) latestLogDate = l.logDate;
+      }
+
+      return {
+        orderId: ord.id,
+        orderNo: ord.orderNo,
+        buyerId: ord.buyerId,
+        buyerCode: buyer?.buyerCode ?? '',
+        buyerName: buyer?.companyName ?? '',
+        buyerPoNumber: ord.buyerPoNumber,
+        styleNumber: ord.styleNumber,
+        orderQty: ord.orderQty,
+        deliveryDate: ord.deliveryDate || ord.shipmentDate,
+        orderStatus: ord.status,
+        merchandiserName: ord.merchandiserName,
+        tnaTotal: oTasks.length,
+        tnaCompleted: completed,
+        tnaInProgress: inProgress,
+        tnaOverdue: overdue,
+        tnaProgressPct: oTasks.length > 0 ? Math.round((completed / oTasks.length) * 100) : 0,
+        nextMilestone: nextMilestone ? `${nextMilestone.milestone} (${nextMilestone.plannedEnd || 'TBD'})` : oTasks.length > 0 ? 'All completed' : 'No T&A yet',
+        linkedPosCount: oPos.length,
+        linkedPosValue: Number(oPos.reduce((s, p) => s + Number(p.totalAmount || 0), 0).toFixed(2)),
+        linkedPosNumbers: oPos.map((p) => ({ id: p.id, poNumber: p.poNumber, status: p.status, department: p.department, expectedDelivery: p.expectedDelivery })),
+        linkedChallansCount: oChallans.length,
+        linkedSuppliers,
+        stages,
+        todayOutputQty,
+        latestLogDate,
+      };
+    });
+
+    // Supplier-wise T&A rollup
+    const supplierSummaries = allSuppliers
+      .map((sup) => {
+        const sTasks = allTasks.filter((t) => {
+          if (!orderIdSet.has(t.orderId)) return false;
+          if (t.supplierId === sup.id) return true;
+          if (t.poId) {
+            const po = allPos.find((p) => p.id === t.poId);
+            if (po?.supplierId === sup.id) return true;
+          }
+          return false;
+        });
+        const sPos = allPos.filter((p) => p.supplierId === sup.id && p.orderId && orderIdSet.has(p.orderId));
+        const sChallans = allChallans.filter((c) => c.supplierId === sup.id && c.orderId && orderIdSet.has(c.orderId));
+        const affectedOrderIds = new Set<number>();
+        for (const t of sTasks) affectedOrderIds.add(t.orderId);
+        for (const p of sPos) if (p.orderId) affectedOrderIds.add(p.orderId);
+        for (const c of sChallans) if (c.orderId) affectedOrderIds.add(c.orderId);
+
+        const done = sTasks.filter((t) => t.status === 'Completed').length;
+        const inProgress = sTasks.filter((t) => t.status === 'In Progress').length;
+        const overdue = sTasks.filter((t) => t.status !== 'Completed' && Boolean(t.plannedEnd) && t.plannedEnd < today).length;
+        const pendingDates = sTasks
+          .filter((t) => t.status !== 'Completed' && Boolean(t.plannedEnd))
+          .map((t) => t.plannedEnd)
+          .sort();
+
+        return {
+          supplierId: sup.id,
+          supplierCode: sup.supplierCode,
+          supplierName: sup.companyName,
+          category: sup.category,
+          ordersCount: affectedOrderIds.size,
+          orders: Array.from(affectedOrderIds).map((oid) => {
+            const o = orderMap.get(oid);
+            return o ? { id: o.id, orderNo: o.orderNo, buyerPoNumber: o.buyerPoNumber, styleNumber: o.styleNumber } : null;
+          }).filter(Boolean),
+          posCount: sPos.length,
+          openPosCount: sPos.filter((p) => !isDonePoStatus(p.status)).length,
+          posValue: Number(sPos.reduce((s, p) => s + Number(p.totalAmount || 0), 0).toFixed(2)),
+          challansCount: sChallans.length,
+          openChallansCount: sChallans.filter((c) => !['completed', 'returned'].includes((c.status || '').toLowerCase())).length,
+          milestonesTotal: sTasks.length,
+          milestonesCompleted: done,
+          milestonesInProgress: inProgress,
+          milestonesOverdue: overdue,
+          nextDueDate: pendingDates[0] || '',
+        };
+      })
+      .filter((s) => s.ordersCount > 0 || s.milestonesTotal > 0 || s.posCount > 0 || s.challansCount > 0)
+      .sort((a, b) => b.milestonesOverdue - a.milestonesOverdue || b.milestonesTotal - a.milestonesTotal || b.posCount - a.posCount);
+
+    // Daily production logs within scoped orders
+    const scopedLogs = allProdLogs.filter((l) => {
+      if (!orderIdSet.has(l.orderId)) return false;
+      if (dateParam && l.logDate !== dateParam) return false;
+      return true;
+    });
+    const cumulativeByOrderStage = new Map<string, number>();
+    for (const l of allProdLogs) {
+      if (!orderIdSet.has(l.orderId)) continue;
+      const key = `${l.orderId}:${prodStageBucket(l.stage)}`;
+      cumulativeByOrderStage.set(key, (cumulativeByOrderStage.get(key) ?? 0) + Number(l.goodQty || 0));
+    }
+
+    const dailyProduction = scopedLogs.map((l) => {
+      const ord = orderMap.get(l.orderId);
+      const buyer = ord ? buyerMap.get(ord.buyerId) : undefined;
+      const bucket = prodStageBucket(l.stage);
+      const cumGood = cumulativeByOrderStage.get(`${l.orderId}:${bucket}`) ?? Number(l.goodQty || 0);
+      const orderQty = Number(ord?.orderQty || 0);
+      return {
+        id: l.id,
+        logDate: l.logDate,
+        orderId: l.orderId,
+        orderNo: ord?.orderNo ?? '',
+        buyerId: ord?.buyerId ?? null,
+        buyerCode: buyer?.buyerCode ?? '',
+        buyerName: buyer?.companyName ?? '',
+        buyerPoNumber: ord?.buyerPoNumber ?? '',
+        styleNumber: ord?.styleNumber ?? '',
+        orderQty,
+        stage: l.stage,
+        lineNumber: l.lineNumber,
+        supervisorName: l.supervisorName,
+        operatorCount: l.operatorCount,
+        targetQty: l.targetQty,
+        actualQty: l.actualQty,
+        rejectedQty: l.rejectedQty,
+        reworkQty: l.reworkQty,
+        goodQty: l.goodQty,
+        efficiencyPct: l.efficiencyPct,
+        cumulativeStageGood: cumGood,
+        stageProgressPct: orderQty > 0 ? Math.min(100, Math.round((cumGood / orderQty) * 100)) : 0,
+        notes: l.notes,
+      };
+    });
+
+    const summaryDate = dateParam || today;
+    const dayLogs = allProdLogs.filter((l) => orderIdSet.has(l.orderId) && l.logDate === summaryDate);
+    const tTarget = dayLogs.reduce((s, l) => s + Number(l.targetQty || 0), 0);
+    const tActual = dayLogs.reduce((s, l) => s + Number(l.actualQty || 0), 0);
+    const tGood = dayLogs.reduce((s, l) => s + Number(l.goodQty || 0), 0);
+    const tRej = dayLogs.reduce((s, l) => s + Number(l.rejectedQty || 0), 0);
+    const tRew = dayLogs.reduce((s, l) => s + Number(l.reworkQty || 0), 0);
+    const todaySummary = {
+      date: summaryDate,
+      targetQty: tTarget,
+      actualQty: tActual,
+      goodQty: tGood,
+      rejectedQty: tRej,
+      reworkQty: tRew,
+      avgEfficiencyPct: tTarget > 0 ? Number(Math.min(120, (tActual / tTarget) * 100).toFixed(1)) : 0,
+      entries: dayLogs.length,
+    };
+
+    res.json({ orderSummaries, supplierSummaries, dailyProduction, todaySummary });
+  } catch (err) {
+    sendError(res, err, 'Failed to build T&A overview.');
+  }
+});
+
+app.post('/api/tna/sync', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'tna', 'canEdit'))) return;
+  try {
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    if (scopedBuyerIds !== null && scopedBuyerIds.length === 0) {
+      res.json({ ok: true, ordersSynced: 0, created: 0, updated: 0 });
+      return;
+    }
+    const orderId = req.body?.orderId ? Number(req.body.orderId) : null;
+    const createMissing = req.body?.createMissing === true;
+    const buyerId = req.body?.buyerId ? Number(req.body.buyerId) : null;
+
+    let targetOrderIds: number[] = [];
+    if (orderId && Number.isInteger(orderId) && orderId > 0) {
+      const [ord] = await db.select({ id: orders.id, buyerId: orders.buyerId }).from(orders).where(eq(orders.id, orderId)).limit(1);
+      if (!ord) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      if (scopedBuyerIds !== null && !scopedBuyerIds.includes(ord.buyerId)) {
+        res.status(403).json({ error: 'You do not have access to this buyer order.' });
+        return;
+      }
+      targetOrderIds = [ord.id];
+    } else {
+      const allOrds = await db.select({ id: orders.id, buyerId: orders.buyerId }).from(orders);
+      targetOrderIds = allOrds
+        .filter((o) => {
+          if (scopedBuyerIds !== null && !scopedBuyerIds.includes(o.buyerId)) return false;
+          if (buyerId && o.buyerId !== buyerId) return false;
+          return true;
+        })
+        .map((o) => o.id);
+    }
+
+    let totalCreated = 0;
+    let totalUpdated = 0;
+    for (const oid of targetOrderIds) {
+      const r = await syncOrderTnaMilestones(oid, { createIfMissing: createMissing });
+      totalCreated += r.created;
+      totalUpdated += r.updated;
+    }
+
+    await logActivity(req, 'tna', 'SYNC', 'tna_calendar', orderId ?? 'all', `Synced ${targetOrderIds.length} orders (${totalCreated} created, ${totalUpdated} updated)`);
+    res.json({ ok: true, ordersSynced: targetOrderIds.length, created: totalCreated, updated: totalUpdated });
+  } catch (err) {
+    sendError(res, err, 'Failed to sync T&A calendar.');
   }
 });
 
@@ -8806,11 +9542,14 @@ app.post('/api/tna/generate/:orderId', requireAuth, async (req: AuthRequest, res
           dependency: m.dependency,
           sortOrder: idx + 1,
           remarks: '',
+          syncSource: idx === 0 ? 'Order' : '',
+          lastSyncedAt: idx === 0 ? new Date().toISOString().slice(0, 10) : '',
         })),
       );
     });
 
-    await logActivity(req, 'tna', 'GENERATE', 'order', orderId, `Generated 18-milestone T&A for ${ord.orderNo}`);
+    await safeSyncOrderTna(orderId);
+    await logActivity(req, 'tna', 'GENERATE', 'order', orderId, `Generated & synced 18-milestone T&A for ${ord.orderNo}`);
     res.status(201).json({ ok: true, count: DEFAULT_TNA_MILESTONES.length });
   } catch (err) {
     sendError(res, err, 'Failed to generate T&A calendar.');
@@ -8826,6 +9565,8 @@ app.post('/api/tna', requireAuth, async (req: AuthRequest, res) => {
       res.status(400).json({ error: 'Order and milestone name are required.' });
       return;
     }
+    const supplierIdNum = b.supplierId ? Number(b.supplierId) : null;
+    const poIdNum = b.poId ? Number(b.poId) : null;
     const [inserted] = await db
       .insert(tnaTasks)
       .values({
@@ -8834,6 +9575,9 @@ app.post('/api/tna', requireAuth, async (req: AuthRequest, res) => {
         milestone: String(b.milestone).trim(),
         department: String(b.department ?? 'Merchandising'),
         responsibleName: String(b.responsibleName ?? ''),
+        supplierId: supplierIdNum && Number.isInteger(supplierIdNum) && supplierIdNum > 0 ? supplierIdNum : null,
+        poId: poIdNum && Number.isInteger(poIdNum) && poIdNum > 0 ? poIdNum : null,
+        syncSource: 'Manual',
         plannedStart: String(b.plannedStart ?? ''),
         plannedEnd: String(b.plannedEnd ?? ''),
         actualStart: String(b.actualStart ?? ''),
@@ -8860,6 +9604,14 @@ app.put('/api/tna/:id', requireAuth, async (req: AuthRequest, res) => {
     if (b.milestone !== undefined) updateData.milestone = String(b.milestone).trim();
     if (b.department !== undefined) updateData.department = String(b.department);
     if (b.responsibleName !== undefined) updateData.responsibleName = String(b.responsibleName);
+    if (b.supplierId !== undefined) {
+      const n = b.supplierId ? Number(b.supplierId) : null;
+      updateData.supplierId = n && Number.isInteger(n) && n > 0 ? n : null;
+    }
+    if (b.poId !== undefined) {
+      const n = b.poId ? Number(b.poId) : null;
+      updateData.poId = n && Number.isInteger(n) && n > 0 ? n : null;
+    }
     if (b.plannedStart !== undefined) updateData.plannedStart = String(b.plannedStart);
     if (b.plannedEnd !== undefined) updateData.plannedEnd = String(b.plannedEnd);
     if (b.actualStart !== undefined) updateData.actualStart = String(b.actualStart);
@@ -9005,6 +9757,7 @@ app.post('/api/job-work', requireAuth, async (req: AuthRequest, res) => {
       .returning();
 
     await logActivity(req, 'jobwork', 'CREATE', 'job_work_challan', inserted.id, `${challanNo} (${inserted.processName})`);
+    if (inserted.orderId) await safeSyncOrderTna(inserted.orderId);
     res.status(201).json({ ...inserted, ...metrics });
   } catch (err) {
     sendError(res, err, 'Failed to create job work challan.');
@@ -9049,6 +9802,7 @@ app.put('/api/job-work/:id', requireAuth, async (req: AuthRequest, res) => {
       .returning();
 
     await logActivity(req, 'jobwork', 'UPDATE', 'job_work_challan', id, `${updated.challanNo} — Loss ${metrics.actualLossPct}%`);
+    if (updated.orderId) await safeSyncOrderTna(updated.orderId);
     res.json({ ...updated, ...metrics });
   } catch (err) {
     sendError(res, err, 'Failed to update job work challan.');
@@ -10302,6 +11056,7 @@ app.post('/api/grn', requireAuth, async (req: AuthRequest, res) => {
     }
 
     await logActivity(req, 'purchasing', 'CREATE', 'grn', created.id, `${created.grnNumber} · ${created.receivedQty} ${created.unit}`);
+    if (created.orderId) await safeSyncOrderTna(created.orderId);
     res.status(201).json(created);
   } catch (err) {
     sendError(res, err, 'Failed to create GRN receipt.');
@@ -10378,6 +11133,7 @@ app.post('/api/grn/:id/post-stock', requireAuth, async (req: AuthRequest, res) =
     });
 
     await logActivity(req, 'inventory', 'GRN_INWARD', 'grn', id, `Posted ${result.grn.acceptedQty} ${result.grn.unit} to ${result.itemCode} (bal ${result.newBalance})`);
+    if (result.grn.orderId) await safeSyncOrderTna(result.grn.orderId);
     res.json(result);
   } catch (err) {
     const code = err instanceof Error ? err.message : '';

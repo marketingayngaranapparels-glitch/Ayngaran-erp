@@ -21,6 +21,9 @@ import {
 interface ProdLog {
   id: number;
   orderId?: number;
+  buyerId?: number | null;
+  buyerName?: string;
+  buyerPoNumber?: string;
   logDate: string;
   orderNo: string;
   styleNumber: string;
@@ -46,13 +49,15 @@ export function ProductionView({
   canCreate,
   canEdit,
   canDelete,
+  activeBuyerId,
 }: {
   canCreate: boolean;
   canEdit: boolean;
   canDelete: boolean;
+  activeBuyerId?: number | null;
 }) {
   const [logs, setLogs] = useState<ProdLog[]>([]);
-  const [orders, setOrders] = useState<Array<{ id: number; orderNo: string; styleNumber: string }>>([]);
+  const [orders, setOrders] = useState<Array<{ id: number; buyerId?: number; buyerPoNumber?: string; orderNo: string; styleNumber: string }>>([]);
   const [stageFilter, setStageFilter] = useState('All');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -176,7 +181,12 @@ export function ProductionView({
     }
   }
 
-  const filtered = stageFilter === 'All' ? logs : logs.filter((l) => l.stage === stageFilter);
+  const visibleOrders = activeBuyerId ? orders.filter((o) => Number(o.buyerId) === activeBuyerId) : orders;
+  const visibleOrderIds = new Set(visibleOrders.map((o) => o.id));
+  const scopedLogs = activeBuyerId
+    ? logs.filter((l) => Number(l.buyerId) === activeBuyerId || (l.orderId ? visibleOrderIds.has(l.orderId) : false))
+    : logs;
+  const filtered = stageFilter === 'All' ? scopedLogs : scopedLogs.filter((l) => l.stage === stageFilter);
 
   return (
     <div className="space-y-5">
@@ -233,8 +243,10 @@ export function ProductionView({
               {filtered.map((l) => (
                 <tr key={l.id} className="hover:bg-slate-50/70">
                   <td className="px-4 py-3">
-                    <div className="font-mono text-xs font-semibold text-[#0F223D]">{l.orderNo}</div>
-                    <div className="font-mono text-xs text-slate-500">{l.logDate}</div>
+                    <div className="font-mono text-xs font-semibold text-[#0F223D]">
+                      {l.orderNo}{l.buyerPoNumber ? ` · ${l.buyerPoNumber}` : ''}
+                    </div>
+                    <div className="font-mono text-xs text-slate-500">{l.logDate}{l.buyerName ? ` · ${l.buyerName}` : ''}</div>
                   </td>
                   <td className="px-4 py-3 text-xs">
                     <div className="font-semibold text-slate-900">{l.stage}</div>
@@ -277,7 +289,7 @@ export function ProductionView({
           <FormField label="Order" required>
             <select className={selectClass} required value={form.orderId} onChange={(e) => setForm({ ...form, orderId: e.target.value })}>
               <option value="">Select order</option>
-              {orders.map((o) => <option key={o.id} value={o.id}>{o.orderNo} · {o.styleNumber}</option>)}
+              {visibleOrders.map((o) => <option key={o.id} value={o.id}>{o.orderNo}{o.buyerPoNumber ? ` · ${o.buyerPoNumber}` : ''} · {o.styleNumber}</option>)}
             </select>
           </FormField>
           <FormField label="Stage">

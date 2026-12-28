@@ -373,7 +373,12 @@ export default function App() {
         />
       )}
       {activeModule === 'production' && (
-        <ProductionView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
+        <ProductionView
+          canCreate={p.canCreate}
+          canEdit={p.canEdit}
+          canDelete={p.canDelete}
+          activeBuyerId={activeBuyerId}
+        />
       )}
       {activeModule === 'quality' && (
         <QualityView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
