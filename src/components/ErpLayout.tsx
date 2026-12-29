@@ -85,6 +85,7 @@ const NAV_GROUPS: NavGroup[] = [
       { key: 'production', label: 'Production Floor', icon: Factory },
       { key: 'qr', label: 'Barcode / QR', icon: QrCode },
       { key: 'quality', label: 'Quality & Finishing', icon: ShieldCheck },
+      { key: 'tiruppur', label: 'Tiruppur Knit Suite', icon: Layers },
       { key: 'shipments', label: 'Packing & Shipment', icon: Truck },
     ],
   },

@@ -21,6 +21,7 @@ import { JobWorkView } from './components/modules/JobWorkView.tsx';
 import { OrderPnlView } from './components/modules/OrderPnlView.tsx';
 import { CommercialView } from './components/modules/CommercialView.tsx';
 import { QrTrackingView } from './components/modules/QrTrackingView.tsx';
+import { TiruppurKnitSuiteView } from './components/modules/TiruppurKnitSuiteView.tsx';
 import { AlertsApprovalsView } from './components/modules/AlertsApprovalsView.tsx';
 import { MasterSettingsView } from './components/modules/MasterSettingsView.tsx';
 import { AuditLogsView } from './components/modules/AuditLogsView.tsx';
@@ -390,6 +391,14 @@ export default function App() {
       )}
       {activeModule === 'quality' && (
         <QualityView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
+      )}
+      {activeModule === 'tiruppur' && (
+        <TiruppurKnitSuiteView
+          canCreate={p.canCreate}
+          canEdit={p.canEdit}
+          canDelete={p.canDelete}
+          currentUserName={erpUser.fullName || erpUser.username || ''}
+        />
       )}
       {activeModule === 'shipments' && (
         <ShipmentsView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />

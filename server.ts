@@ -42,7 +42,17 @@ import {
   tnaTasks,
   trimsApprovals,
   users,
+  tiruppurKnitProgrammes,
+  exportIncentiveRecords,
+  pieceRateEntries,
+  qcComplianceLogs,
 } from './src/db/schema.ts';
+import {
+  computeKnitProgramme,
+  evaluateAqlInspection,
+  evaluateFourPointRoll,
+  evaluateSection143Ageing,
+} from './src/lib/tiruppur-calculations.ts';
 import { parseAssignedBuyerIds, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { seedInitialErpDataIfEmpty, ensureRolePermissionsSeeded } from './src/server/seed.ts';
 import {
@@ -11863,6 +11873,518 @@ app.get('/api/audit-logs', requireAuth, async (req: AuthRequest, res) => {
     res.json(filtered);
   } catch (err) {
     sendError(res, err, 'Failed to load audit logs.');
+  }
+});
+
+// ================= TIRUPPUR KNIT GARMENT SUITE (ADDITIVE) =================
+app.get('/api/tiruppur/programmes', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canView'))) return;
+  try {
+    const [rows, allOrders] = await Promise.all([
+      db.select().from(tiruppurKnitProgrammes).orderBy(desc(tiruppurKnitProgrammes.id)),
+      db.select({ id: orders.id, orderNo: orders.orderNo, buyerPoNumber: orders.buyerPoNumber, styleNumber: orders.styleNumber, buyerId: orders.buyerId }).from(orders),
+    ]);
+    const oMap = new Map(allOrders.map((o) => [o.id, o]));
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    const visible =
+      scopedBuyerIds !== null
+        ? rows.filter((r) => !r.orderId || (oMap.get(r.orderId) && scopedBuyerIds.includes(oMap.get(r.orderId)!.buyerId)))
+        : rows;
+    res.json(
+      visible.map((r) => {
+        const ord = r.orderId ? oMap.get(r.orderId) : undefined;
+        return {
+          ...r,
+          orderNo: ord?.orderNo ?? '',
+          buyerPoNumber: ord?.buyerPoNumber ?? '',
+        };
+      }),
+    );
+  } catch (err) {
+    sendError(res, err, 'Failed to load knit programmes.');
+  }
+});
+
+app.post('/api/tiruppur/programmes', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canCreate'))) return;
+  try {
+    const b = req.body ?? {};
+    const calc = computeKnitProgramme({
+      orderQty: Number(b.orderQty || 0),
+      excessPct: Number(b.excessPct ?? 3),
+      consumptionPerPcKg: Number(b.consumptionPerPcKg || 0),
+      knittingLossPct: Number(b.knittingLossPct ?? 2.5),
+      dyeingLossPct: Number(b.dyeingLossPct ?? 7),
+      compactingLossPct: Number(b.compactingLossPct ?? 3),
+      cuttingLossPct: Number(b.cuttingLossPct ?? 8),
+      bagWeightKg: Number(b.bagWeightKg ?? 60),
+      actualIssuedKg: Number(b.actualIssuedKg || 0),
+      actualCutPcs: Number(b.actualCutPcs || 0),
+      actualEndBitsKg: Number(b.actualEndBitsKg || 0),
+    });
+    const programmeNo =
+      String(b.programmeNo ?? '').trim() || `KPG-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
+    const inserted = await db
+      .insert(tiruppurKnitProgrammes)
+      .values({
+        programmeNo,
+        orderId: b.orderId ? Number(b.orderId) : null,
+        buyerName: String(b.buyerName ?? '').trim(),
+        styleNumber: String(b.styleNumber ?? '').trim(),
+        fabricType: String(b.fabricType ?? 'Single Jersey'),
+        yarnCount: String(b.yarnCount ?? '30s Combed'),
+        yarnBlendJson: JSON.stringify(Array.isArray(b.yarnBlend) ? b.yarnBlend : []),
+        gsm: Number(b.gsm || 180),
+        diaInch: Number(b.diaInch || 30),
+        orderQty: Number(b.orderQty || 0),
+        excessPct: Number(b.excessPct ?? 3),
+        consumptionPerPcKg: Number(b.consumptionPerPcKg || 0),
+        knittingLossPct: Number(b.knittingLossPct ?? 2.5),
+        dyeingLossPct: Number(b.dyeingLossPct ?? 7),
+        compactingLossPct: Number(b.compactingLossPct ?? 3),
+        cuttingLossPct: Number(b.cuttingLossPct ?? 8),
+        bagWeightKg: Number(b.bagWeightKg ?? 60),
+        netGarmentKg: calc.netGarmentKg,
+        cuttingFabricKg: calc.cuttingFabricKg,
+        dyedFabricKg: calc.dyedFabricKg,
+        greyFabricKg: calc.greyFabricKg,
+        totalYarnKg: calc.totalYarnKg,
+        bagsRequired: calc.bagsRequired,
+        actualIssuedKg: Number(b.actualIssuedKg || 0),
+        actualCutPcs: Number(b.actualCutPcs || 0),
+        actualEndBitsKg: Number(b.actualEndBitsKg || 0),
+        remarks: String(b.remarks ?? '').trim(),
+        createdBy: req.erpUser?.fullName || req.erpUser?.email || '',
+      })
+      .returning();
+    await logActivity(req, 'tiruppur', 'CREATE', 'knit_programme', inserted[0].id, `${programmeNo} · ${calc.totalYarnKg} kg yarn`);
+    res.status(201).json(inserted[0]);
+  } catch (err) {
+    sendError(res, err, 'Failed to save knit programme.');
+  }
+});
+
+app.put('/api/tiruppur/programmes/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canEdit'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return void res.status(400).json({ error: 'Invalid ID.' });
+    const [existing] = await db.select().from(tiruppurKnitProgrammes).where(eq(tiruppurKnitProgrammes.id, id)).limit(1);
+    if (!existing) return void res.status(404).json({ error: 'Knit programme not found.' });
+    const b = req.body ?? {};
+    const merged = {
+      orderQty: Number(b.orderQty ?? existing.orderQty),
+      excessPct: Number(b.excessPct ?? existing.excessPct),
+      consumptionPerPcKg: Number(b.consumptionPerPcKg ?? existing.consumptionPerPcKg),
+      knittingLossPct: Number(b.knittingLossPct ?? existing.knittingLossPct),
+      dyeingLossPct: Number(b.dyeingLossPct ?? existing.dyeingLossPct),
+      compactingLossPct: Number(b.compactingLossPct ?? existing.compactingLossPct),
+      cuttingLossPct: Number(b.cuttingLossPct ?? existing.cuttingLossPct),
+      bagWeightKg: Number(b.bagWeightKg ?? existing.bagWeightKg),
+      actualIssuedKg: Number(b.actualIssuedKg ?? existing.actualIssuedKg),
+      actualCutPcs: Number(b.actualCutPcs ?? existing.actualCutPcs),
+      actualEndBitsKg: Number(b.actualEndBitsKg ?? existing.actualEndBitsKg),
+    };
+    const calc = computeKnitProgramme(merged);
+    const updated = await db
+      .update(tiruppurKnitProgrammes)
+      .set({
+        orderId: b.orderId !== undefined ? (b.orderId ? Number(b.orderId) : null) : existing.orderId,
+        buyerName: b.buyerName !== undefined ? String(b.buyerName).trim() : existing.buyerName,
+        styleNumber: b.styleNumber !== undefined ? String(b.styleNumber).trim() : existing.styleNumber,
+        fabricType: b.fabricType !== undefined ? String(b.fabricType) : existing.fabricType,
+        yarnCount: b.yarnCount !== undefined ? String(b.yarnCount) : existing.yarnCount,
+        gsm: b.gsm !== undefined ? Number(b.gsm) : existing.gsm,
+        diaInch: b.diaInch !== undefined ? Number(b.diaInch) : existing.diaInch,
+        ...merged,
+        netGarmentKg: calc.netGarmentKg,
+        cuttingFabricKg: calc.cuttingFabricKg,
+        dyedFabricKg: calc.dyedFabricKg,
+        greyFabricKg: calc.greyFabricKg,
+        totalYarnKg: calc.totalYarnKg,
+        bagsRequired: calc.bagsRequired,
+        remarks: b.remarks !== undefined ? String(b.remarks).trim() : existing.remarks,
+      })
+      .where(eq(tiruppurKnitProgrammes.id, id))
+      .returning();
+    await logActivity(req, 'tiruppur', 'UPDATE', 'knit_programme', id, `${existing.programmeNo} updated`);
+    res.json(updated[0]);
+  } catch (err) {
+    sendError(res, err, 'Failed to update knit programme.');
+  }
+});
+
+app.delete('/api/tiruppur/programmes/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canDelete'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return void res.status(400).json({ error: 'Invalid ID.' });
+    await db.delete(tiruppurKnitProgrammes).where(eq(tiruppurKnitProgrammes.id, id));
+    await logActivity(req, 'tiruppur', 'DELETE', 'knit_programme', id, 'Deleted knit programme');
+    res.json({ deleted: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to delete knit programme.');
+  }
+});
+
+// Live read-only GST Section 143 Job-Work Return Ageing from existing job_work_challans
+app.get('/api/tiruppur/sec143-ageing', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canView'))) return;
+  try {
+    const [challans, allSuppliers, allOrders] = await Promise.all([
+      db.select().from(jobWorkChallans).orderBy(desc(jobWorkChallans.id)),
+      db.select({ id: suppliers.id, companyName: suppliers.companyName }).from(suppliers),
+      db.select({ id: orders.id, orderNo: orders.orderNo, styleNumber: orders.styleNumber, buyerId: orders.buyerId }).from(orders),
+    ]);
+    const sMap = new Map(allSuppliers.map((s) => [s.id, s.companyName]));
+    const oMap = new Map(allOrders.map((o) => [o.id, o]));
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    const visible =
+      scopedBuyerIds !== null
+        ? challans.filter((c) => !c.orderId || (oMap.get(c.orderId) && scopedBuyerIds.includes(oMap.get(c.orderId)!.buyerId)))
+        : challans;
+
+    const rows = visible.map((c) => {
+      const metrics = computeJobWorkMetrics(c);
+      const balKg = Math.max(0, metrics.balanceWeightKg);
+      const ageing = evaluateSection143Ageing(c.challanDate, balKg);
+      const ord = c.orderId ? oMap.get(c.orderId) : undefined;
+      return {
+        id: c.id,
+        challanNo: c.challanNo,
+        challanDate: c.challanDate,
+        processName: c.processName,
+        supplierName: sMap.get(c.supplierId) ?? '—',
+        orderNo: ord?.orderNo ?? 'General',
+        styleNumber: ord?.styleNumber ?? '',
+        outwardWeightKg: Number(c.outwardWeightKg || 0),
+        returnWeightKg: Number(c.returnWeightKg || 0),
+        balanceWeightKg: Number(balKg.toFixed(2)),
+        actualLossPct: metrics.actualLossPct,
+        expectedLossPct: Number(c.expectedLossPct || 0),
+        excessLossFlag: metrics.excessLossFlag,
+        status: c.status,
+        daysElapsed: ageing.daysElapsed,
+        daysRemaining: ageing.daysRemaining,
+        band: ageing.band,
+      };
+    });
+    res.json(rows);
+  } catch (err) {
+    sendError(res, err, 'Failed to load GST Section 143 ageing.');
+  }
+});
+
+// Export Incentives: DBK, RoDTEP, LUT & E-Way Bill Reconciliation
+app.get('/api/tiruppur/incentives', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canView'))) return;
+  try {
+    const [rows, allOrders] = await Promise.all([
+      db.select().from(exportIncentiveRecords).orderBy(desc(exportIncentiveRecords.id)),
+      db.select({ id: orders.id, orderNo: orders.orderNo, styleNumber: orders.styleNumber, buyerId: orders.buyerId }).from(orders),
+    ]);
+    const oMap = new Map(allOrders.map((o) => [o.id, o]));
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    const visible =
+      scopedBuyerIds !== null
+        ? rows.filter((r) => !r.orderId || (oMap.get(r.orderId) && scopedBuyerIds.includes(oMap.get(r.orderId)!.buyerId)))
+        : rows;
+    res.json(visible.map((r) => ({ ...r, orderNo: r.orderId ? oMap.get(r.orderId)?.orderNo ?? '' : '' })));
+  } catch (err) {
+    sendError(res, err, 'Failed to load export incentive records.');
+  }
+});
+
+app.post('/api/tiruppur/incentives', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canCreate'))) return;
+  try {
+    const b = req.body ?? {};
+    const fob = Math.max(0, Number(b.fobValueInr || 0));
+    const dbkRate = Math.max(0, Number(b.dbkRatePct ?? 2.6));
+    const rodtepRate = Math.max(0, Number(b.rodtepRatePct ?? 3.1));
+    const inserted = await db
+      .insert(exportIncentiveRecords)
+      .values({
+        orderId: b.orderId ? Number(b.orderId) : null,
+        shipmentId: b.shipmentId ? Number(b.shipmentId) : null,
+        invoiceNo: String(b.invoiceNo ?? '').trim(),
+        shippingBillNo: String(b.shippingBillNo ?? '').trim(),
+        shippingBillDate: String(b.shippingBillDate ?? '').trim(),
+        buyerName: String(b.buyerName ?? '').trim(),
+        portOfLoading: String(b.portOfLoading ?? 'Tuticorin (INTUT1)'),
+        hsnCode: String(b.hsnCode ?? '6109').trim(),
+        lutNumber: String(b.lutNumber ?? '').trim(),
+        ewayBillNo: String(b.ewayBillNo ?? '').trim(),
+        fobValueInr: Number(fob.toFixed(2)),
+        dbkRatePct: dbkRate,
+        dbkAmountInr: Number(((fob * dbkRate) / 100).toFixed(2)),
+        rodtepRatePct: rodtepRate,
+        rodtepAmountInr: Number(((fob * rodtepRate) / 100).toFixed(2)),
+        incentiveStatus: String(b.incentiveStatus ?? 'Pending'),
+        realizedDate: String(b.realizedDate ?? '').trim(),
+        remarks: String(b.remarks ?? '').trim(),
+        createdBy: req.erpUser?.fullName || req.erpUser?.email || '',
+      })
+      .returning();
+    await logActivity(req, 'tiruppur', 'CREATE', 'export_incentive', inserted[0].id, inserted[0].invoiceNo || inserted[0].shippingBillNo);
+    res.status(201).json(inserted[0]);
+  } catch (err) {
+    sendError(res, err, 'Failed to save export incentive record.');
+  }
+});
+
+app.put('/api/tiruppur/incentives/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canEdit'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return void res.status(400).json({ error: 'Invalid ID.' });
+    const [existing] = await db.select().from(exportIncentiveRecords).where(eq(exportIncentiveRecords.id, id)).limit(1);
+    if (!existing) return void res.status(404).json({ error: 'Record not found.' });
+    const b = req.body ?? {};
+    const fob = Math.max(0, Number(b.fobValueInr ?? existing.fobValueInr));
+    const dbkRate = Math.max(0, Number(b.dbkRatePct ?? existing.dbkRatePct));
+    const rodtepRate = Math.max(0, Number(b.rodtepRatePct ?? existing.rodtepRatePct));
+    const updated = await db
+      .update(exportIncentiveRecords)
+      .set({
+        invoiceNo: b.invoiceNo !== undefined ? String(b.invoiceNo).trim() : existing.invoiceNo,
+        shippingBillNo: b.shippingBillNo !== undefined ? String(b.shippingBillNo).trim() : existing.shippingBillNo,
+        shippingBillDate: b.shippingBillDate !== undefined ? String(b.shippingBillDate).trim() : existing.shippingBillDate,
+        buyerName: b.buyerName !== undefined ? String(b.buyerName).trim() : existing.buyerName,
+        portOfLoading: b.portOfLoading !== undefined ? String(b.portOfLoading) : existing.portOfLoading,
+        hsnCode: b.hsnCode !== undefined ? String(b.hsnCode).trim() : existing.hsnCode,
+        lutNumber: b.lutNumber !== undefined ? String(b.lutNumber).trim() : existing.lutNumber,
+        ewayBillNo: b.ewayBillNo !== undefined ? String(b.ewayBillNo).trim() : existing.ewayBillNo,
+        fobValueInr: Number(fob.toFixed(2)),
+        dbkRatePct: dbkRate,
+        dbkAmountInr: Number(((fob * dbkRate) / 100).toFixed(2)),
+        rodtepRatePct: rodtepRate,
+        rodtepAmountInr: Number(((fob * rodtepRate) / 100).toFixed(2)),
+        incentiveStatus: b.incentiveStatus !== undefined ? String(b.incentiveStatus) : existing.incentiveStatus,
+        realizedDate: b.realizedDate !== undefined ? String(b.realizedDate).trim() : existing.realizedDate,
+        remarks: b.remarks !== undefined ? String(b.remarks).trim() : existing.remarks,
+      })
+      .where(eq(exportIncentiveRecords.id, id))
+      .returning();
+    await logActivity(req, 'tiruppur', 'UPDATE', 'export_incentive', id, `Status -> ${updated[0].incentiveStatus}`);
+    res.json(updated[0]);
+  } catch (err) {
+    sendError(res, err, 'Failed to update export incentive record.');
+  }
+});
+
+app.delete('/api/tiruppur/incentives/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canDelete'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return void res.status(400).json({ error: 'Invalid ID.' });
+    await db.delete(exportIncentiveRecords).where(eq(exportIncentiveRecords.id, id));
+    res.json({ deleted: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to delete export incentive record.');
+  }
+});
+
+// Piece-Rate Wages & Contractor Output
+app.get('/api/tiruppur/piece-rates', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canView'))) return;
+  try {
+    const [rows, allOrders] = await Promise.all([
+      db.select().from(pieceRateEntries).orderBy(desc(pieceRateEntries.id)),
+      db.select({ id: orders.id, orderNo: orders.orderNo, styleNumber: orders.styleNumber }).from(orders),
+    ]);
+    const oMap = new Map(allOrders.map((o) => [o.id, o]));
+    res.json(
+      rows.map((r) => ({
+        ...r,
+        orderNo: r.orderId ? oMap.get(r.orderId)?.orderNo ?? '' : '',
+        styleNumber: r.orderId ? oMap.get(r.orderId)?.styleNumber ?? '' : '',
+      })),
+    );
+  } catch (err) {
+    sendError(res, err, 'Failed to load piece-rate entries.');
+  }
+});
+
+app.post('/api/tiruppur/piece-rates', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canCreate'))) return;
+  try {
+    const b = req.body ?? {};
+    const worker = String(b.workerOrContractor ?? '').trim();
+    if (!worker) return void res.status(400).json({ error: 'Worker / contractor name is required.' });
+    const qty = Math.max(0, Math.floor(Number(b.qtyDone || 0)));
+    const rate = Math.max(0, Number(b.ratePerPc || 0));
+    const inserted = await db
+      .insert(pieceRateEntries)
+      .values({
+        workDate: String(b.workDate || new Date().toISOString().slice(0, 10)),
+        orderId: b.orderId ? Number(b.orderId) : null,
+        workerOrContractor: worker,
+        department: String(b.department ?? 'Sewing'),
+        operationName: String(b.operationName ?? 'Overlock').trim(),
+        qtyDone: qty,
+        ratePerPc: rate,
+        amountInr: Number((qty * rate).toFixed(2)),
+        paymentStatus: String(b.paymentStatus ?? 'Pending'),
+        remarks: String(b.remarks ?? '').trim(),
+        createdBy: req.erpUser?.fullName || req.erpUser?.email || '',
+      })
+      .returning();
+    await logActivity(req, 'tiruppur', 'CREATE', 'piece_rate', inserted[0].id, `${worker} · ${qty} pcs`);
+    res.status(201).json(inserted[0]);
+  } catch (err) {
+    sendError(res, err, 'Failed to save piece-rate entry.');
+  }
+});
+
+app.put('/api/tiruppur/piece-rates/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canEdit'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return void res.status(400).json({ error: 'Invalid ID.' });
+    const [existing] = await db.select().from(pieceRateEntries).where(eq(pieceRateEntries.id, id)).limit(1);
+    if (!existing) return void res.status(404).json({ error: 'Entry not found.' });
+    const b = req.body ?? {};
+    const qty = Math.max(0, Math.floor(Number(b.qtyDone ?? existing.qtyDone)));
+    const rate = Math.max(0, Number(b.ratePerPc ?? existing.ratePerPc));
+    const updated = await db
+      .update(pieceRateEntries)
+      .set({
+        qtyDone: qty,
+        ratePerPc: rate,
+        amountInr: Number((qty * rate).toFixed(2)),
+        paymentStatus: b.paymentStatus !== undefined ? String(b.paymentStatus) : existing.paymentStatus,
+        remarks: b.remarks !== undefined ? String(b.remarks).trim() : existing.remarks,
+      })
+      .where(eq(pieceRateEntries.id, id))
+      .returning();
+    res.json(updated[0]);
+  } catch (err) {
+    sendError(res, err, 'Failed to update piece-rate entry.');
+  }
+});
+
+app.delete('/api/tiruppur/piece-rates/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canDelete'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return void res.status(400).json({ error: 'Invalid ID.' });
+    await db.delete(pieceRateEntries).where(eq(pieceRateEntries.id, id));
+    res.json({ deleted: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to delete piece-rate entry.');
+  }
+});
+
+// QC Compliance Logs: AQL 2.5/4.0, 4-Point Fabric Roll & Needle Detector
+app.get('/api/tiruppur/qc-logs', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canView'))) return;
+  try {
+    const [rows, allOrders] = await Promise.all([
+      db.select().from(qcComplianceLogs).orderBy(desc(qcComplianceLogs.id)),
+      db.select({ id: orders.id, orderNo: orders.orderNo, styleNumber: orders.styleNumber }).from(orders),
+    ]);
+    const oMap = new Map(allOrders.map((o) => [o.id, o]));
+    res.json(
+      rows.map((r) => ({
+        ...r,
+        orderNo: r.orderId ? oMap.get(r.orderId)?.orderNo ?? '' : '',
+        styleNumber: r.orderId ? oMap.get(r.orderId)?.styleNumber ?? '' : '',
+      })),
+    );
+  } catch (err) {
+    sendError(res, err, 'Failed to load QC compliance logs.');
+  }
+});
+
+app.post('/api/tiruppur/qc-logs', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canCreate'))) return;
+  try {
+    const b = req.body ?? {};
+    const logType = String(b.logType ?? 'AQL').toUpperCase();
+    let sampleSize = Number(b.sampleSize || 0);
+    let pointsPer100SqYd = Number(b.pointsPer100SqYd || 0);
+    let verdict = String(b.verdict || 'Pass');
+
+    if (logType === 'AQL') {
+      const aqlLvl = (['1.5', '2.5', '4.0'].includes(String(b.aqlLevel)) ? String(b.aqlLevel) : '2.5') as '1.5' | '2.5' | '4.0';
+      const evalAql = evaluateAqlInspection({
+        lotSize: Number(b.lotSize || 0),
+        majorAql: aqlLvl,
+        majorFound: Number(b.majorFound || 0),
+        minorFound: Number(b.minorFound || 0),
+      });
+      sampleSize = evalAql.sampleSize;
+      verdict = evalAql.verdict;
+    } else if (logType === 'FOUR_POINT') {
+      const eval4p = evaluateFourPointRoll({
+        defectPoints: Number(b.defectPoints || 0),
+        rollLengthYds: Number(b.rollLengthYds || 0),
+        rollWidthInch: Number(b.rollWidthInch || 0),
+      });
+      pointsPer100SqYd = eval4p.pointsPer100SqYd;
+      verdict = eval4p.verdict;
+    } else if (logType === 'NEEDLE_DETECTOR') {
+      verdict = String(b.needleTestResult || 'Pass') === 'Fail' ? 'Fail' : 'Pass';
+    }
+
+    const inserted = await db
+      .insert(qcComplianceLogs)
+      .values({
+        logType,
+        logDate: String(b.logDate || new Date().toISOString().slice(0, 10)),
+        orderId: b.orderId ? Number(b.orderId) : null,
+        supplierOrLine: String(b.supplierOrLine ?? '').trim(),
+        referenceNo: String(b.referenceNo ?? '').trim(),
+        lotSize: Number(b.lotSize || 0),
+        sampleSize,
+        aqlLevel: String(b.aqlLevel ?? '2.5'),
+        majorFound: Number(b.majorFound || 0),
+        minorFound: Number(b.minorFound || 0),
+        defectPoints: Number(b.defectPoints || 0),
+        rollLengthYds: Number(b.rollLengthYds || 0),
+        rollWidthInch: Number(b.rollWidthInch || 0),
+        pointsPer100SqYd,
+        needleTestResult: String(b.needleTestResult ?? 'Pass'),
+        sensitivityMm: String(b.sensitivityMm ?? '1.0 mm Fe').trim(),
+        verdict,
+        inspectorName: String(b.inspectorName || req.erpUser?.fullName || '').trim(),
+        remarks: String(b.remarks ?? '').trim(),
+        createdBy: req.erpUser?.fullName || req.erpUser?.email || '',
+      })
+      .returning();
+    await logActivity(req, 'tiruppur', 'CREATE', 'qc_compliance', inserted[0].id, `${logType} -> ${verdict}`);
+    res.status(201).json(inserted[0]);
+  } catch (err) {
+    sendError(res, err, 'Failed to save QC compliance log.');
+  }
+});
+
+app.delete('/api/tiruppur/qc-logs/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canDelete'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return void res.status(400).json({ error: 'Invalid ID.' });
+    await db.delete(qcComplianceLogs).where(eq(qcComplianceLogs.id, id));
+    res.json({ deleted: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to delete QC compliance log.');
   }
 });
 
