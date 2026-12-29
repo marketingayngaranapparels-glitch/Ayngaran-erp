@@ -165,6 +165,7 @@ export function ErpLayout({
     { key: 'onhand', label: 'Status' },
     { key: 'orders', label: 'PO / Orders' },
     { key: 'tna', label: 'T&A' },
+    { key: 'sampling', label: 'Sampling / MD' },
     { key: 'costing', label: 'Costing' },
     { key: 'budget', label: 'Budget Fixing' },
     { key: 'purchasing', label: 'Purchase Orders' },

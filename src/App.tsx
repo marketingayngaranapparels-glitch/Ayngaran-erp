@@ -347,7 +347,9 @@ export default function App() {
         <SamplingView
           canCreate={p.canCreate}
           canEdit={p.canEdit}
+          canApprove={p.canApprove}
           canDelete={p.canDelete}
+          isAdmin={erpUser.role === 'Managing Director'}
           activeBuyerId={activeBuyerId}
         />
       )}

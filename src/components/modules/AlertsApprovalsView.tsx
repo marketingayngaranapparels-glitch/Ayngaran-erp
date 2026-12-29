@@ -6,7 +6,10 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Scissors,
   ShieldCheck,
+  XCircle,
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import {
@@ -60,6 +63,24 @@ interface PendingPo {
   costVarianceNote: string;
 }
 
+interface PendingSample {
+  id: number;
+  buyerId: number;
+  buyerName: string;
+  buyerCode: string;
+  orderNo: string;
+  buyerPoNumber: string;
+  styleNumber: string;
+  colour: string;
+  sampleType: string;
+  sampleQty: number;
+  dueDate: string;
+  revisionNo: number;
+  requestNotes: string;
+  mdRequestedBy: string;
+  mdRequestedAt: string;
+}
+
 export function AlertsApprovalsView({
   canApprove,
   canCreate,
@@ -70,6 +91,10 @@ export function AlertsApprovalsView({
   const [alerts, setAlerts] = useState<AlertRow[]>([]);
   const [costings, setCostings] = useState<PendingCosting[]>([]);
   const [pos, setPos] = useState<PendingPo[]>([]);
+  const [samplesPending, setSamplesPending] = useState<PendingSample[]>([]);
+  const [sampleBuyerFilter, setSampleBuyerFilter] = useState('');
+  const [sampleReview, setSampleReview] = useState<PendingSample | null>(null);
+  const [sampleRemarks, setSampleRemarks] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -96,6 +121,7 @@ export function AlertsApprovalsView({
       setAlerts(data.alerts || []);
       setCostings(data.pendingApprovals?.costings || []);
       setPos(data.pendingApprovals?.purchaseOrders || []);
+      setSamplesPending(data.pendingApprovals?.samples || []);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load alerts.');
     } finally {
@@ -169,6 +195,38 @@ export function AlertsApprovalsView({
     }
   }
 
+  async function decideSample(sampleId: number, label: string, decision: 'approve' | 'revision' | 'reject', remarks = '') {
+    if ((decision === 'revision' || decision === 'reject') && !remarks.trim()) {
+      setError(`Please enter remarks before marking as ${decision === 'revision' ? 'Revision Required' : 'Rejected'}.`);
+      return;
+    }
+    setBusyKey(`sample-${sampleId}`);
+    setError('');
+    try {
+      const res = await authFetch(`/api/samples/${sampleId}/md-approval`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision, remarks: remarks.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Sample decision failed.');
+      setNotice(
+        decision === 'approve'
+          ? `Approved buyer sample ${label} for sample room.`
+          : decision === 'revision'
+            ? `Requested revision for ${label}.`
+            : `Rejected sample request ${label}.`,
+      );
+      setSampleReview(null);
+      setSampleRemarks('');
+      await loadAll();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Sample decision failed.');
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
   async function createManualAlert(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
@@ -212,11 +270,87 @@ export function AlertsApprovalsView({
       {error && <div className="p-3 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-800">{error}</div>}
       {notice && <div className="p-3 rounded-md bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">{notice}</div>}
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
         <KpiCard label="Open Alerts" value={alerts.length} tone={alerts.length ? 'rose' : 'teal'} />
         <KpiCard label="Critical Alerts" value={alerts.filter((a) => a.priority === 'Critical').length} tone="rose" />
+        <KpiCard label="Pending Samples (MD)" value={samplesPending.length} tone={samplesPending.length ? 'amber' : 'teal'} />
         <KpiCard label="Pending Costings" value={costings.length} tone="amber" />
         <KpiCard label="Pending PO Approvals" value={pos.length} tone="navy" />
+      </div>
+
+      {/* Buyer-Wise Pending Sample Approvals (MD Gate) */}
+      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#0F223D]">
+          <div className="flex items-center gap-2">
+            <Scissors className="w-4 h-4 text-[#0F766E]" />
+            Pending Buyer Sample Approvals ({samplesPending.length})
+          </div>
+          {samplesPending.length > 0 && (
+            <select
+              value={sampleBuyerFilter}
+              onChange={(e) => setSampleBuyerFilter(e.target.value)}
+              className="h-7 px-2 rounded border border-slate-300 bg-white text-[11px] font-medium text-slate-700"
+              aria-label="Filter pending samples by buyer"
+            >
+              <option value="">All Buyers</option>
+              {[...new Map(samplesPending.map((s) => [s.buyerId, s.buyerName])).entries()].map(([id, name]) => (
+                <option key={id} value={String(id)}>{name}</option>
+              ))}
+            </select>
+          )}
+        </div>
+        {samplesPending.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-500">All buyer sample requests are reviewed by MD.</div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {samplesPending
+              .filter((s) => !sampleBuyerFilter || String(s.buyerId) === sampleBuyerFilter)
+              .map((s) => (
+                <div key={s.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-amber-50/40">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[#0F223D]">
+                      {s.buyerName} · {s.styleNumber} ({s.sampleType} Rev {s.revisionNo}, {s.sampleQty} pcs)
+                    </div>
+                    <div className="text-slate-500">
+                      {[s.orderNo, s.buyerPoNumber ? `PO ${s.buyerPoNumber}` : '', s.colour ? `Colour: ${s.colour}` : '', s.dueDate ? `Due ${s.dueDate}` : '']
+                        .filter(Boolean)
+                        .join(' · ') || 'No linked order'}
+                    </div>
+                    {s.requestNotes && <div className="text-[11px] text-slate-600 mt-0.5">{s.requestNotes}</div>}
+                    {s.mdRequestedBy && (
+                      <div className="text-[10px] text-slate-400 mt-0.5">
+                        Requested by {s.mdRequestedBy} · {s.mdRequestedAt}
+                      </div>
+                    )}
+                  </div>
+                  {canApprove && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busyKey === `sample-${s.id}`}
+                        onClick={() => void decideSample(s.id, `${s.buyerName} ${s.styleNumber}`, 'approve')}
+                        className={btnTeal}
+                      >
+                        {busyKey === `sample-${s.id}` ? <Loader2 className="w-3 h-3 animate-spin" /> : <CheckCircle2 className="w-3 h-3" />}
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyKey === `sample-${s.id}`}
+                        onClick={() => {
+                          setSampleReview(s);
+                          setSampleRemarks('');
+                        }}
+                        className={btnSecondary}
+                      >
+                        <RotateCcw className="w-3 h-3" /> Revision / Reject
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+          </div>
+        )}
       </div>
 
       {/* MD Approval Centre */}
@@ -390,6 +524,49 @@ export function AlertsApprovalsView({
             </button>
           </div>
         </form>
+      </Modal>
+      <Modal
+        open={Boolean(sampleReview)}
+        title={sampleReview ? `Sample Decision — ${sampleReview.buyerName} (${sampleReview.styleNumber})` : 'Sample Decision'}
+        onClose={() => setSampleReview(null)}
+        maxWidth="max-w-md"
+      >
+        {sampleReview && (
+          <div className="space-y-4 text-xs">
+            <div className="p-3 rounded-md bg-slate-50 border border-slate-200 text-slate-700">
+              {sampleReview.sampleType} Rev {sampleReview.revisionNo} · {sampleReview.sampleQty} pcs
+              {sampleReview.colour ? ` · ${sampleReview.colour}` : ''}
+            </div>
+            <FormField label="MD Remarks" required>
+              <textarea
+                rows={3}
+                value={sampleRemarks}
+                onChange={(e) => setSampleRemarks(e.target.value)}
+                placeholder="Reason for revision request or rejection..."
+                className={textareaClass}
+              />
+            </FormField>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setSampleReview(null)} className={btnSecondary}>Cancel</button>
+              <button
+                type="button"
+                disabled={busyKey === `sample-${sampleReview.id}`}
+                onClick={() => void decideSample(sampleReview.id, `${sampleReview.buyerName} ${sampleReview.styleNumber}`, 'reject', sampleRemarks)}
+                className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-md cursor-pointer disabled:opacity-50"
+              >
+                <XCircle className="w-3.5 h-3.5" /> Reject
+              </button>
+              <button
+                type="button"
+                disabled={busyKey === `sample-${sampleReview.id}`}
+                onClick={() => void decideSample(sampleReview.id, `${sampleReview.buyerName} ${sampleReview.styleNumber}`, 'revision', sampleRemarks)}
+                className={btnPrimary}
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Request Revision
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

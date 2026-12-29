@@ -6110,23 +6110,61 @@ app.delete('/api/trims-approvals/:id', requireAuth, async (req: AuthRequest, res
   }
 });
 
-// ================= SAMPLES =================
+// ================= SAMPLES & MD SAMPLE APPROVALS =================
 app.get('/api/samples', requireAuth, async (req: AuthRequest, res) => {
   if (denySupplier(req, res)) return;
   try {
-    const scopedBuyer = getScopedBuyerId(req);
-    if (scopedBuyer === 'none') {
+    const allowedBuyers = getScopedBuyerIds(req);
+    if (allowedBuyers !== null && allowedBuyers.length === 0) {
       res.json([]);
       return;
     }
-    const [rows, allBuyers] = await Promise.all([
-      scopedBuyer !== null
-        ? db.select().from(samples).where(eq(samples.buyerId, scopedBuyer)).orderBy(desc(samples.id))
-        : db.select().from(samples).orderBy(desc(samples.id)),
-      db.select().from(buyers),
+    const queryBuyerId = req.query.buyerId ? Number(req.query.buyerId) : null;
+    if (queryBuyerId && !canAccessBuyer(req, queryBuyerId)) {
+      res.json([]);
+      return;
+    }
+
+    const [rows, allBuyers, allOrders] = await Promise.all([
+      queryBuyerId
+        ? db.select().from(samples).where(eq(samples.buyerId, queryBuyerId)).orderBy(desc(samples.id))
+        : allowedBuyers !== null
+          ? db.select().from(samples).where(inArray(samples.buyerId, allowedBuyers)).orderBy(desc(samples.id))
+          : db.select().from(samples).orderBy(desc(samples.id)),
+      db
+        .select({
+          id: buyers.id,
+          companyName: buyers.companyName,
+          buyerCode: buyers.buyerCode,
+          merchandiserName: buyers.merchandiserName,
+        })
+        .from(buyers),
+      db
+        .select({
+          id: orders.id,
+          orderNo: orders.orderNo,
+          buyerPoNumber: orders.buyerPoNumber,
+          styleNumber: orders.styleNumber,
+        })
+        .from(orders),
     ]);
-    const bMap = new Map(allBuyers.map((b) => [b.id, b.companyName]));
-    res.json(rows.map((r) => ({ ...r, buyerName: bMap.get(r.buyerId) ?? '—' })));
+
+    const bMap = new Map(allBuyers.map((b) => [b.id, b]));
+    const oMap = new Map(allOrders.map((o) => [o.id, o]));
+    res.json(
+      rows.map((r) => {
+        const buyer = bMap.get(r.buyerId);
+        const ord = r.orderId ? oMap.get(r.orderId) : undefined;
+        return {
+          ...r,
+          buyerName: buyer?.companyName ?? '—',
+          buyerCode: buyer?.buyerCode ?? '',
+          merchandiserName: buyer?.merchandiserName ?? '',
+          orderNo: ord?.orderNo ?? '',
+          buyerPoNumber: ord?.buyerPoNumber ?? '',
+        };
+      }),
+    );
   } catch (err) {
     sendError(res, err, 'Failed to fetch samples.');
   }
@@ -6136,28 +6174,81 @@ app.post('/api/samples', requireAuth, async (req: AuthRequest, res) => {
   if (!(await checkPermission(req, res, 'sampling', 'canCreate'))) return;
   try {
     const s = req.body ?? {};
+    const buyerId = Number(s.buyerId);
+    if (!Number.isInteger(buyerId) || buyerId <= 0) {
+      res.status(400).json({ error: 'Please select a buyer.' });
+      return;
+    }
+    if (!canAccessBuyer(req, buyerId)) {
+      res.status(403).json({ error: 'You do not have access to create samples for this buyer.' });
+      return;
+    }
+    const orderId = s.orderId ? Number(s.orderId) : null;
+    let styleNumber = String(s.styleNumber ?? '').trim();
+    if (orderId) {
+      const [ord] = await db
+        .select({ id: orders.id, buyerId: orders.buyerId, styleNumber: orders.styleNumber })
+        .from(orders)
+        .where(eq(orders.id, orderId))
+        .limit(1);
+      if (!ord || ord.buyerId !== buyerId) {
+        res.status(400).json({ error: 'Linked order does not belong to the selected buyer.' });
+        return;
+      }
+      if (!styleNumber) styleNumber = ord.styleNumber;
+    }
+    if (!styleNumber) {
+      res.status(400).json({ error: 'Style number is required.' });
+      return;
+    }
+
+    const saveAsDraft = s.submitForMdApproval === false || s.mdApprovalStatus === 'Draft';
+    const requester = req.erpUser?.fullName || req.erpUser?.username || req.erpUser?.email || 'User';
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    const mdApprovalStatus = saveAsDraft ? 'Draft' : 'Pending MD Approval';
+    const approvalStatus = saveAsDraft ? 'Draft' : 'Pending MD Approval';
+
     const inserted = await db
       .insert(samples)
       .values({
-        orderId: s.orderId ? Number(s.orderId) : null,
-        buyerId: Number(s.buyerId),
-        styleNumber: String(s.styleNumber ?? ''),
+        orderId,
+        buyerId,
+        styleNumber,
+        colour: String(s.colour ?? '').trim(),
         sampleType: String(s.sampleType ?? 'Proto'),
         fabricStatus: String(s.fabricStatus ?? 'Pending'),
         trimsStatus: String(s.trimsStatus ?? 'Pending'),
         printingStatus: String(s.printingStatus ?? 'N/A'),
-        sampleQty: Number(s.sampleQty ?? 2),
+        sampleQty: Math.max(1, Number(s.sampleQty ?? 2)),
         submissionDate: String(s.submissionDate ?? ''),
         dueDate: String(s.dueDate ?? ''),
         buyerComments: String(s.buyerComments ?? ''),
-        approvalStatus: String(s.approvalStatus ?? 'Pending'),
-        revisionNo: Number(s.revisionNo ?? 1),
-        finalApprovalDate: String(s.finalApprovalDate ?? ''),
+        requestNotes: String(s.requestNotes ?? '').trim(),
+        approvalStatus,
+        mdApprovalStatus,
+        mdRequestedBy: saveAsDraft ? '' : requester,
+        mdRequestedAt: saveAsDraft ? '' : stamp,
+        mdApprovedBy: '',
+        mdApprovedAt: '',
+        mdRemarks: '',
+        revisionNo: Math.max(1, Number(s.revisionNo ?? 1)),
+        finalApprovalDate: '',
         attachmentName: String(s.attachmentName ?? ''),
         attachmentDataUrl: String(s.attachmentDataUrl ?? ''),
       })
       .returning();
-    await logActivity(req, 'sampling', 'CREATE', 'sample', inserted[0].id, `${inserted[0].styleNumber} (${inserted[0].sampleType})`);
+
+    if (inserted[0].orderId) {
+      await safeSyncOrderTna(inserted[0].orderId);
+    }
+    await logActivity(
+      req,
+      'sampling',
+      saveAsDraft ? 'CREATE_DRAFT' : 'SUBMIT_MD_APPROVAL',
+      'sample',
+      inserted[0].id,
+      `${inserted[0].styleNumber} (${inserted[0].sampleType}) — ${mdApprovalStatus}`,
+    );
     res.status(201).json(inserted[0]);
   } catch (err) {
     sendError(res, err, 'Failed to create sample entry.');
@@ -6172,39 +6263,208 @@ app.put('/api/samples/:id', requireAuth, async (req: AuthRequest, res) => {
       res.status(400).json({ error: 'Invalid sample ID.' });
       return;
     }
+    const [existing] = await db.select().from(samples).where(eq(samples.id, id)).limit(1);
+    if (!existing) {
+      res.status(404).json({ error: 'Sample not found.' });
+      return;
+    }
+    if (!canAccessBuyer(req, existing.buyerId)) {
+      res.status(403).json({ error: 'You do not have access to this buyer sample.' });
+      return;
+    }
+
     const s = req.body ?? {};
+    const isMd = req.erpUser?.role === 'Managing Director';
+    const nextBuyerId = s.buyerId !== undefined ? Number(s.buyerId) : existing.buyerId;
+    if (!canAccessBuyer(req, nextBuyerId)) {
+      res.status(403).json({ error: 'You do not have access to move this sample to another buyer.' });
+      return;
+    }
+
+    const nextApprovalStatus = s.approvalStatus !== undefined ? String(s.approvalStatus) : existing.approvalStatus;
+    const postMdStatuses = new Set(['In Progress', 'Submitted', 'Approved', 'Buyer Approved']);
+    if (!isMd && existing.mdApprovalStatus !== 'MD Approved' && postMdStatuses.has(nextApprovalStatus)) {
+      res.status(400).json({
+        error: 'MD approval is required before making, submitting, or approving this sample. Please submit it for MD Approval first.',
+      });
+      return;
+    }
+
     const updatePayload: Record<string, unknown> = {
-      fabricStatus: s.fabricStatus,
-      trimsStatus: s.trimsStatus,
-      printingStatus: s.printingStatus,
-      approvalStatus: s.approvalStatus,
-      buyerComments: s.buyerComments,
-      revisionNo: Number(s.revisionNo ?? 1),
-      submissionDate: s.submissionDate,
+      buyerId: nextBuyerId,
+      fabricStatus: s.fabricStatus !== undefined ? String(s.fabricStatus) : existing.fabricStatus,
+      trimsStatus: s.trimsStatus !== undefined ? String(s.trimsStatus) : existing.trimsStatus,
+      printingStatus: s.printingStatus !== undefined ? String(s.printingStatus) : existing.printingStatus,
+      approvalStatus: nextApprovalStatus,
+      buyerComments: s.buyerComments !== undefined ? String(s.buyerComments) : existing.buyerComments,
+      revisionNo: s.revisionNo !== undefined ? Math.max(1, Number(s.revisionNo)) : existing.revisionNo,
+      submissionDate: s.submissionDate !== undefined ? String(s.submissionDate) : existing.submissionDate,
       finalApprovalDate:
-        s.approvalStatus === 'Approved'
-          ? s.finalApprovalDate || new Date().toISOString().slice(0, 10)
-          : s.finalApprovalDate,
+        nextApprovalStatus === 'Approved' || nextApprovalStatus === 'Buyer Approved'
+          ? String(s.finalApprovalDate || existing.finalApprovalDate || new Date().toISOString().slice(0, 10))
+          : s.finalApprovalDate !== undefined
+            ? String(s.finalApprovalDate)
+            : existing.finalApprovalDate,
     };
-    if (s.buyerId !== undefined) updatePayload.buyerId = Number(s.buyerId);
-    if (s.styleNumber !== undefined) updatePayload.styleNumber = String(s.styleNumber);
+    if (s.orderId !== undefined) updatePayload.orderId = s.orderId ? Number(s.orderId) : null;
+    if (s.styleNumber !== undefined) updatePayload.styleNumber = String(s.styleNumber).trim();
+    if (s.colour !== undefined) updatePayload.colour = String(s.colour).trim();
+    if (s.requestNotes !== undefined) updatePayload.requestNotes = String(s.requestNotes).trim();
     if (s.sampleType !== undefined) updatePayload.sampleType = String(s.sampleType);
-    if (s.sampleQty !== undefined) updatePayload.sampleQty = Number(s.sampleQty);
+    if (s.sampleQty !== undefined) updatePayload.sampleQty = Math.max(1, Number(s.sampleQty));
     if (s.dueDate !== undefined) updatePayload.dueDate = String(s.dueDate);
+    if (s.attachmentName !== undefined) updatePayload.attachmentName = String(s.attachmentName);
+    if (s.attachmentDataUrl !== undefined) updatePayload.attachmentDataUrl = String(s.attachmentDataUrl);
 
     const updated = await db
       .update(samples)
       .set(updatePayload)
       .where(eq(samples.id, id))
       .returning();
-    if (!updated.length) {
-      res.status(404).json({ error: 'Sample not found.' });
-      return;
+
+    if (updated[0].orderId) {
+      await safeSyncOrderTna(updated[0].orderId);
     }
     await logActivity(req, 'sampling', 'UPDATE', 'sample', id, `${updated[0].styleNumber} (${updated[0].sampleType})`);
     res.json(updated[0]);
   } catch (err) {
     sendError(res, err, 'Failed to update sample.');
+  }
+});
+
+// Submit or re-submit a sample request for MD Approval
+app.post('/api/samples/:id/submit-md', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'sampling', 'canEdit'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid sample ID.' });
+      return;
+    }
+    const [existing] = await db.select().from(samples).where(eq(samples.id, id)).limit(1);
+    if (!existing) {
+      res.status(404).json({ error: 'Sample not found.' });
+      return;
+    }
+    if (!canAccessBuyer(req, existing.buyerId)) {
+      res.status(403).json({ error: 'You do not have access to this buyer sample.' });
+      return;
+    }
+    if (existing.mdApprovalStatus === 'MD Approved') {
+      res.status(400).json({ error: 'This sample is already MD Approved.' });
+      return;
+    }
+
+    const requester = req.erpUser?.fullName || req.erpUser?.username || req.erpUser?.email || 'User';
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    const nextNotes =
+      req.body?.requestNotes !== undefined ? String(req.body.requestNotes).trim() : existing.requestNotes;
+    const nextRev =
+      existing.mdApprovalStatus === 'Revision Required' || existing.mdApprovalStatus === 'Rejected'
+        ? existing.revisionNo + 1
+        : existing.revisionNo;
+
+    const [updated] = await db
+      .update(samples)
+      .set({
+        mdApprovalStatus: 'Pending MD Approval',
+        approvalStatus: 'Pending MD Approval',
+        mdRequestedBy: requester,
+        mdRequestedAt: stamp,
+        requestNotes: nextNotes,
+        revisionNo: nextRev,
+      })
+      .where(eq(samples.id, id))
+      .returning();
+
+    await logActivity(
+      req,
+      'sampling',
+      'SUBMIT_MD_APPROVAL',
+      'sample',
+      id,
+      `${existing.styleNumber} Rev ${nextRev} submitted for MD approval by ${requester}`,
+    );
+    res.json(updated);
+  } catch (err) {
+    sendError(res, err, 'Failed to submit sample for MD approval.');
+  }
+});
+
+// Managing Director approval / revision / rejection for buyer sample requests
+app.post('/api/samples/:id/md-approval', requireAuth, async (req: AuthRequest, res) => {
+  if (req.erpUser?.role !== 'Managing Director') {
+    res.status(403).json({
+      error: 'Only the Managing Director (MD) can approve, request revision, or reject buyer sample requests.',
+    });
+    return;
+  }
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid sample ID.' });
+      return;
+    }
+    const [existing] = await db.select().from(samples).where(eq(samples.id, id)).limit(1);
+    if (!existing) {
+      res.status(404).json({ error: 'Sample not found.' });
+      return;
+    }
+    const decision = String(req.body?.decision ?? '').toLowerCase();
+    if (decision !== 'approve' && decision !== 'revision' && decision !== 'reject') {
+      res.status(400).json({ error: 'Decision must be "approve", "revision", or "reject".' });
+      return;
+    }
+    const remarks = String(req.body?.remarks ?? '').trim();
+    if ((decision === 'revision' || decision === 'reject') && !remarks) {
+      res.status(400).json({
+        error: `Please enter MD remarks before marking this sample as ${decision === 'revision' ? 'Revision Required' : 'Rejected'}.`,
+      });
+      return;
+    }
+
+    const approver = req.erpUser.fullName || req.erpUser.username || req.erpUser.email || 'Managing Director';
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+
+    const mdApprovalStatus =
+      decision === 'approve'
+        ? 'MD Approved'
+        : decision === 'revision'
+          ? 'Revision Required'
+          : 'Rejected';
+    const approvalStatus =
+      decision === 'approve'
+        ? ['Submitted', 'Approved', 'Buyer Approved'].includes(existing.approvalStatus)
+          ? existing.approvalStatus
+          : 'In Progress'
+        : mdApprovalStatus;
+
+    const [updated] = await db
+      .update(samples)
+      .set({
+        mdApprovalStatus,
+        approvalStatus,
+        mdApprovedBy: approver,
+        mdApprovedAt: stamp,
+        mdRemarks: remarks,
+      })
+      .where(eq(samples.id, id))
+      .returning();
+
+    if (updated.orderId) {
+      await safeSyncOrderTna(updated.orderId);
+    }
+    await logActivity(
+      req,
+      'sampling',
+      decision === 'approve' ? 'APPROVE_SAMPLE_MD' : decision === 'revision' ? 'REVISION_SAMPLE_MD' : 'REJECT_SAMPLE_MD',
+      'sample',
+      id,
+      `${existing.styleNumber} (${existing.sampleType}) — ${mdApprovalStatus} by ${approver}${remarks ? `: ${remarks}` : ''}`,
+    );
+    res.json(updated);
+  } catch (err) {
+    sendError(res, err, 'Failed to process MD sample approval.');
   }
 });
 
@@ -6214,6 +6474,15 @@ app.delete('/api/samples/:id', requireAuth, async (req: AuthRequest, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
       res.status(400).json({ error: 'Invalid sample ID.' });
+      return;
+    }
+    const [existing] = await db.select().from(samples).where(eq(samples.id, id)).limit(1);
+    if (!existing) {
+      res.status(404).json({ error: 'Sample not found.' });
+      return;
+    }
+    if (!canAccessBuyer(req, existing.buyerId)) {
+      res.status(403).json({ error: 'You do not have access to delete this buyer sample.' });
       return;
     }
     const deleted = await db
@@ -10918,7 +11187,7 @@ app.get('/api/alerts/overview', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
     const today = new Date().toISOString().slice(0, 10);
-    const [savedAlerts, allTna, allSamples, allJw, allInv, allCostings, allPos, allOrders, allFin] = await Promise.all([
+    const [savedAlerts, allTna, allSamples, allJw, allInv, allCostings, allPos, allOrders, allFin, allBuyers] = await Promise.all([
       db.select().from(alerts).orderBy(desc(alerts.id)),
       db.select().from(tnaTasks),
       db.select().from(samples),
@@ -10937,11 +11206,13 @@ app.get('/api/alerts/overview', requireAuth, async (req: AuthRequest, res) => {
         })
         .from(costingSheets),
       db.select().from(purchaseOrders),
-      db.select({ id: orders.id, orderNo: orders.orderNo, styleNumber: orders.styleNumber, deliveryDate: orders.deliveryDate, status: orders.status }).from(orders),
+      db.select({ id: orders.id, orderNo: orders.orderNo, buyerPoNumber: orders.buyerPoNumber, styleNumber: orders.styleNumber, deliveryDate: orders.deliveryDate, status: orders.status }).from(orders),
       db.select().from(financeTransactions),
+      db.select({ id: buyers.id, companyName: buyers.companyName, buyerCode: buyers.buyerCode }).from(buyers),
     ]);
 
     const ordMap = new Map(allOrders.map((o) => [o.id, o]));
+    const buyerLookup = new Map(allBuyers.map((b) => [b.id, b]));
     const savedMap = new Map(savedAlerts.map((a) => [a.alertKey, a]));
 
     const liveAlerts: Array<{
@@ -11111,6 +11382,31 @@ app.get('/api/alerts/overview', requireAuth, async (req: AuthRequest, res) => {
           status: p.status,
           costVarianceNote: p.costApprovalReason,
         })),
+      samples: allSamples
+        .filter((s) => s.mdApprovalStatus === 'Pending MD Approval')
+        .map((s) => {
+          const b = buyerLookup.get(s.buyerId);
+          const o = s.orderId ? ordMap.get(s.orderId) : undefined;
+          return {
+            id: s.id,
+            buyerId: s.buyerId,
+            buyerName: b?.companyName ?? '—',
+            buyerCode: b?.buyerCode ?? '',
+            orderId: s.orderId,
+            orderNo: o?.orderNo ?? '',
+            buyerPoNumber: o?.buyerPoNumber ?? '',
+            styleNumber: s.styleNumber,
+            colour: s.colour,
+            sampleType: s.sampleType,
+            sampleQty: s.sampleQty,
+            dueDate: s.dueDate,
+            revisionNo: s.revisionNo,
+            requestNotes: s.requestNotes,
+            mdRequestedBy: s.mdRequestedBy,
+            mdRequestedAt: s.mdRequestedAt,
+            mdApprovalStatus: s.mdApprovalStatus,
+          };
+        }),
     };
 
     res.json({ alerts: liveAlerts, pendingApprovals });
