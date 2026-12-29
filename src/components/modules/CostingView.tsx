@@ -1064,8 +1064,14 @@ export function CostingView({
       const orderSyncMsg = savedJson.updatedOrder
         ? ` Updated ONLY Order ${savedJson.updatedOrder.orderNo} price to ${formatCurrency(savedJson.updatedOrder.unitPrice, savedJson.updatedOrder.currency)} (common rates unchanged).`
         : '';
+      const budgetSyncMsg =
+        savedJson.budgetSyncStatus === 'frozen_protected'
+          ? ' Budget Sheet is FROZEN — its locked prices were NOT changed.'
+          : savedJson.budgetSyncStatus === 'synced'
+            ? ' Same prices automatically reflected in the Draft Budget Sheet.'
+            : '';
       setNotice(
-        `${editingId ? 'Updated' : 'Saved'} costing sheet ${styleNumber}.${orderSyncMsg}`,
+        `${editingId ? 'Updated' : 'Saved'} costing sheet ${styleNumber}.${orderSyncMsg}${budgetSyncMsg}`,
       );
       setModalOpen(false);
       setEditingId(null);
@@ -1089,8 +1095,14 @@ export function CostingView({
     const orderSyncMsg = updated?.updatedOrder
       ? ` Order ${updated.updatedOrder.orderNo} unit price set to ${formatCurrency(updated.updatedOrder.unitPrice, updated.updatedOrder.currency)}.`
       : '';
+    const budgetSyncMsg =
+      updated?.budgetSyncStatus === 'frozen_protected'
+        ? ' Budget Sheet is already FROZEN — its locked prices were NOT changed.'
+        : updated?.budgetSyncStatus === 'synced'
+          ? ' Exact prices synced to Draft Budget Sheet.'
+          : '';
     setNotice(
-      `Admin confirmed & locked costing sheet.${orderSyncMsg} Now live in the Supplier Portal and capping supplier POs/bills.`,
+      `Admin confirmed & locked costing sheet.${orderSyncMsg}${budgetSyncMsg} Now live in the Supplier Portal and capping supplier POs/bills.`,
     );
     await load();
     if (viewingSheet && viewingSheet.id === id && updated) {

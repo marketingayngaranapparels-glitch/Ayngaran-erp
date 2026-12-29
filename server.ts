@@ -3413,23 +3413,24 @@ async function syncDraftBudgetFromCosting(
   orderId: number,
   costingRow: typeof costingSheets.$inferSelect,
   updatedBy: string,
-  overwriteUnlockedDraft = false,
-) {
+  overwriteUnlockedDraft = true,
+): Promise<'synced' | 'frozen_protected' | 'skipped'> {
   const [ordRows, existingRows] = await Promise.all([
     db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
     db.select().from(orderBudgetSheets).where(eq(orderBudgetSheets.orderId, orderId)).limit(1),
   ]);
   const ord = ordRows[0];
-  if (!ord) return;
+  if (!ord) return 'skipped';
   const existing = existingRows[0] ?? null;
 
-  // NEVER overwrite an already-locked custom Fixed Budget Sheet automatically.
-  if (existing && (existing.isLocked || existing.status === 'Fixed')) return;
-  if (existing && !overwriteUnlockedDraft) return;
+  // STRICT FREEZE RULE: Once a Budget Sheet is frozen (isLocked / status='Fixed'),
+  // Cost Sheet edits MUST NEVER overwrite its frozen prices.
+  if (existing && (existing.isLocked || existing.status === 'Fixed')) return 'frozen_protected';
+  if (existing && !overwriteUnlockedDraft) return 'skipped';
 
   const fx = costingToInrFactor(costingRow);
   const refData = buildBudgetSheetRefLines(costingRow, ord.orderQty || 0, fx);
-  if (!refData.lines.length) return;
+  if (!refData.lines.length) return 'skipped';
   const totalBudgetInr = Number(refData.lines.reduce((s, l) => s + l.fixedBudgetInr, 0).toFixed(2));
   const sourceCostingRev = `Rev v${costingRow.versionNo}`;
 
@@ -3454,10 +3455,46 @@ async function syncDraftBudgetFromCosting(
       totalBudgetInr,
       status: 'Draft',
       isLocked: false,
-      remarks: `Auto-loaded from Costing ${costingRow.styleNumber} (${sourceCostingRev})`,
+      remarks: `Auto-synced from Costing ${costingRow.styleNumber} (${sourceCostingRev})`,
       updatedBy,
     });
   }
+  return 'synced';
+}
+
+async function syncMatchingUnlinkedOrderBudgets(
+  costingRow: typeof costingSheets.$inferSelect,
+  updatedBy: string,
+): Promise<'synced' | 'frozen_protected' | 'skipped'> {
+  if (costingRow.orderId) {
+    return syncDraftBudgetFromCosting(costingRow.orderId, costingRow, updatedBy, true);
+  }
+  const normStyle = String(costingRow.styleNumber ?? '').trim().toLowerCase();
+  if (!normStyle || !costingRow.buyerId) return 'skipped';
+  const buyerOrders = await db
+    .select({ id: orders.id, styleNumber: orders.styleNumber })
+    .from(orders)
+    .where(eq(orders.buyerId, costingRow.buyerId));
+  const matchingOrders = buyerOrders.filter(
+    (o) => String(o.styleNumber ?? '').trim().toLowerCase() === normStyle,
+  );
+  let syncedCount = 0;
+  let frozenCount = 0;
+  for (const ord of matchingOrders) {
+    // Only sync if this order has no explicit orderId-linked costing sheet overriding it
+    const directCosting = await db
+      .select({ id: costingSheets.id })
+      .from(costingSheets)
+      .where(eq(costingSheets.orderId, ord.id))
+      .limit(1);
+    if (directCosting.length > 0) continue;
+    const status = await syncDraftBudgetFromCosting(ord.id, costingRow, updatedBy, true);
+    if (status === 'synced') syncedCount += 1;
+    else if (status === 'frozen_protected') frozenCount += 1;
+  }
+  if (syncedCount > 0) return 'synced';
+  if (frozenCount > 0) return 'frozen_protected';
+  return 'skipped';
 }
 
 async function getOrderCostBudget(
@@ -3905,8 +3942,10 @@ app.put('/api/budget-sheets/:orderId', requireAuth, async (req: AuthRequest, res
       return;
     }
     const existing = await db.select().from(orderBudgetSheets).where(eq(orderBudgetSheets.orderId, orderId)).limit(1);
-    if (existing[0]?.isLocked && req.erpUser?.role !== 'Managing Director') {
-      res.status(403).json({ error: 'This Fixed Budget Sheet is locked. Only Managing Director / Admin can unlock or modify it.' });
+    if (existing[0] && (existing[0].isLocked || existing[0].status === 'Fixed')) {
+      res.status(409).json({
+        error: 'This Budget Sheet is Frozen. Prices cannot be changed while frozen.',
+      });
       return;
     }
 
@@ -3972,6 +4011,12 @@ app.post('/api/budget-sheets/:orderId/fix', requireAuth, async (req: AuthRequest
       return;
     }
     const [existing] = await db.select().from(orderBudgetSheets).where(eq(orderBudgetSheets.orderId, orderId)).limit(1);
+    if (existing && (existing.isLocked || existing.status === 'Fixed')) {
+      res.status(409).json({
+        error: 'This Budget Sheet is already Frozen. Prices cannot be changed while frozen.',
+      });
+      return;
+    }
     const incomingLines = req.body?.lines ? sanitizeBudgetSheetLines(req.body.lines) : null;
     const finalLines = incomingLines && incomingLines.length > 0
       ? incomingLines
@@ -5050,6 +5095,7 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
       currency: string;
       unitPrice: number;
     } | null = null;
+    let budgetSyncStatus: 'synced' | 'frozen_protected' | 'skipped' = 'skipped';
     if (linkCheck.orderRow) {
       const nextUnitPrice = computeOrderUnitPriceFromCosting({
         orderCurrency: linkCheck.orderRow.currency,
@@ -5061,11 +5107,11 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
         .update(orders)
         .set({ unitPrice: nextUnitPrice })
         .where(eq(orders.id, linkCheck.orderRow.id));
-      await syncDraftBudgetFromCosting(
+      budgetSyncStatus = await syncDraftBudgetFromCosting(
         linkCheck.orderRow.id,
         inserted[0],
         req.erpUser?.email ?? '',
-        inserted[0].isLocked || inserted[0].status === 'Approved',
+        true,
       );
       updatedOrder = {
         id: linkCheck.orderRow.id,
@@ -5074,6 +5120,8 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
         currency: linkCheck.orderRow.currency,
         unitPrice: nextUnitPrice,
       };
+    } else {
+      budgetSyncStatus = await syncMatchingUnlinkedOrderBudgets(inserted[0], req.erpUser?.email ?? '');
     }
 
     await logActivity(
@@ -5084,7 +5132,7 @@ app.post('/api/costing', requireAuth, async (req: AuthRequest, res) => {
       inserted[0].id,
       `${c.styleNumber} Rev ${nextVersion}${updatedOrder ? ` → updated Order ${updatedOrder.orderNo} price to ${updatedOrder.currency} ${updatedOrder.unitPrice}` : ''}`,
     );
-    res.status(201).json({ ...inserted[0], updatedOrder });
+    res.status(201).json({ ...inserted[0], updatedOrder, budgetSyncStatus });
   } catch (err) {
     sendError(res, err, 'Failed to save costing sheet.');
   }
@@ -5129,6 +5177,7 @@ app.post('/api/costing/:id/approve', requireAuth, async (req: AuthRequest, res) 
       currency: string;
       unitPrice: number;
     } | null = null;
+    let budgetSyncStatus: 'synced' | 'frozen_protected' | 'skipped' = 'skipped';
     if (sheet.orderId) {
       const [ord] = await db.select().from(orders).where(eq(orders.id, sheet.orderId)).limit(1);
       if (ord) {
@@ -5143,7 +5192,7 @@ app.post('/api/costing/:id/approve', requireAuth, async (req: AuthRequest, res) 
           await db.update(costingSheets).set({ buyerId: ord.buyerId }).where(eq(costingSheets.id, id));
           sheet.buyerId = ord.buyerId;
         }
-        await syncDraftBudgetFromCosting(
+        budgetSyncStatus = await syncDraftBudgetFromCosting(
           ord.id,
           sheet,
           req.erpUser?.email ?? '',
@@ -5157,6 +5206,8 @@ app.post('/api/costing/:id/approve', requireAuth, async (req: AuthRequest, res) 
           unitPrice: nextUnitPrice,
         };
       }
+    } else {
+      budgetSyncStatus = await syncMatchingUnlinkedOrderBudgets(sheet, req.erpUser?.email ?? '');
     }
     await logActivity(
       req,
@@ -5166,7 +5217,7 @@ app.post('/api/costing/:id/approve', requireAuth, async (req: AuthRequest, res) 
       id,
       `Admin confirmed & locked ${sheet.styleNumber} Rev ${sheet.versionNo}${updatedOrder ? ` (Order ${updatedOrder.orderNo} set to ${updatedOrder.currency} ${updatedOrder.unitPrice})` : ''} — published to Supplier Portal`,
     );
-    res.json({ ...sheet, updatedOrder });
+    res.json({ ...sheet, updatedOrder, budgetSyncStatus });
   } catch (err) {
     sendError(res, err, 'Failed to approve costing sheet.');
   }
@@ -5450,6 +5501,7 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
       currency: string;
       unitPrice: number;
     } | null = null;
+    let budgetSyncStatus: 'synced' | 'frozen_protected' | 'skipped' = 'skipped';
     if (linkCheck.orderRow) {
       const nextUnitPrice = computeOrderUnitPriceFromCosting({
         orderCurrency: linkCheck.orderRow.currency,
@@ -5461,7 +5513,7 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
         .update(orders)
         .set({ unitPrice: nextUnitPrice })
         .where(eq(orders.id, linkCheck.orderRow.id));
-      await syncDraftBudgetFromCosting(
+      budgetSyncStatus = await syncDraftBudgetFromCosting(
         linkCheck.orderRow.id,
         updated[0],
         req.erpUser?.email ?? '',
@@ -5474,6 +5526,8 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
         currency: linkCheck.orderRow.currency,
         unitPrice: nextUnitPrice,
       };
+    } else {
+      budgetSyncStatus = await syncMatchingUnlinkedOrderBudgets(updated[0], req.erpUser?.email ?? '');
     }
 
     await logActivity(
@@ -5484,7 +5538,7 @@ app.put('/api/costing/:id', requireAuth, async (req: AuthRequest, res) => {
       id,
       `${updated[0].styleNumber} Rev ${updated[0].versionNo}${updatedOrder ? ` → updated Order ${updatedOrder.orderNo} price to ${updatedOrder.currency} ${updatedOrder.unitPrice}` : ''}`,
     );
-    res.json({ ...updated[0], updatedOrder });
+    res.json({ ...updated[0], updatedOrder, budgetSyncStatus });
   } catch (err) {
     sendError(res, err, 'Failed to update costing sheet.');
   }
@@ -9089,14 +9143,7 @@ app.post('/api/costing/:id/revise', requireAuth, async (req: AuthRequest, res) =
       })
       .returning();
 
-    if (created.orderId) {
-      await syncDraftBudgetFromCosting(
-        created.orderId,
-        created,
-        req.erpUser?.email ?? '',
-        true,
-      );
-    }
+    const budgetSyncStatus = await syncMatchingUnlinkedOrderBudgets(created, req.erpUser?.email ?? '');
 
     await logActivity(
       req,
@@ -9106,7 +9153,7 @@ app.post('/api/costing/:id/revise', requireAuth, async (req: AuthRequest, res) =
       created.id,
       `Created v${nextVersion} from v${orig.versionNo} (${orig.styleNumber}) — ${reason}`,
     );
-    res.status(201).json(created);
+    res.status(201).json({ ...created, budgetSyncStatus });
   } catch (err) {
     sendError(res, err, 'Failed to create costing revision.');
   }

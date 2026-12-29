@@ -525,7 +525,7 @@ export function BudgetFixingView({
 
   // Budget Sheet derived permissions & totals
   const isBudgetSheetLocked = Boolean(budgetSheetMeta?.isLocked || budgetSheetMeta?.status === 'Fixed');
-  const canEditBudgetSheet = Boolean(selectedRow && (canEdit || canCreate) && (!isBudgetSheetLocked || isAdmin));
+  const canEditBudgetSheet = Boolean(selectedRow && (canEdit || canCreate) && !isBudgetSheetLocked);
   const liveOrderQty = Math.max(1, Number(selectedRow?.orderQty || templateData.qtyTop || 1));
 
   const groupCounts = useMemo(() => {
@@ -763,6 +763,10 @@ export function BudgetFixingView({
   }
 
   function loadAllFromCosting() {
+    if (isBudgetSheetLocked) {
+      setError('This Budget Sheet is Frozen. Prices cannot be changed while frozen.');
+      return;
+    }
     if (!costingRefLines.length) {
       setError('No saved Costing Sheet lines found for this order yet. Add lines directly in each column below or upload a PDF in the "Source Costing Sheet" tab.');
       return;
@@ -1009,7 +1013,13 @@ export function BudgetFixingView({
         return;
       }
       setCostingDirty(false);
-      setNotice(`Saved source costing sheet for ${selectedRow.orderNo}. You can load all its separate rows into the Fixed Budget Sheet anytime.`);
+      const syncMsg =
+        saved.budgetSyncStatus === 'frozen_protected'
+          ? ' Budget Sheet is already FROZEN, so its locked prices were NOT changed.'
+          : saved.budgetSyncStatus === 'synced'
+            ? ' Exact prices automatically synced to the Draft Budget Sheet for this same Buyer / PO / Style.'
+            : ' Load its rows into the Draft Budget Sheet anytime before freezing.';
+      setNotice(`Saved source costing sheet for ${selectedRow.orderNo}.${syncMsg}`);
       await loadAll(selectedRow.orderId);
       await loadOrderBudgetAndSheet(selectedRow.orderId);
     } finally {
@@ -1619,12 +1629,12 @@ export function BudgetFixingView({
                           {(sourceCostingMeta.costingRefTotalInr ?? groupTotals.grandCostingRef) > 0 && (
                             <>({formatCurrency(sourceCostingMeta.costingRefTotalInr ?? groupTotals.grandCostingRef, 'INR')}) </>
                           )}
-                          was updated after this Budget Sheet.{' '}
-                          {canEditBudgetSheet ? (
-                            <>Click <strong>Sync Latest Costing Prices</strong> to reflect those exact prices before fixing.</>
-                          ) : (
-                            <>Unlock this Fixed Budget Sheet as Admin to sync those updated prices.</>
-                          )}
+                          differs from this Budget Sheet.{' '}
+                          {isBudgetSheetLocked ? (
+                            <>Because this Budget Sheet is <strong>FROZEN</strong>, its locked prices were NOT overwritten.</>
+                          ) : canEditBudgetSheet ? (
+                            <>Click <strong>Sync Latest Costing Prices</strong> to reflect those exact prices before freezing.</>
+                          ) : null}
                         </span>
                       </div>
                       {canEditBudgetSheet && (
@@ -1640,14 +1650,19 @@ export function BudgetFixingView({
                   )}
 
                   {/* Status Banner */}
-                  {isBudgetSheetLocked && !isAdmin ? (
-                    <div className="p-3 rounded-md bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
+                  {isBudgetSheetLocked ? (
+                    <div className="p-3 rounded-md bg-emerald-50 border border-emerald-300 text-xs text-emerald-950 flex flex-wrap items-center gap-2">
                       <Lock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                      This separate Fixed Budget Sheet is <strong>Locked</strong> and enforced on every Purchase Order. Contact Managing Director / Admin to unlock for revisions.
+                      <span>
+                        <strong>FROZEN — Prices Cannot Be Changed:</strong> This Fixed Budget Sheet is locked for{' '}
+                        <strong>{selectedRow.buyerName}</strong>
+                        {selectedRow.buyerPoNumber ? ` / PO ${selectedRow.buyerPoNumber}` : ''} / {selectedRow.styleNumber}{' '}
+                        and strictly enforced on every Purchase Order. Cost Sheet edits will <strong>NOT</strong> overwrite these frozen prices.
+                      </span>
                     </div>
                   ) : !budgetSheetMeta && costingRefLines.length > 0 ? (
                     <div className="p-3 rounded-md bg-sky-50 border border-sky-200 text-xs text-sky-900">
-                      Every row from Costing Sheet {sourceCostingMeta ? `(Rev v${sourceCostingMeta.versionNo})` : ''} — including <strong>Yarn, Knitting, Heat Setting, Dyeing, Compacting, AOP, Stenter, Wash, O/Comp, CPL, all Trims &amp; Labels, CMT, Print &amp; Emb</strong> — is loaded into separate columns below. Editing here does <strong>NOT</strong> change the Costing Sheet. Click <strong>Save &amp; Fix Budget</strong> to lock these exact rates for Purchase Orders.
+                      Every price entered in Costing Sheet {sourceCostingMeta ? `(Rev v${sourceCostingMeta.versionNo})` : ''} is automatically reflected in this Draft Budget Sheet for the same Buyer, PO &amp; Style. Click <strong>Save &amp; Fix Budget</strong> to freeze these prices permanently for Purchase Orders.
                     </div>
                   ) : null}
 
