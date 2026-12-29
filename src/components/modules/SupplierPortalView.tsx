@@ -843,38 +843,40 @@ export function SupplierPortalView({
                   <span>Fabric &amp; Process Rate Caps (INR/kg)</span>
                   <span className="font-mono">₹{selectedSheet.fabricTotalPerPc}/pc</span>
                 </div>
-                <table className="w-full text-xs">
-                  <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                    <tr>
-                      <th className="px-3 py-1.5 text-left">Particulars</th>
-                      <th className="px-3 py-1.5 text-right">Top</th>
-                      <th className="px-3 py-1.5 text-right">Bottom</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {(selectedSheet.fabricSpec?.processes ?? []).map((p, idx) => (
-                      <tr key={idx}>
-                        <td className="px-3 py-1.5 text-slate-700">{p.label || '—'}</td>
-                        <td className="px-3 py-1.5 text-right font-mono">{p.top}</td>
-                        <td className="px-3 py-1.5 text-right font-mono">{p.bottom}</td>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                      <tr>
+                        <th className="px-3 py-1.5 text-left">Particulars</th>
+                        <th className="px-3 py-1.5 text-right">Top</th>
+                        <th className="px-3 py-1.5 text-right">Bottom</th>
                       </tr>
-                    ))}
-                    <tr className="bg-yellow-50 font-semibold">
-                      <td className="px-3 py-1.5">Fabric Cost / kg (incl. loss)</td>
-                      <td className="px-3 py-1.5 text-right font-mono">₹{selectedSheet.topFabricCostPerKg}</td>
-                      <td className="px-3 py-1.5 text-right font-mono">₹{selectedSheet.bottomFabricCostPerKg}</td>
-                    </tr>
-                    <tr className="bg-slate-50">
-                      <td className="px-3 py-1.5">Consumption (g/pc) · Wt. (kgs)</td>
-                      <td className="px-3 py-1.5 text-right font-mono">
-                        {selectedSheet.topConsumptionGms}g · {selectedSheet.topWeightKgs}kg
-                      </td>
-                      <td className="px-3 py-1.5 text-right font-mono">
-                        {selectedSheet.bottomConsumptionGms}g · {selectedSheet.bottomWeightKgs}kg
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(selectedSheet.fabricSpec?.processes ?? []).map((p, idx) => (
+                        <tr key={idx}>
+                          <td className="px-3 py-1.5 text-slate-700">{p.label || '—'}</td>
+                          <td className="px-3 py-1.5 text-right font-mono">{p.top}</td>
+                          <td className="px-3 py-1.5 text-right font-mono">{p.bottom}</td>
+                        </tr>
+                      ))}
+                      <tr className="bg-yellow-50 font-semibold">
+                        <td className="px-3 py-1.5">Fabric Cost / kg (incl. loss)</td>
+                        <td className="px-3 py-1.5 text-right font-mono">₹{selectedSheet.topFabricCostPerKg}</td>
+                        <td className="px-3 py-1.5 text-right font-mono">₹{selectedSheet.bottomFabricCostPerKg}</td>
+                      </tr>
+                      <tr className="bg-slate-50">
+                        <td className="px-3 py-1.5">Consumption (g/pc) · Wt. (kgs)</td>
+                        <td className="px-3 py-1.5 text-right font-mono">
+                          {selectedSheet.topConsumptionGms}g · {selectedSheet.topWeightKgs}kg
+                        </td>
+                        <td className="px-3 py-1.5 text-right font-mono">
+                          {selectedSheet.bottomConsumptionGms}g · {selectedSheet.bottomWeightKgs}kg
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
               </div>
 
               {/* Trims & CMT Caps */}
@@ -884,7 +886,7 @@ export function SupplierPortalView({
                     <span>Trims Rate Cap (INR/pc)</span>
                     <span className="font-mono">₹{selectedSheet.trimsTotalPerPc}/pc</span>
                   </div>
-                  <div className="max-h-48 overflow-y-auto">
+                  <div className="max-h-48 overflow-y-auto overflow-x-auto">
                     <table className="w-full text-xs">
                       <tbody className="divide-y divide-slate-100">
                         {selectedSheet.trimsRows.filter((t) => t.amount > 0 || t.label).map((t, idx) => (
@@ -903,7 +905,7 @@ export function SupplierPortalView({
                     <span>CMT / Job Work Rate Cap (INR/pc)</span>
                     <span className="font-mono">₹{selectedSheet.cmtTotalPerPc}/pc</span>
                   </div>
-                  <div className="max-h-48 overflow-y-auto">
+                  <div className="max-h-48 overflow-y-auto overflow-x-auto">
                     <table className="w-full text-xs">
                       <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                         <tr>

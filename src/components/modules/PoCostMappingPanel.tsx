@@ -10,6 +10,13 @@ export interface OrderBudgetApiResponse {
   hasFixedCost: boolean;
   costingStatus?: string;
   costingVersionLabel?: string;
+  budgetSource?: 'budget_sheet' | 'costing' | 'none';
+  buyerName?: string;
+  buyerCode?: string;
+  buyerPoNumber?: string;
+  styleNumber?: string;
+  colour?: string;
+  availableColours?: string[];
   versionNo: number | null;
   currency: string;
   orderQty: number;

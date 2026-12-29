@@ -326,6 +326,11 @@ export default function App() {
           isAdmin={erpUser.role === 'Managing Director'}
           activeBuyerId={activeBuyerId}
           onSelectActiveBuyer={(buyerId) => selectActiveBuyer(buyerId)}
+          onOpenCosting={(bId, oId) => {
+            selectActiveBuyer(bId);
+            setCostingTarget({ buyerId: bId, orderId: oId });
+            setActiveModule('costing');
+          }}
           onOpenPurchasing={() => setActiveModule('purchasing')}
         />
       )}

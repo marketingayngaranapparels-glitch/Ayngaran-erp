@@ -1586,7 +1586,7 @@ export function OrdersView({
             {viewingOrder.items.length > 0 && (
               <div>
                 <div className="text-xs font-semibold text-[#0F223D] mb-2">Colour &amp; Size Breakdown</div>
-                <div className="border border-slate-200 rounded-md overflow-hidden">
+                <div className="border border-slate-200 rounded-md overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
                       <tr>

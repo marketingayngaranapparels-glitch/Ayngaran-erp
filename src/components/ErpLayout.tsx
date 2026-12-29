@@ -172,9 +172,11 @@ export function ErpLayout({
     { key: 'suppliers', label: 'Suppliers' },
     { key: 'buyers', label: 'Buyer Profile' },
   ];
-  const quickBuyerTabs = quickBuyerTabDefs.filter(
-    (t) => user.role === 'Managing Director' || allowedModules.has(t.key),
-  );
+  const quickBuyerTabs = quickBuyerTabDefs.filter((t) => {
+    if (user.role === 'Managing Director') return true;
+    if (t.key === 'onhand') return allowedModules.has('dashboard') || allowedModules.has('orders');
+    return allowedModules.has(t.key);
+  });
   const canOpenTna = user.role === 'Managing Director' || allowedModules.has('tna');
 
   const renderSidebarContent = () => (

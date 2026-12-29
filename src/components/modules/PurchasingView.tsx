@@ -58,7 +58,13 @@ interface PoRow {
   department: string;
   orderId: number | null;
   orderNo: string;
+  buyerId?: number | null;
+  buyerName?: string;
+  buyerCode?: string;
+  buyerPoNumber?: string;
   styleNumber?: string;
+  orderColour?: string;
+  availableColours?: string[];
   supplierId: number;
   supplierName: string;
   supplierAddress?: string;
@@ -131,7 +137,7 @@ export function PurchasingView({
 }) {
   const [pos, setPos] = useState<PoRow[]>([]);
   const [suppliers, setSuppliers] = useState<Array<{ id: number; companyName: string; category: string; subCategories?: string[]; isActive?: boolean }>>([]);
-  const [orders, setOrders] = useState<Array<{ id: number; buyerId?: number; orderNo: string; styleNumber: string }>>([]);
+  const [orders, setOrders] = useState<Array<{ id: number; buyerId?: number; buyerName?: string; buyerPoNumber?: string; orderNo: string; styleNumber: string; colour?: string }>>([]);
   const [inventory, setInventory] = useState<InventoryOption[]>([]);
 
   const [tplGroup, setTplGroup] = useState<'All' | PoTemplate['group']>('All');
@@ -149,8 +155,6 @@ export function PurchasingView({
   // Live order-specific costing budget & calculating mapping
   const [orderBudget, setOrderBudget] = useState<OrderBudgetApiResponse | null>(null);
   const [budgetLoading, setBudgetLoading] = useState(false);
-  const [costApprovalReason, setCostApprovalReason] = useState('');
-  const [adminOverrideChecked, setAdminOverrideChecked] = useState(false);
 
   // Admin Manager approval review modal
   const [reviewPo, setReviewPo] = useState<PoRow | null>(null);
@@ -250,8 +254,6 @@ export function PurchasingView({
   function openNewWithTemplate(tpl?: PoTemplate) {
     setEditingPoId(null);
     setError('');
-    setCostApprovalReason('');
-    setAdminOverrideChecked(false);
     setOrderBudget(null);
     const defaultDept = tpl?.department ?? 'Fabric';
     const matchingSupplier = filterSuppliersByDepartment(suppliers, defaultDept)[0] ?? null;
@@ -283,8 +285,6 @@ export function PurchasingView({
     setEditingPoId(duplicate ? null : po.id);
     setActiveTemplateId('');
     setError('');
-    setCostApprovalReason(duplicate ? '' : po.costApprovalReason || '');
-    setAdminOverrideChecked(false);
     setOrderBudget(null);
     setForm({
       department: po.department,
@@ -355,7 +355,7 @@ export function PurchasingView({
       chosen.map((c) => ({
         item: c.label,
         spec: c.rateNote,
-        colour: '',
+        colour: orderBudget.colour || orderBudget.availableColours?.[0] || '',
         hsn: c.bucket === 'fabric' ? '6006' : c.bucket === 'trims' ? '5807' : '9988',
         qty: c.fixedQty,
         unit: c.unit === 'kg' ? 'kg' : 'pcs',
@@ -407,8 +407,12 @@ export function PurchasingView({
       : null;
 
   const isOverCost = Boolean(liveEvaluation && !liveEvaluation.withinLimit);
+  const isOrderBudgetUnfrozen = Boolean(
+    form.orderId && !budgetLoading && (!orderBudget?.hasFixedCost || !orderBudget?.isLocked),
+  );
+  const isPoBlocked = isOrderBudgetUnfrozen || isOverCost;
 
-  async function savePo(opts?: { requestCostApproval?: boolean; adminCostOverride?: boolean }) {
+  async function savePo() {
     setError('');
     setNotice('');
     if (!form.supplierId) {
@@ -420,8 +424,15 @@ export function PurchasingView({
       setError('Please add at least one line item.');
       return;
     }
-    if (opts?.requestCostApproval && costApprovalReason.trim().length < 3) {
-      setError('Please enter a short reason before submitting for Admin Manager approval.');
+    if (isOrderBudgetUnfrozen) {
+      setError('Budget is not fixed & frozen for this Order / Buyer PO. Open Budget Fixing, sync from Cost Sheet, and click Save & Fix Budget first.');
+      return;
+    }
+    if (isOverCost) {
+      setError(
+        liveEvaluation?.violations[0]?.message ||
+          'PO exceeds the Fixed & Frozen Budget. Only values at or below the fixed budget are allowed.',
+      );
       return;
     }
     const payload = {
@@ -432,13 +443,10 @@ export function PurchasingView({
       currency: form.currency,
       taxPct: Number(form.taxPct),
       expectedDelivery: form.expectedDelivery,
-      status: opts?.requestCostApproval ? 'Pending Cost Approval' : form.status,
+      status: form.status === 'Pending Cost Approval' ? 'Requisition' : form.status,
       grnNumber: form.grnNumber,
       invoiceNumber: form.invoiceNumber,
       notes: form.notes,
-      requestCostApproval: Boolean(opts?.requestCostApproval),
-      adminCostOverride: Boolean(opts?.adminCostOverride),
-      costApprovalReason: costApprovalReason.trim(),
       items: validItems.map((it) => ({
         ...it,
         qty: Number(it.qty || 0),
@@ -456,26 +464,12 @@ export function PurchasingView({
       return;
     }
     setModalOpen(false);
-    setNotice(
-      opts?.requestCostApproval
-        ? `PO ${json.poNumber || ''} submitted as Pending Cost Approval. Admin Manager must approve it before issuing.`
-        : opts?.adminCostOverride
-          ? `PO ${json.poNumber || ''} saved with Admin Manager over-cost approval.`
-          : `PO ${json.poNumber || ''} saved successfully.`,
-    );
+    setNotice(`PO ${json.poNumber || ''} saved within Fixed & Frozen Budget.`);
     await load();
   }
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    if (isOverCost) {
-      if (isAdmin && adminOverrideChecked) {
-        await savePo({ adminCostOverride: true });
-      } else {
-        await savePo({ requestCostApproval: true });
-      }
-      return;
-    }
     await savePo();
   }
 
@@ -494,7 +488,7 @@ export function PurchasingView({
     await load();
   }
 
-  async function handleAdminCostDecision(decision: 'approve' | 'reject') {
+  async function handleAdminCostReject() {
     if (!reviewPo) return;
     setReviewBusy(true);
     setError('');
@@ -502,17 +496,15 @@ export function PurchasingView({
     try {
       const res = await authFetch(`/api/purchasing/${reviewPo.id}/cost-approval`, {
         method: 'POST',
-        body: JSON.stringify({ decision, reason: reviewReason.trim() }),
+        body: JSON.stringify({ decision: 'reject', reason: reviewReason.trim() }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(json.error || 'Failed to record Admin Manager decision.');
+        setError(json.error || 'Failed to reject legacy over-budget PO.');
         return;
       }
       setNotice(
-        decision === 'approve'
-          ? `Over-cost PO ${reviewPo.poNumber} approved by Admin Manager. It can now be issued.`
-          : `Over-cost PO ${reviewPo.poNumber} rejected.`,
+        `Legacy over-budget PO ${reviewPo.poNumber} rejected. Lower the PO rate/qty or update & re-freeze the Budget Sheet before issuing.`,
       );
       setReviewPo(null);
       setReviewReason('');
@@ -643,7 +635,7 @@ export function PurchasingView({
             <div className="flex items-center gap-2 font-medium">
               <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
               <span>
-                <strong>{pendingCostCount}</strong> Purchase Order(s) exceed fixed costing and are locked awaiting Admin Manager approval.
+                <strong>{pendingCostCount}</strong> legacy Purchase Order(s) exceed frozen budget. Over-budget approvals are disabled — reject or edit to fit within the frozen Budget Sheet.
               </span>
             </div>
             <button
@@ -651,7 +643,7 @@ export function PurchasingView({
               onClick={() => setRegisterFilter('PENDING_COST')}
               className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
             >
-              View Pending Approvals
+              View Legacy Over-Budget
             </button>
           </div>
         );
@@ -741,7 +733,7 @@ export function PurchasingView({
                 ],
                 [
                   'APPROVED_OVER',
-                  `Admin Approved Over-Cost (${scopedPos.filter((p) => p.costApprovalStatus === 'Approved').length})`,
+                  `Legacy Override (${scopedPos.filter((p) => p.costApprovalStatus === 'Approved').length})`,
                 ],
               ] as const
             ).map(([k, lbl]) => (
@@ -805,10 +797,16 @@ export function PurchasingView({
                       </td>
                       <td className="px-4 py-3 text-xs text-slate-600">
                         <div>{p.department} · {p.category}</div>
-                        <div className="font-mono text-slate-500">
+                        <div className="font-mono text-slate-700">
                           {p.orderNo}
+                          {p.buyerPoNumber ? ` · PO ${p.buyerPoNumber}` : ''}
                           {p.hasSavedCosting && p.costingVersionNo ? ` · Cost Rev ${p.costingVersionNo}` : ''}
                         </div>
+                        {(p.buyerName || p.orderColour) && (
+                          <div className="text-[11px] text-slate-500">
+                            {[p.buyerName, p.styleNumber, p.orderColour ? `Colour: ${p.orderColour}` : ''].filter(Boolean).join(' · ')}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-[11px] whitespace-nowrap">
                         {isPendingCost ? (
@@ -821,7 +819,7 @@ export function PurchasingView({
                           </span>
                         ) : p.costApprovalStatus === 'Approved' ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-100 text-sky-800 border border-sky-200 font-semibold">
-                            <CheckCircle2 className="w-3 h-3" /> Admin Override OK
+                            <CheckCircle2 className="w-3 h-3" /> Legacy Override
                           </span>
                         ) : p.costApprovalStatus === 'Within Cost' ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
@@ -1023,12 +1021,12 @@ export function PurchasingView({
                 })()}
               </select>
             </FormField>
-            <FormField label="Linked Order">
+            <FormField label="Linked Order (Buyer · PO · Style · Colour)">
               <select className={selectClass} value={form.orderId} onChange={(e) => setForm({ ...form, orderId: e.target.value })}>
                 {!activeBuyerId && <option value="">General Stock</option>}
                 {scopedOrders.map((o) => (
                   <option key={o.id} value={o.id}>
-                    {o.orderNo} · {o.styleNumber}
+                    {[o.orderNo, o.buyerName, o.buyerPoNumber ? `PO ${o.buyerPoNumber}` : '', o.styleNumber, o.colour].filter(Boolean).join(' · ')}
                   </option>
                 ))}
               </select>
@@ -1054,25 +1052,62 @@ export function PurchasingView({
             </FormField>
           </div>
 
-          {/* Live Order-Specific Costing Mapping Panel */}
+          {/* Live Order-Specific Fixed & Frozen Budget Mapping Panel */}
           {form.orderId && (
             budgetLoading ? (
               <div className="p-3 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-500">
-                Loading saved costing sheet &amp; calculating line-by-line mapping for this order…
+                Loading Fixed &amp; Frozen Budget Sheet &amp; colour mapping for this order…
               </div>
             ) : orderBudget?.hasFixedCost ? (
-              <PoCostMappingPanel
-                title="Same-Order Saved Costing Calculating Mapping (Trims & Processes)"
-                versionLabel={orderBudget.costingVersionLabel}
-                orderQty={orderBudget.orderQty}
-                rows={liveEvaluation?.costingLineRollup ?? orderBudget.lineRollup ?? []}
-                evaluation={liveEvaluation}
-                defaultExpanded={true}
-                compact={true}
-              />
+              <div className="space-y-2">
+                <div className="px-3 py-2 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-700 flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="font-semibold text-[#0F223D]">{orderBudget.buyerName || 'Buyer'}</span>
+                  {orderBudget.buyerPoNumber && (
+                    <>
+                      <span className="text-slate-400">·</span>
+                      <span className="font-mono">Buyer PO: {orderBudget.buyerPoNumber}</span>
+                    </>
+                  )}
+                  <span className="text-slate-400">·</span>
+                  <span className="font-medium">{orderBudget.styleNumber}</span>
+                  {(orderBudget.availableColours?.length || orderBudget.colour) && (
+                    <>
+                      <span className="text-slate-400">·</span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-200/80 text-[#0F223D] text-[10px] font-semibold">
+                        Colours: {orderBudget.availableColours?.length ? orderBudget.availableColours.join(', ') : orderBudget.colour}
+                      </span>
+                    </>
+                  )}
+                  <span className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border bg-white text-[#0F223D] border-slate-300">
+                    {orderBudget.isLocked ? (
+                      <>
+                        <Lock className="w-3 h-3 text-emerald-700" />
+                        <span className="text-emerald-800">Frozen Budget — PO ≤ Fixed Value Only</span>
+                      </>
+                    ) : (
+                      <>
+                        <ShieldAlert className="w-3 h-3 text-rose-600" />
+                        <span className="text-rose-700">Not Frozen Yet — Lock Budget First</span>
+                      </>
+                    )}
+                  </span>
+                </div>
+                <PoCostMappingPanel
+                  title="Same-Order Fixed Budget Sheet Mapping (Buyer · PO · Style · Colour)"
+                  versionLabel={orderBudget.costingVersionLabel}
+                  orderQty={orderBudget.orderQty}
+                  rows={liveEvaluation?.costingLineRollup ?? orderBudget.lineRollup ?? []}
+                  evaluation={liveEvaluation}
+                  defaultExpanded={true}
+                  compact={true}
+                />
+              </div>
             ) : (
-              <div className="p-3 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-600">
-                No saved costing sheet exists for this order yet. Once a costing sheet is saved for this order, every trim and process cap will automatically reflect and restrict here.
+              <div className="p-3 rounded-md bg-rose-50 border border-rose-300 text-xs text-rose-900 flex items-center gap-2">
+                <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>
+                  No Fixed &amp; Frozen Budget Sheet exists for this order yet. Go to <strong>Budget Fixing</strong>, sync from the Cost Sheet, and click <strong>Save &amp; Fix Budget</strong> before creating a PO.
+                </span>
               </div>
             )
           )}
@@ -1192,8 +1227,9 @@ export function PurchasingView({
                         </td>
                         <td className="p-1.5">
                           <input
+                            list="po-order-colours"
                             className={`${inputClass} h-8 text-xs`}
-                            placeholder="DTM / Navy"
+                            placeholder={orderBudget?.colour || 'DTM / Navy'}
                             value={row.colour}
                             onChange={(e) => updateRow(idx, { colour: e.target.value })}
                           />
@@ -1255,6 +1291,13 @@ export function PurchasingView({
                   })}
                 </tbody>
               </table>
+              {orderBudget?.availableColours && orderBudget.availableColours.length > 0 && (
+                <datalist id="po-order-colours">
+                  {orderBudget.availableColours.map((col) => (
+                    <option key={col} value={col} />
+                  ))}
+                </datalist>
+              )}
             </div>
           </div>
 
@@ -1297,38 +1340,43 @@ export function PurchasingView({
             </div>
           </div>
 
-          {/* Over-Cost Admin Manager Approval Gate */}
-          {isOverCost && (
-            <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-300 space-y-2.5 text-xs text-amber-950">
-              <div className="font-semibold flex items-center gap-1.5 text-amber-900">
-                <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
-                Higher than Fixed Costing — Admin Manager Approval Required
+          {/* Strict Fixed & Frozen Budget Restriction Gate */}
+          {isOrderBudgetUnfrozen && (
+            <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-300 space-y-1 text-xs text-rose-950">
+              <div className="font-semibold flex items-center gap-1.5 text-rose-900">
+                <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0" />
+                Blocked: Budget Sheet Must Be Fixed &amp; Frozen First
               </div>
-              <p className="text-[11px] text-amber-900">
-                This PO exceeds the saved costing on one or more trims, processes, rates, or order budget.
-                {isAdmin
-                  ? ' As Admin Manager (Managing Director), you may enter a reason and approve the override to create this PO directly, or save it as Pending Cost Approval.'
-                  : ' You cannot issue this PO directly. Enter the reason below to send it to the Admin Manager for approval.'}
+              <p className="text-[11px] text-rose-900">
+                Purchase Orders can only be created or updated after the order&apos;s Budget Sheet is synced from Cost Sheet and locked with <strong>Save &amp; Fix Budget</strong>.
               </p>
-              <FormField label="Reason for higher value" required>
-                <input
-                  className={`${inputClass} h-8 text-xs`}
-                  value={costApprovalReason}
-                  onChange={(e) => setCostApprovalReason(e.target.value)}
-                  placeholder="e.g. Urgent dyeing mill surcharge / revised yarn rate approved verbally"
-                />
-              </FormField>
-              {isAdmin && (
-                <label className="inline-flex items-center gap-2 text-xs font-medium text-[#0F223D] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={adminOverrideChecked}
-                    onChange={(e) => setAdminOverrideChecked(e.target.checked)}
-                    className="accent-[#0F766E] w-4 h-4"
-                  />
-                  Approve Override now as Admin Manager (Managing Director)
-                </label>
+            </div>
+          )}
+
+          {!isOrderBudgetUnfrozen && isOverCost && (
+            <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-300 space-y-1.5 text-xs text-rose-950">
+              <div className="font-semibold flex items-center gap-1.5 text-rose-900">
+                <Lock className="w-4 h-4 text-rose-600 shrink-0" />
+                Blocked: Above Fixed &amp; Frozen Budget Value
+              </div>
+              <p className="text-[11px] text-rose-900">
+                You can make Purchase Orders <strong>at or below</strong> the fixed &amp; frozen budget value only. Above-budget values are strictly restricted.
+                To allow a higher rate or amount, ask Managing Director / Admin to unlock and update the <strong>Fixed Budget Sheet</strong> first.
+              </p>
+              {liveEvaluation?.violations?.[0]?.message && (
+                <div className="text-[11px] font-mono font-semibold text-rose-800 bg-white/80 border border-rose-200 rounded px-2.5 py-1.5">
+                  {liveEvaluation.violations[0].message}
+                </div>
               )}
+            </div>
+          )}
+
+          {form.orderId && !budgetLoading && orderBudget?.isLocked && !isOverCost && (
+            <div className="px-3 py-2 rounded-md bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>
+                Within Fixed &amp; Frozen Budget ({orderBudget.costingVersionLabel}) — OK to {editingPoId ? 'update' : 'create'} this Purchase Order.
+              </span>
             </div>
           )}
 
@@ -1336,24 +1384,25 @@ export function PurchasingView({
             <button type="button" onClick={() => setModalOpen(false)} className={btnSecondary}>
               Cancel
             </button>
-            {isOverCost ? (
-              isAdmin && adminOverrideChecked ? (
-                <button type="submit" className={btnPrimary}>
-                  <CheckCircle2 className="w-3.5 h-3.5" /> Approve &amp; Save Over-Cost PO
-                </button>
+            <button
+              type="submit"
+              disabled={isPoBlocked}
+              className={
+                isPoBlocked
+                  ? 'inline-flex items-center justify-center gap-1.5 h-9 px-4 text-xs font-semibold text-white bg-slate-400 rounded-md cursor-not-allowed'
+                  : btnTeal
+              }
+            >
+              {isPoBlocked ? (
+                <>
+                  <Lock className="w-3.5 h-3.5" /> Blocked (Above / Un-Frozen Budget)
+                </>
+              ) : editingPoId ? (
+                'Update Purchase Order'
               ) : (
-                <button
-                  type="submit"
-                  className="inline-flex items-center justify-center gap-1.5 h-9 px-4 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-md transition-colors cursor-pointer"
-                >
-                  <ShieldAlert className="w-3.5 h-3.5" /> Submit for Admin Approval
-                </button>
-              )
-            ) : (
-              <button type="submit" className={btnTeal}>
-                {editingPoId ? 'Update Purchase Order' : 'Save Purchase Order'}
-              </button>
-            )}
+                'Save Purchase Order'
+              )}
+            </button>
           </div>
         </form>
       </Modal>
@@ -1527,13 +1576,17 @@ export function PurchasingView({
                 </div>
               )}
 
-              <FormField label="Admin Manager Decision Note (optional)">
+              <div className="p-3 rounded-md bg-rose-50 border border-rose-200 text-rose-900">
+                Strict frozen-budget rule is active: Purchase Orders above the frozen Budget Sheet cannot be approved. Reject this legacy PO and either lower the PO rate/qty or update &amp; re-freeze the order&apos;s Budget Sheet.
+              </div>
+
+              <FormField label="Rejection Note (optional)">
                 <textarea
                   rows={2}
                   className={`${textareaClass} text-xs`}
                   value={reviewReason}
                   onChange={(e) => setReviewReason(e.target.value)}
-                  placeholder="Approval note or rejection instruction..."
+                  placeholder="Reason for rejecting this legacy over-budget PO..."
                 />
               </FormField>
 
@@ -1544,18 +1597,10 @@ export function PurchasingView({
                 <button
                   type="button"
                   disabled={reviewBusy}
-                  onClick={() => void handleAdminCostDecision('reject')}
+                  onClick={() => void handleAdminCostReject()}
                   className={btnDanger}
                 >
-                  <XCircle className="w-3.5 h-3.5" /> Reject PO
-                </button>
-                <button
-                  type="button"
-                  disabled={reviewBusy}
-                  onClick={() => void handleAdminCostDecision('approve')}
-                  className={btnTeal}
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" /> Approve Over-Cost PO
+                  <XCircle className="w-3.5 h-3.5" /> Reject Legacy Over-Budget PO
                 </button>
               </div>
             </div>

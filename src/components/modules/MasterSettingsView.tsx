@@ -205,36 +205,38 @@ export function MasterSettingsView({
                 />
               </div>
             ) : (
-              <table className="w-full text-xs text-left border-collapse">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                  <tr>
-                    <th className="px-4 py-2.5 font-semibold">Code</th>
-                    <th className="px-4 py-2.5 font-semibold">Name</th>
-                    <th className="px-4 py-2.5 font-semibold">Extra Value</th>
-                    <th className="px-4 py-2.5 font-semibold">Description</th>
-                    <th className="px-4 py-2.5 font-semibold">Status</th>
-                    <th className="px-4 py-2.5 font-semibold text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filtered.map((r) => (
-                    <tr key={r.id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-2.5 font-mono font-semibold text-[#0F223D]">{r.code}</td>
-                      <td className="px-4 py-2.5 font-medium text-slate-900">{r.name}</td>
-                      <td className="px-4 py-2.5 font-mono text-slate-600">{r.extraValue || '—'}</td>
-                      <td className="px-4 py-2.5 text-slate-500 max-w-xs truncate">{r.description || '—'}</td>
-                      <td className="px-4 py-2.5"><StatusText status={r.isActive ? 'Active' : 'Inactive'} /></td>
-                      <td className="px-4 py-2.5 text-right">
-                        <RowActionButtons
-                          label={r.code}
-                          onEdit={canEdit ? () => openEdit(r) : undefined}
-                          onDelete={canDelete ? () => setDeleteTarget(r) : undefined}
-                        />
-                      </td>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left border-collapse">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <tr>
+                      <th className="px-4 py-2.5 font-semibold">Code</th>
+                      <th className="px-4 py-2.5 font-semibold">Name</th>
+                      <th className="px-4 py-2.5 font-semibold">Extra Value</th>
+                      <th className="px-4 py-2.5 font-semibold">Description</th>
+                      <th className="px-4 py-2.5 font-semibold">Status</th>
+                      <th className="px-4 py-2.5 font-semibold text-right">Actions</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filtered.map((r) => (
+                      <tr key={r.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-2.5 font-mono font-semibold text-[#0F223D] whitespace-nowrap">{r.code}</td>
+                        <td className="px-4 py-2.5 font-medium text-slate-900">{r.name}</td>
+                        <td className="px-4 py-2.5 font-mono text-slate-600">{r.extraValue || '—'}</td>
+                        <td className="px-4 py-2.5 text-slate-500 max-w-xs truncate">{r.description || '—'}</td>
+                        <td className="px-4 py-2.5"><StatusText status={r.isActive ? 'Active' : 'Inactive'} /></td>
+                        <td className="px-4 py-2.5 text-right">
+                          <RowActionButtons
+                            label={r.code}
+                            onEdit={canEdit ? () => openEdit(r) : undefined}
+                            onDelete={canDelete ? () => setDeleteTarget(r) : undefined}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </div>
         </div>

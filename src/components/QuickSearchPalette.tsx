@@ -43,6 +43,7 @@ interface SearchResultPo {
   poNumber: string;
   department: string;
   orderId: number | null;
+  buyerId?: number | null;
   supplierName: string;
   status: string;
 }
@@ -194,7 +195,8 @@ export function QuickSearchPalette({
         subtitle: [p.supplierName, p.department, p.status].filter(Boolean).join(' · '),
         icon: ShoppingBag,
         action: () => {
-          onSelectModule('purchasing');
+          if (p.buyerId && onSelectActiveBuyer) onSelectActiveBuyer(p.buyerId, 'purchasing');
+          else onSelectModule('purchasing');
           onClose();
         },
       });

@@ -149,21 +149,21 @@ export function AlertsApprovalsView({
     }
   }
 
-  async function approvePoCost(id: number, poNumber: string) {
+  async function rejectLegacyOverCostPo(id: number, poNumber: string) {
     setBusyKey(`po-${id}`);
     setError('');
     try {
       const res = await authFetch(`/api/purchasing/${id}/cost-approval`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ decision: 'approve', note: 'Approved from MD Approval Centre' }),
+        body: JSON.stringify({ decision: 'reject', reason: 'Rejected under strict frozen-budget PO rule — revise Budget Sheet or reduce PO rate/qty.' }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'PO approval failed.');
-      setNotice(`Approved PO ${poNumber}.`);
+      if (!res.ok) throw new Error(data.error || 'PO rejection failed.');
+      setNotice(`Rejected legacy over-budget PO ${poNumber}. Update the Budget Sheet or lower the PO rate/qty to re-issue.`);
       await loadAll();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'PO approval failed.');
+      setError(e instanceof Error ? e.message : 'PO rejection failed.');
     } finally {
       setBusyKey(null);
     }
@@ -273,11 +273,12 @@ export function AlertsApprovalsView({
                     <button
                       type="button"
                       disabled={busyKey === `po-${p.id}`}
-                      onClick={() => void approvePoCost(p.id, p.poNumber)}
+                      onClick={() => void rejectLegacyOverCostPo(p.id, p.poNumber)}
                       className={btnPrimary}
+                      title="Over-budget POs are blocked under strict frozen-budget control. Reject here and revise the Budget Sheet or lower the PO rate."
                     >
-                      {busyKey === `po-${p.id}` ? <Loader2 className="w-3 h-3 animate-spin" /> : <CheckCircle2 className="w-3 h-3" />}
-                      Approve Over-Cost
+                      {busyKey === `po-${p.id}` ? <Loader2 className="w-3 h-3 animate-spin" /> : <AlertTriangle className="w-3 h-3" />}
+                      Reject Over-Budget
                     </button>
                   )}
                 </div>

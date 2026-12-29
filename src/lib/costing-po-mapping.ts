@@ -1070,14 +1070,18 @@ export function evaluatePoAgainstCosting(params: {
 
     const newTotalUsedInr = round2(prevCommitted.amountInr + nextThisPo.amountInr);
     const availableInr = round2(Math.max(0, cap.fixedBudgetInr - prevCommitted.amountInr));
-    const rateExceeded = cap.fixedRate > 0 && rateInr > cap.fixedRate + 0.05;
-    const budgetExceeded = cap.fixedBudgetInr > 0 && newTotalUsedInr > cap.fixedBudgetInr + 1;
-    const rateVariance = cap.fixedRate > 0 ? round2(rateInr - cap.fixedRate) : 0;
-    const budgetVarianceInr = cap.fixedBudgetInr > 0 ? round2(newTotalUsedInr - cap.fixedBudgetInr) : 0;
+    const rateExceeded =
+      cap.fixedRate > 0 ? rateInr > cap.fixedRate + 0.01 : rateInr > 0.01;
+    const budgetExceeded =
+      cap.fixedBudgetInr > 0 ? newTotalUsedInr > cap.fixedBudgetInr + 1 : nextThisPo.amountInr > 1;
+    const rateVariance = round2(rateInr - cap.fixedRate);
+    const budgetVarianceInr = round2(newTotalUsedInr - cap.fixedBudgetInr);
     const variancePct =
       cap.fixedBudgetInr > 0
         ? Number(((budgetVarianceInr / cap.fixedBudgetInr) * 100).toFixed(1))
-        : 0;
+        : budgetExceeded
+          ? 100
+          : 0;
 
     let status: PoLineEvaluation['status'] = 'ok';
     const reasons: string[] = [];
@@ -1105,7 +1109,10 @@ export function evaluatePoAgainstCosting(params: {
         thisPoValue: rateInr,
         overBy: rateVariance,
         unit: 'INR/unit',
-        message: `${cap.label}: PO rate ₹${rateInr.toLocaleString('en-IN')}/${cap.unit} exceeds fixed costing rate ₹${cap.fixedRate.toLocaleString('en-IN')}/${cap.unit} by ₹${rateVariance.toLocaleString('en-IN')}.`,
+        message:
+          cap.fixedRate > 0
+            ? `${cap.label}: PO rate ₹${rateInr.toLocaleString('en-IN')}/${cap.unit} exceeds fixed frozen budget rate ₹${cap.fixedRate.toLocaleString('en-IN')}/${cap.unit} by ₹${rateVariance.toLocaleString('en-IN')}.`
+            : `${cap.label}: Fixed frozen budget rate is ₹0/${cap.unit}. Update & re-freeze the Budget Sheet before purchasing at ₹${rateInr.toLocaleString('en-IN')}/${cap.unit}.`,
       });
     }
     if (budgetExceeded) {
@@ -1118,7 +1125,10 @@ export function evaluatePoAgainstCosting(params: {
         thisPoValue: nextThisPo.amountInr,
         overBy: budgetVarianceInr,
         unit: 'INR',
-        message: `${cap.label}: Cumulative ₹${Math.round(newTotalUsedInr).toLocaleString('en-IN')} exceeds fixed line budget ₹${Math.round(cap.fixedBudgetInr).toLocaleString('en-IN')} by ₹${Math.round(budgetVarianceInr).toLocaleString('en-IN')}.`,
+        message:
+          cap.fixedBudgetInr > 0
+            ? `${cap.label}: Cumulative ₹${Math.round(newTotalUsedInr).toLocaleString('en-IN')} exceeds fixed frozen line budget ₹${Math.round(cap.fixedBudgetInr).toLocaleString('en-IN')} by ₹${Math.round(budgetVarianceInr).toLocaleString('en-IN')}.`
+            : `${cap.label}: Fixed frozen line budget is ₹0. Update & re-freeze the Budget Sheet before creating this PO.`,
       });
     }
 

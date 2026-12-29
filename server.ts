@@ -773,6 +773,7 @@ app.get('/api/quick-search', requireAuth, async (req: AuthRequest, res) => {
       .filter((s) => matches(s.companyName) || matches(s.supplierCode) || matches(s.category))
       .slice(0, 8);
 
+    const orderBuyerMap = new Map(allOrders.map((o) => [o.id, o.buyerId]));
     const matchedPos = allPos
       .filter((p) => {
         if (scopedBuyerIds !== null && (!p.orderId || !allowedOrderIds.has(p.orderId))) return false;
@@ -785,6 +786,7 @@ app.get('/api/quick-search', requireAuth, async (req: AuthRequest, res) => {
       .slice(0, 8)
       .map((p) => ({
         ...p,
+        buyerId: p.orderId ? (orderBuyerMap.get(p.orderId) ?? null) : null,
         supplierName: supplierMap.get(p.supplierId) ?? '',
       }));
 
@@ -3463,15 +3465,26 @@ async function getOrderCostBudget(
   excludePoId?: number,
   excludeFinanceId?: number,
 ) {
-  const [orderPos, orderFin, orderRows, orderTrims, budgetSheetRows] = await Promise.all([
+  const [orderPos, orderFin, orderRows, orderTrims, budgetSheetRows, itemRows] = await Promise.all([
     db.select().from(purchaseOrders).where(eq(purchaseOrders.orderId, orderId)),
     db.select().from(financeTransactions).where(eq(financeTransactions.orderId, orderId)),
     db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
     db.select().from(trimsApprovals).where(eq(trimsApprovals.orderId, orderId)),
     db.select().from(orderBudgetSheets).where(eq(orderBudgetSheets.orderId, orderId)).limit(1),
+    db.select({ colour: orderItems.colour }).from(orderItems).where(eq(orderItems.orderId, orderId)),
   ]);
 
   const orderRow = orderRows[0] ?? null;
+  const buyerRow = orderRow
+    ? (await db.select({ id: buyers.id, buyerCode: buyers.buyerCode, companyName: buyers.companyName }).from(buyers).where(eq(buyers.id, orderRow.buyerId)).limit(1))[0] ?? null
+    : null;
+  const availableColours = Array.from(
+    new Set(
+      [orderRow?.colour, ...itemRows.map((it) => it.colour)]
+        .map((c) => String(c ?? '').trim())
+        .filter(Boolean),
+    ),
+  );
   const costingMatch = orderRow
     ? await findCostingForOrder(orderRow)
     : { costing: null, matchType: 'none' as const, allOrderCostings: [] };
@@ -3570,6 +3583,11 @@ async function getOrderCostBudget(
       costingVersionLabel: '',
       budgetSource: 'none' as const,
       order: orderRow,
+      buyerName: buyerRow?.companyName ?? '',
+      buyerCode: buyerRow?.buyerCode ?? '',
+      buyerPoNumber: orderRow?.buyerPoNumber ?? '',
+      colour: orderRow?.colour ?? '',
+      availableColours,
       trimsApprovals: orderTrims,
       costingId: null,
       styleNumber: orderRow?.styleNumber ?? '',
@@ -3668,6 +3686,11 @@ async function getOrderCostBudget(
     costingVersionLabel,
     budgetSource: useCustomBudgetSheet ? ('budget_sheet' as const) : ('costing' as const),
     order: orderRow,
+    buyerName: buyerRow?.companyName ?? '',
+    buyerCode: buyerRow?.buyerCode ?? '',
+    buyerPoNumber: orderRow?.buyerPoNumber ?? '',
+    colour: orderRow?.colour ?? '',
+    availableColours,
     trimsApprovals: orderTrims,
     costingId: fixed?.id ?? null,
     styleNumber: fixed?.styleNumber ?? orderRow?.styleNumber ?? '',
@@ -3756,6 +3779,8 @@ app.get('/api/budgets/overview', requireAuth, async (req: AuthRequest, res) => {
           buyerName: buyerMap.get(ord.buyerId) ?? '',
           buyerPoNumber: ord.buyerPoNumber,
           styleNumber: ord.styleNumber,
+          colour: ord.colour,
+          availableColours: b.availableColours ?? [],
           orderQty: ord.orderQty,
           currency: ord.currency,
           orderStatus: ord.status,
@@ -6210,10 +6235,12 @@ app.delete('/api/samples/:id', requireAuth, async (req: AuthRequest, res) => {
 app.get('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
   if (denyBuyer(req, res)) return;
   try {
-    const [pos, allSuppliers, allOrders, allCostings] = await Promise.all([
+    const [pos, allSuppliers, allOrders, allBuyers, allOrderItems, allCostings] = await Promise.all([
       db.select().from(purchaseOrders).orderBy(desc(purchaseOrders.id)),
       db.select().from(suppliers),
       db.select().from(orders),
+      db.select({ id: buyers.id, buyerCode: buyers.buyerCode, companyName: buyers.companyName }).from(buyers),
+      db.select({ orderId: orderItems.orderId, colour: orderItems.colour }).from(orderItems),
       db
         .select({
           id: costingSheets.id,
@@ -6227,6 +6254,18 @@ app.get('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
     ]);
     const sMap = new Map(allSuppliers.map((s) => [s.id, s]));
     const oMap = new Map(allOrders.map((o) => [o.id, o]));
+    const bMap = new Map(allBuyers.map((b) => [b.id, b]));
+    const coloursByOrder = new Map<number, string[]>();
+    for (const o of allOrders) {
+      if (o.colour?.trim()) coloursByOrder.set(o.id, [o.colour.trim()]);
+    }
+    for (const it of allOrderItems) {
+      const c = String(it.colour ?? '').trim();
+      if (!c) continue;
+      const list = coloursByOrder.get(it.orderId) ?? [];
+      if (!list.includes(c)) list.push(c);
+      coloursByOrder.set(it.orderId, list);
+    }
     const costingByOrder = new Map<number, { versionNo: number; status: string; isLocked: boolean }>();
     for (const c of allCostings) {
       if (!c.orderId) continue;
@@ -6247,6 +6286,7 @@ app.get('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
       visiblePos.map((p) => {
         const sup = sMap.get(p.supplierId);
         const ord = p.orderId ? oMap.get(p.orderId) : undefined;
+        const buyer = ord ? bMap.get(ord.buyerId) : undefined;
         const costMeta = p.orderId ? costingByOrder.get(p.orderId) : undefined;
         return {
           ...p,
@@ -6259,7 +6299,13 @@ app.get('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
           supplierEmail: sup?.email ?? '',
           supplierPaymentTerms: sup?.paymentTerms ?? '',
           orderNo: ord?.orderNo ?? 'General',
+          buyerId: ord?.buyerId ?? null,
+          buyerName: buyer?.companyName ?? '',
+          buyerCode: buyer?.buyerCode ?? '',
+          buyerPoNumber: ord?.buyerPoNumber ?? '',
           styleNumber: ord?.styleNumber ?? '',
+          orderColour: ord?.colour ?? '',
+          availableColours: ord ? (coloursByOrder.get(ord.id) ?? []) : [],
           hasSavedCosting: Boolean(costMeta),
           costingVersionNo: costMeta?.versionNo ?? null,
           costingSheetStatus: costMeta?.status ?? '',
@@ -6280,9 +6326,6 @@ app.post('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
     const orderIdNum = p.orderId ? Number(p.orderId) : null;
     const dept = String(p.department ?? 'Fabric');
     const category = String(p.category ?? 'Raw Fabric');
-    const isAdmin = req.erpUser?.role === 'Managing Director';
-    const requestCostApproval = Boolean(p.requestCostApproval);
-    const adminCostOverride = isAdmin && Boolean(p.adminCostOverride);
     const costApprovalReason = String(p.costApprovalReason ?? '').trim();
 
     let status = String(p.status ?? 'Requisition');
@@ -6304,71 +6347,63 @@ app.post('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
     let costApprovedAt = '';
     let costVarianceJson = '[]';
 
-    // Strict per-line & per-process costing cap check for the exact same order
+    // STRICT Fixed & Frozen Budget Gate: POs AT or BELOW frozen value are allowed; ABOVE or UN-FROZEN are blocked.
     if (orderIdNum && status !== 'Cancelled' && status !== 'Cost Rejected') {
       const budget = await getOrderCostBudget(orderIdNum);
-      if (budget.hasFixedCost) {
-        // Persist auto-mapped costingLineKey / label on every PO line
-        const defaultBucket = normalizeCostBucket(dept, category);
-        const capMap = new Map(budget.lineCaps.map((c) => [c.key, c]));
-        resolvedItems = resolvedItems.map((it) => {
-          const key =
-            it.costingLineKey && capMap.has(it.costingLineKey)
-              ? it.costingLineKey
-              : suggestCostingLineKey(String(it.item || ''), budget.lineCaps, defaultBucket);
-          const cap = key ? capMap.get(key) : undefined;
-          return {
-            ...it,
-            costingLineKey: cap?.key ?? '',
-            costingLineLabel: cap?.label ?? '',
-          };
+      if (!budget.hasFixedCost || !budget.isLocked) {
+        const orderLabel = budget.order
+          ? `${budget.order.orderNo}${budget.buyerPoNumber ? ` / PO ${budget.buyerPoNumber}` : ''} (${budget.order.styleNumber})`
+          : `Order #${orderIdNum}`;
+        res.status(400).json({
+          error: `Blocked: Budget is not fixed & frozen for ${orderLabel}. Open Budget Fixing, sync values from the Cost Sheet, and click "Save & Fix Budget" before creating a Purchase Order.`,
+          budgetNotFixed: true,
         });
-
-        const evaluation = evaluatePoAgainstCosting({
-          hasCosting: true,
-          costingVersionLabel: budget.costingVersionLabel,
-          lineCaps: budget.lineCaps,
-          budgets: budget.budgets,
-          committedByBucket: budget.committedPos,
-          committedByLine: budget.committedByLine,
-          poDepartment: dept,
-          poCategory: category,
-          poCurrency: currency,
-          poItems: resolvedItems,
-          poFxToInr: toInr(1, currency),
-        });
-
-        if (!evaluation.withinLimit) {
-          costVarianceJson = JSON.stringify(evaluation.violations);
-          if (adminCostOverride) {
-            costApprovalStatus = 'Approved';
-            costApprovedBy = req.erpUser?.fullName || req.erpUser?.username || req.erpUser?.email || 'Managing Director';
-            costApprovedAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
-          } else if (requestCostApproval) {
-            if (costApprovalReason.length < 3) {
-              res.status(400).json({
-                error: 'Please enter a short reason explaining why Admin Manager approval is needed for the higher cost.',
-                requiresAdminApproval: true,
-                violations: evaluation.violations,
-                evaluation,
-              });
-              return;
-            }
-            status = 'Pending Cost Approval';
-            costApprovalStatus = 'Pending Approval';
-          } else {
-            res.status(400).json({
-              error: `Blocked: PO exceeds saved costing (${budget.costingVersionLabel}). ${evaluation.violations[0]?.message || 'Higher value requires Admin Manager approval.'}`,
-              requiresAdminApproval: true,
-              violations: evaluation.violations,
-              evaluation,
-            });
-            return;
-          }
-        } else {
-          costApprovalStatus = 'Within Cost';
-        }
+        return;
       }
+
+      // Persist auto-mapped costingLineKey / label on every PO line
+      const defaultBucket = normalizeCostBucket(dept, category);
+      const capMap = new Map(budget.lineCaps.map((c) => [c.key, c]));
+      resolvedItems = resolvedItems.map((it) => {
+        const key =
+          it.costingLineKey && capMap.has(it.costingLineKey)
+            ? it.costingLineKey
+            : suggestCostingLineKey(String(it.item || ''), budget.lineCaps, defaultBucket);
+        const cap = key ? capMap.get(key) : undefined;
+        return {
+          ...it,
+          colour: String(it.colour || budget.colour || '').trim(),
+          costingLineKey: cap?.key ?? '',
+          costingLineLabel: cap?.label ?? '',
+        };
+      });
+
+      const evaluation = evaluatePoAgainstCosting({
+        hasCosting: true,
+        costingVersionLabel: budget.costingVersionLabel,
+        lineCaps: budget.lineCaps,
+        budgets: budget.budgets,
+        committedByBucket: budget.committedPos,
+        committedByLine: budget.committedByLine,
+        poDepartment: dept,
+        poCategory: category,
+        poCurrency: currency,
+        poItems: resolvedItems,
+        poFxToInr: toInr(1, currency),
+      });
+
+      if (!evaluation.withinLimit) {
+        res.status(400).json({
+          error: `Blocked: PO exceeds Fixed & Frozen Budget (${budget.costingVersionLabel}). Only values AT or BELOW the fixed budget are allowed. ${evaluation.violations[0]?.message || ''} To increase this cap, unlock & revise the Fixed Budget Sheet first.`,
+          budgetExceeded: true,
+          violations: evaluation.violations,
+          evaluation,
+        });
+        return;
+      }
+
+      costApprovalStatus = 'Within Cost';
+      costVarianceJson = '[]';
     }
 
     const poNumber = p.poNumber?.trim() || `PO-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
@@ -6437,8 +6472,6 @@ app.put('/api/purchasing/:id', requireAuth, async (req: AuthRequest, res) => {
     const nextCategory = p.category !== undefined ? String(p.category) : existingPo.category;
     const nextCurrency = p.currency !== undefined ? String(p.currency) : existingPo.currency;
     let nextStatus = p.status !== undefined ? String(p.status) : existingPo.status;
-    const requestCostApproval = Boolean(p.requestCostApproval);
-    const adminCostOverride = isAdmin && Boolean(p.adminCostOverride);
     const costApprovalReason =
       p.costApprovalReason !== undefined ? String(p.costApprovalReason).trim() : existingPo.costApprovalReason;
 
@@ -6491,92 +6524,68 @@ app.put('/api/purchasing/:id', requireAuth, async (req: AuthRequest, res) => {
       Math.abs(nextSubtotal - existingPo.subtotal) <= 0.05 &&
       !itemsChanged;
 
+    // STRICT Fixed & Frozen Budget Gate on update: POs AT or BELOW frozen value are allowed; ABOVE or UN-FROZEN are blocked.
     if (nextOrderId && nextStatus !== 'Cancelled' && nextStatus !== 'Cost Rejected') {
       const budget = await getOrderCostBudget(nextOrderId, id);
-      if (budget.hasFixedCost) {
-        const defaultBucket = normalizeCostBucket(nextDept, nextCategory);
-        const capMap = new Map(budget.lineCaps.map((c) => [c.key, c]));
-        if (itemsChanged) {
-          resolvedItems = resolvedItems.map((it) => {
-            const key =
-              it.costingLineKey && capMap.has(it.costingLineKey)
-                ? it.costingLineKey
-                : suggestCostingLineKey(String(it.item || ''), budget.lineCaps, defaultBucket);
-            const cap = key ? capMap.get(key) : undefined;
-            return {
-              ...it,
-              costingLineKey: cap?.key ?? '',
-              costingLineLabel: cap?.label ?? '',
-            };
-          });
-        }
+      if (!budget.hasFixedCost || !budget.isLocked) {
+        const orderLabel = budget.order
+          ? `${budget.order.orderNo}${budget.buyerPoNumber ? ` / PO ${budget.buyerPoNumber}` : ''} (${budget.order.styleNumber})`
+          : `Order #${nextOrderId}`;
+        res.status(400).json({
+          error: `Blocked: Budget is not fixed & frozen for ${orderLabel}. Open Budget Fixing, sync values from the Cost Sheet, and click "Save & Fix Budget" before updating this Purchase Order.`,
+          budgetNotFixed: true,
+        });
+        return;
+      }
 
-        const alreadyAdminApproved =
-          existingPo.costApprovalStatus === 'Approved' && Boolean(existingPo.costApprovedBy);
+      const defaultBucket = normalizeCostBucket(nextDept, nextCategory);
+      const capMap = new Map(budget.lineCaps.map((c) => [c.key, c]));
+      if (itemsChanged) {
+        resolvedItems = resolvedItems.map((it) => {
+          const key =
+            it.costingLineKey && capMap.has(it.costingLineKey)
+              ? it.costingLineKey
+              : suggestCostingLineKey(String(it.item || ''), budget.lineCaps, defaultBucket);
+          const cap = key ? capMap.get(key) : undefined;
+          return {
+            ...it,
+            colour: String(it.colour || budget.colour || '').trim(),
+            costingLineKey: cap?.key ?? '',
+            costingLineLabel: cap?.label ?? '',
+          };
+        });
+      }
 
-        if (!(alreadyAdminApproved && sameOrderAndAmount)) {
-          const evaluation = evaluatePoAgainstCosting({
-            hasCosting: true,
-            costingVersionLabel: budget.costingVersionLabel,
-            lineCaps: budget.lineCaps,
-            budgets: budget.budgets,
-            committedByBucket: budget.committedPos,
-            committedByLine: budget.committedByLine,
-            poDepartment: nextDept,
-            poCategory: nextCategory,
-            poCurrency: nextCurrency,
-            poItems: resolvedItems,
-            poFxToInr: toInr(1, nextCurrency),
-          });
+      const evaluation = evaluatePoAgainstCosting({
+        hasCosting: true,
+        costingVersionLabel: budget.costingVersionLabel,
+        lineCaps: budget.lineCaps,
+        budgets: budget.budgets,
+        committedByBucket: budget.committedPos,
+        committedByLine: budget.committedByLine,
+        poDepartment: nextDept,
+        poCategory: nextCategory,
+        poCurrency: nextCurrency,
+        poItems: resolvedItems,
+        poFxToInr: toInr(1, nextCurrency),
+      });
 
-          if (!evaluation.withinLimit) {
-            if (alreadyAdminApproved && Math.abs(nextSubtotal - existingPo.subtotal) <= 0.05 && existingPo.orderId === nextOrderId) {
-              // Keep prior Admin approval if the user did not raise the PO cost
-              updatePayload.costVarianceJson = JSON.stringify(evaluation.violations);
-            } else if (adminCostOverride) {
-              const approver = req.erpUser?.fullName || req.erpUser?.username || req.erpUser?.email || 'Managing Director';
-              updatePayload.costApprovalStatus = 'Approved';
-              updatePayload.costApprovalReason = costApprovalReason || 'Approved by Managing Director';
-              updatePayload.costApprovedBy = approver;
-              updatePayload.costApprovedAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
-              updatePayload.approvedBy = approver;
-              updatePayload.costVarianceJson = JSON.stringify(evaluation.violations);
-            } else if (requestCostApproval) {
-              if (costApprovalReason.length < 3) {
-                res.status(400).json({
-                  error: 'Please enter a short reason explaining why Admin Manager approval is needed for the higher cost.',
-                  requiresAdminApproval: true,
-                  violations: evaluation.violations,
-                  evaluation,
-                });
-                return;
-              }
-              nextStatus = 'Pending Cost Approval';
-              updatePayload.status = nextStatus;
-              updatePayload.costApprovalStatus = 'Pending Approval';
-              updatePayload.costApprovalReason = costApprovalReason;
-              updatePayload.costApprovedBy = '';
-              updatePayload.costApprovedAt = '';
-              updatePayload.costVarianceJson = JSON.stringify(evaluation.violations);
-            } else {
-              res.status(400).json({
-                error: `Blocked: PO exceeds saved costing (${budget.costingVersionLabel}). ${evaluation.violations[0]?.message || 'Higher value requires Admin Manager approval.'}`,
-                requiresAdminApproval: true,
-                violations: evaluation.violations,
-                evaluation,
-              });
-              return;
-            }
-          } else {
-            updatePayload.costApprovalStatus = 'Within Cost';
-            updatePayload.costApprovalReason = '';
-            updatePayload.costVarianceJson = '[]';
-            if (existingPo.status === 'Pending Cost Approval' && p.status === undefined) {
-              nextStatus = 'Requisition';
-              updatePayload.status = nextStatus;
-            }
-          }
-        }
+      if (!evaluation.withinLimit) {
+        res.status(400).json({
+          error: `Blocked: PO exceeds Fixed & Frozen Budget (${budget.costingVersionLabel}). Only values AT or BELOW the fixed budget are allowed. ${evaluation.violations[0]?.message || ''} To increase this cap, unlock & revise the Fixed Budget Sheet first.`,
+          budgetExceeded: true,
+          violations: evaluation.violations,
+          evaluation,
+        });
+        return;
+      }
+
+      updatePayload.costApprovalStatus = 'Within Cost';
+      updatePayload.costApprovalReason = '';
+      updatePayload.costVarianceJson = '[]';
+      if (existingPo.status === 'Pending Cost Approval' && p.status === undefined) {
+        nextStatus = 'Requisition';
+        updatePayload.status = nextStatus;
       }
     }
 
@@ -6637,11 +6646,14 @@ app.post('/api/purchasing/:id/cost-approval', requireAuth, async (req: AuthReque
     const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
 
     const isApprove = decision === 'approve';
-    const nextStatus = isApprove
-      ? existing.status === 'Pending Cost Approval' || existing.status === 'Cost Rejected'
-        ? 'Approved'
-        : existing.status
-      : 'Cost Rejected';
+    if (isApprove) {
+      res.status(400).json({
+        error:
+          'Strict frozen-budget restriction is active: POs exceeding the frozen Budget Sheet cannot be approved. Reject this legacy PO, lower the PO rate/qty, or update & re-freeze the order Budget Sheet first.',
+      });
+      return;
+    }
+    const nextStatus = 'Cost Rejected';
 
     const [updated] = await db
       .update(purchaseOrders)
@@ -8807,6 +8819,15 @@ app.post('/api/costing/:id/revise', requireAuth, async (req: AuthRequest, res) =
         templateJson: orig.templateJson,
       })
       .returning();
+
+    if (created.orderId) {
+      await syncDraftBudgetFromCosting(
+        created.orderId,
+        created,
+        req.erpUser?.email ?? '',
+        true,
+      );
+    }
 
     await logActivity(
       req,

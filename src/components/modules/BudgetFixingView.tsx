@@ -18,6 +18,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
+import { fetchAttachmentAsBlob } from '../../lib/costing-uploads.ts';
 import { formatCurrency, formatNumber } from '../../lib/erp-constants.ts';
 import { exportToCsv } from '../../lib/export-utils.ts';
 import {
@@ -130,6 +131,8 @@ interface BudgetOverviewRow {
   buyerName: string;
   buyerPoNumber: string;
   styleNumber: string;
+  colour?: string;
+  availableColours?: string[];
   orderQty: number;
   currency: string;
   orderUnitPrice?: number;
@@ -1457,14 +1460,27 @@ export function BudgetFixingView({
                     </button>
                   )}
                   {selectedSheet?.techpackAttachmentId && (
-                    <a
-                      href={`/api/costing/attachments/${selectedSheet.techpackAttachmentId}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium bg-white/10 hover:bg-white/20 text-white"
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const blob = await fetchAttachmentAsBlob(selectedSheet.techpackAttachmentId!);
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = selectedSheet.techpackName || `costing-sheet-${selectedSheet.id}.pdf`;
+                          document.body.appendChild(a);
+                          a.click();
+                          a.remove();
+                          window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : 'Unable to download attached sheet.');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium bg-white/10 hover:bg-white/20 text-white cursor-pointer"
                     >
                       <FileDown className="w-3.5 h-3.5" /> View PDF
-                    </a>
+                    </button>
                   )}
                   {canModifyCosting && (
                     <button
@@ -1566,6 +1582,14 @@ export function BudgetFixingView({
                         </span>
                         <span className="text-slate-400">·</span>
                         <span className="font-medium text-slate-800">{selectedRow.styleNumber}</span>
+                        {(selectedRow.colour || (selectedRow.availableColours && selectedRow.availableColours.length > 0)) && (
+                          <>
+                            <span className="text-slate-400">·</span>
+                            <span className="px-1.5 py-0.5 rounded bg-slate-200/80 text-[#0F223D] text-[10px] font-semibold">
+                              Colour: {selectedRow.availableColours?.length ? selectedRow.availableColours.join(', ') : selectedRow.colour}
+                            </span>
+                          </>
+                        )}
                         <span className="text-slate-400">·</span>
                         <span>
                           Costing <strong>Rev v{sourceCostingMeta.versionNo}</strong> ({sourceCostingMeta.status})
@@ -2207,46 +2231,48 @@ export function BudgetFixingView({
                           <div className="px-3 py-2 bg-slate-200/80 border-b border-slate-300 text-xs font-bold text-[#0F223D]">
                             Fixed Budget Summary — Enforced on Purchase Orders
                           </div>
-                          <table className="w-full text-xs">
-                            <thead className="text-[10px] text-slate-500 border-b border-slate-200">
-                              <tr>
-                                <th className="px-3 py-1.5 text-left">Cost Section</th>
-                                <th className="px-2 py-1.5 text-right">Costing Ref</th>
-                                <th className="px-3 py-1.5 text-right">Fixed Budget</th>
-                                <th className="px-2 py-1.5 text-right">Diff</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-200/70 bg-white">
-                              {[
-                                { label: '1. Yarn & Fabric Process', ref: groupTotals.fabCombinedRef, fix: groupTotals.fabCombined },
-                                { label: '2. Trims, Labels & Packing', ref: groupTotals.refByGroup.Trims, fix: groupTotals.byGroup.Trims },
-                                { label: '3. CMT / Production', ref: groupTotals.refByGroup['CMT / Process'], fix: groupTotals.byGroup['CMT / Process'] },
-                                { label: '4. Print, Emb & Other', ref: groupTotals.printOtherRef, fix: groupTotals.printOtherTotal },
-                              ].map((s) => {
-                                const d = Number((s.fix - s.ref).toFixed(2));
-                                return (
-                                  <tr key={s.label}>
-                                    <td className="px-3 py-1.5 font-medium text-slate-700">{s.label}</td>
-                                    <td className="px-2 py-1.5 text-right font-mono text-slate-500">{formatCurrency(s.ref, 'INR')}</td>
-                                    <td className="px-3 py-1.5 text-right font-mono font-semibold text-[#0F223D]">{formatCurrency(s.fix, 'INR')}</td>
-                                    <td className={`px-2 py-1.5 text-right font-mono text-[11px] font-semibold ${s.ref <= 0 ? 'text-slate-400' : d > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                                      {s.ref > 0 ? `${d > 0 ? '+' : ''}${formatCurrency(d, 'INR')}` : '—'}
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                            <tfoot className="bg-[#0F223D] text-white font-bold">
-                              <tr>
-                                <td className="px-3 py-2">GRAND TOTAL (₹{(groupTotals.grandFixed / liveOrderQty).toFixed(2)} / pc)</td>
-                                <td className="px-2 py-2 text-right font-mono text-slate-300">{formatCurrency(groupTotals.grandCostingRef, 'INR')}</td>
-                                <td className="px-3 py-2 text-right font-mono text-teal-300">{formatCurrency(groupTotals.grandFixed, 'INR')}</td>
-                                <td className={`px-2 py-2 text-right font-mono text-[11px] ${groupTotals.diff > 0 ? 'text-rose-300' : 'text-emerald-300'}`}>
-                                  {groupTotals.grandCostingRef > 0 ? `${groupTotals.diff > 0 ? '+' : ''}${formatCurrency(groupTotals.diff, 'INR')}` : '—'}
-                                </td>
-                              </tr>
-                            </tfoot>
-                          </table>
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-xs">
+                              <thead className="text-[10px] text-slate-500 border-b border-slate-200">
+                                <tr>
+                                  <th className="px-3 py-1.5 text-left">Cost Section</th>
+                                  <th className="px-2 py-1.5 text-right">Costing Ref</th>
+                                  <th className="px-3 py-1.5 text-right">Fixed Budget</th>
+                                  <th className="px-2 py-1.5 text-right">Diff</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-200/70 bg-white">
+                                {[
+                                  { label: '1. Yarn & Fabric Process', ref: groupTotals.fabCombinedRef, fix: groupTotals.fabCombined },
+                                  { label: '2. Trims, Labels & Packing', ref: groupTotals.refByGroup.Trims, fix: groupTotals.byGroup.Trims },
+                                  { label: '3. CMT / Production', ref: groupTotals.refByGroup['CMT / Process'], fix: groupTotals.byGroup['CMT / Process'] },
+                                  { label: '4. Print, Emb & Other', ref: groupTotals.printOtherRef, fix: groupTotals.printOtherTotal },
+                                ].map((s) => {
+                                  const d = Number((s.fix - s.ref).toFixed(2));
+                                  return (
+                                    <tr key={s.label}>
+                                      <td className="px-3 py-1.5 font-medium text-slate-700">{s.label}</td>
+                                      <td className="px-2 py-1.5 text-right font-mono text-slate-500">{formatCurrency(s.ref, 'INR')}</td>
+                                      <td className="px-3 py-1.5 text-right font-mono font-semibold text-[#0F223D]">{formatCurrency(s.fix, 'INR')}</td>
+                                      <td className={`px-2 py-1.5 text-right font-mono text-[11px] font-semibold ${s.ref <= 0 ? 'text-slate-400' : d > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                        {s.ref > 0 ? `${d > 0 ? '+' : ''}${formatCurrency(d, 'INR')}` : '—'}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                              <tfoot className="bg-[#0F223D] text-white font-bold">
+                                <tr>
+                                  <td className="px-3 py-2">GRAND TOTAL (₹{(groupTotals.grandFixed / liveOrderQty).toFixed(2)} / pc)</td>
+                                  <td className="px-2 py-2 text-right font-mono text-slate-300">{formatCurrency(groupTotals.grandCostingRef, 'INR')}</td>
+                                  <td className="px-3 py-2 text-right font-mono text-teal-300">{formatCurrency(groupTotals.grandFixed, 'INR')}</td>
+                                  <td className={`px-2 py-2 text-right font-mono text-[11px] ${groupTotals.diff > 0 ? 'text-rose-300' : 'text-emerald-300'}`}>
+                                    {groupTotals.grandCostingRef > 0 ? `${groupTotals.diff > 0 ? '+' : ''}${formatCurrency(groupTotals.diff, 'INR')}` : '—'}
+                                  </td>
+                                </tr>
+                              </tfoot>
+                            </table>
+                          </div>
                         </div>
                       </div>
                     </div>
