@@ -1,14 +1,277 @@
 export interface PoLineItem {
+  orderStyle?: string;
   item: string;
   spec: string;
   colour: string;
+  size?: string;
   hsn: string;
   qty: number;
   unit: string;
   rate: number;
+  gstPct?: number;
   amount: number;
   costingLineKey?: string;
   costingLineLabel?: string;
+}
+
+export type PoGstMode = 'AUTO' | 'CGST_SGST' | 'IGST';
+
+export interface PoDocumentMeta {
+  poDate?: string;
+  documentTitle?: string;
+  deliveryToName?: string;
+  deliveryToAddress?: string;
+  gstMode?: PoGstMode;
+  autoRoundOff?: boolean;
+  roundOff?: number;
+  preparedByName?: string;
+  verifiedByName?: string;
+  authorisedByName?: string;
+  declarationText?: string;
+  qtyHeaderLabel?: string;
+}
+
+export const DEFAULT_PO_DECLARATION =
+  '1. The P.O No. is to mentioned compulsorily in all bills and related Correspondence\n' +
+  '2. Attach two copies of your invoice\n' +
+  '3. Goods received if found to be defective in quality should be replaced immediately\n' +
+  '4. Disputes will be Subject to Tirupur Jurisdiction';
+
+export const AYNGARAN_COMPANY_PROFILE = {
+  name: 'AYNGARAN APPARELS',
+  tagline: 'Mfrs & Exporters of Knitted Garments',
+  addressLine1: 'No:-291/2A, Nehru Street,',
+  addressLine2: '15,Velampalayam, TIRUPUR - 641 652',
+  phone: '95665 66888,95979 72471',
+  email: 'ayngaranapparels@gmail.com',
+  gstNo: '33AAWFA5978M1ZJ',
+  deliveryToName: 'AYNGARAN APPARELS',
+  deliveryToAddress: 'No.291/2A, Nehru Street, 15\nVelampalayam, Tirupur-641652',
+} as const;
+
+export const PO_DOCUMENT_TITLES = [
+  'ACCESSORY PURCHASE ORDER',
+  'CARTON BOX PURCHASE ORDER',
+  'FABRIC PURCHASE ORDER',
+  'TRIMS PURCHASE ORDER',
+  'PACKING MATERIAL PURCHASE ORDER',
+  'JOB WORK PURCHASE ORDER',
+  'PURCHASE ORDER',
+] as const;
+
+export const ACCESSORY_ITEM_PRESETS = [
+  { item: 'CARTON BOX-', unit: 'NOS', gstPct: 5, hsn: '4819', defaultSize: '58 x 40 x 38' },
+  { item: 'Main Brand Label (Damask Woven)', unit: 'NOS', gstPct: 18, hsn: '5807', defaultSize: '60 x 20 mm' },
+  { item: 'Size Label (Woven / Printed)', unit: 'NOS', gstPct: 18, hsn: '5807', defaultSize: 'S / M / L / XL / XXL' },
+  { item: 'Wash Care & Composition Label', unit: 'NOS', gstPct: 18, hsn: '5807', defaultSize: '30 x 70 mm' },
+  { item: 'Brand Hangtag', unit: 'NOS', gstPct: 18, hsn: '4821', defaultSize: '50 x 90 mm' },
+  { item: 'Price / MRP Tag', unit: 'NOS', gstPct: 18, hsn: '4821', defaultSize: '40 x 70 mm' },
+  { item: 'Tag Lock String / Seal Pin', unit: 'NOS', gstPct: 18, hsn: '5609', defaultSize: '7 inch' },
+  { item: 'Barcode / Carton Sticker', unit: 'NOS', gstPct: 18, hsn: '4821', defaultSize: '50 x 25 mm' },
+  { item: 'Individual Garment Polybag (Self-Seal)', unit: 'NOS', gstPct: 18, hsn: '3923', defaultSize: '10 x 14 in' },
+  { item: 'Sewing Thread (Spun Polyester)', unit: 'cones', gstPct: 12, hsn: '5508', defaultSize: '40/2 · 4000m' },
+  { item: 'Overlock / Flatlock Thread', unit: 'cones', gstPct: 12, hsn: '5508', defaultSize: '50/2 · 5000m' },
+  { item: 'Buttons (Resin / Horn)', unit: 'NOS', gstPct: 18, hsn: '9606', defaultSize: '18L' },
+  { item: 'Zipper (Nylon / Metal)', unit: 'NOS', gstPct: 18, hsn: '9607', defaultSize: 'Custom cm' },
+  { item: 'Metal Eyelets / Snap Fasteners', unit: 'NOS', gstPct: 18, hsn: '8308', defaultSize: 'Nickel-Free' },
+  { item: 'Knitted / Woven Elastic', unit: 'm', gstPct: 12, hsn: '5604', defaultSize: '38 mm' },
+  { item: 'Cotton Drawcord (Tipped)', unit: 'NOS', gstPct: 12, hsn: '5609', defaultSize: '130 cm' },
+  { item: 'Acid-Free Tissue Paper', unit: 'NOS', gstPct: 12, hsn: '4802', defaultSize: 'Standard' },
+  { item: 'Collar Insert / Butterfly / Clips', unit: 'NOS', gstPct: 18, hsn: '3926', defaultSize: 'Standard' },
+  { item: 'BOPP Packing Tape', unit: 'rolls', gstPct: 18, hsn: '3919', defaultSize: '72 mm x 65 m' },
+  { item: 'Silica Gel / Desiccant Pouch', unit: 'NOS', gstPct: 18, hsn: '2811', defaultSize: '2g' },
+] as const;
+
+export function getDefaultDocumentTitle(department?: string, category?: string): string {
+  const dept = String(department || '').trim().toLowerCase();
+  const cat = String(category || '').trim().toLowerCase();
+  if (cat.includes('carton') || dept === 'trims' || dept === 'packing' || cat.includes('accessor') || cat.includes('trim') || cat.includes('pack')) {
+    return 'ACCESSORY PURCHASE ORDER';
+  }
+  if (dept === 'fabric') return 'FABRIC PURCHASE ORDER';
+  if (dept === 'job work' || dept === 'printing' || dept === 'embroidery' || dept === 'washing') {
+    return 'JOB WORK PURCHASE ORDER';
+  }
+  return 'PURCHASE ORDER';
+}
+
+export function formatDateDdMmYyyy(input?: string | Date | null): string {
+  if (!input) return '';
+  if (input instanceof Date) {
+    if (Number.isNaN(input.getTime())) return '';
+    const d = String(input.getDate()).padStart(2, '0');
+    const m = String(input.getMonth() + 1).padStart(2, '0');
+    return `${d}-${m}-${input.getFullYear()}`;
+  }
+  const s = String(input).trim();
+  const isoDateMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (isoDateMatch) {
+    return `${isoDateMatch[3]}-${isoDateMatch[2]}-${isoDateMatch[1]}`;
+  }
+  if (/^\d{2}-\d{2}-\d{4}$/.test(s)) return s;
+  const dt = new Date(s);
+  if (Number.isNaN(dt.getTime())) return s;
+  const d = String(dt.getDate()).padStart(2, '0');
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  return `${d}-${m}-${dt.getFullYear()}`;
+}
+
+export function formatPrintedTimestamp(date = new Date()): string {
+  const d = String(date.getDate()).padStart(2, '0');
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const y = date.getFullYear();
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  const ss = String(date.getSeconds()).padStart(2, '0');
+  return `${d}-${m}-${y} ${hh}:${mm}:${ss}`;
+}
+
+const ONES_WORDS = [
+  '', 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE',
+  'TEN', 'ELEVEN', 'TWELVE', 'THIRTEEN', 'FOURTEEN', 'FIFTEEN', 'SIXTEEN',
+  'SEVENTEEN', 'EIGHTEEN', 'NINETEEN',
+];
+const TENS_WORDS = ['', '', 'TWENTY', 'THIRTY', 'FORTY', 'FIFTY', 'SIXTY', 'SEVENTY', 'EIGHTY', 'NINETY'];
+
+function twoDigitsToWords(n: number): string {
+  if (n === 0) return '';
+  if (n < 20) return ONES_WORDS[n];
+  const tens = Math.floor(n / 10);
+  const ones = n % 10;
+  return ones > 0 ? `${TENS_WORDS[tens]}-${ONES_WORDS[ones]}` : TENS_WORDS[tens];
+}
+
+function integerToIndianWords(num: number): string {
+  let n = Math.floor(Math.abs(num));
+  if (n === 0) return 'ZERO';
+  const parts: string[] = [];
+  const crore = Math.floor(n / 10000000);
+  if (crore > 0) {
+    parts.push(`${integerToIndianWords(crore)} ${crore === 1 ? 'CRORE' : 'CRORES'}`);
+    n %= 10000000;
+  }
+  const lakh = Math.floor(n / 100000);
+  if (lakh > 0) {
+    parts.push(`${twoDigitsToWords(lakh)} ${lakh === 1 ? 'LAKH' : 'LAKHS'}`);
+    n %= 100000;
+  }
+  const thousand = Math.floor(n / 1000);
+  if (thousand > 0) {
+    parts.push(`${twoDigitsToWords(thousand)} THOUSAND`);
+    n %= 1000;
+  }
+  const hundred = Math.floor(n / 100);
+  if (hundred > 0) {
+    parts.push(`${ONES_WORDS[hundred]} HUNDRED`);
+    n %= 100;
+  }
+  if (n > 0) {
+    parts.push(twoDigitsToWords(n));
+  }
+  return parts.join(' ').trim();
+}
+
+export function numberToIndianRupeesWords(amount: number, currency = 'INR'): string {
+  const safe = Number.isFinite(amount) ? Math.max(0, amount) : 0;
+  const rounded = Math.round(safe * 100) / 100;
+  const rupees = Math.floor(rounded);
+  const paise = Math.round((rounded - rupees) * 100);
+  const cur = String(currency || 'INR').toUpperCase();
+  if (cur !== 'INR') {
+    const whole = integerToIndianWords(rupees);
+    return paise > 0
+      ? `${cur}: ${whole} AND ${twoDigitsToWords(paise)} CENTS ONLY`
+      : `${cur}: ${whole} ONLY`;
+  }
+  const main = integerToIndianWords(rupees);
+  if (paise > 0) {
+    return `RUPEES: ${main} AND ${twoDigitsToWords(paise)} PAISE ONLY`;
+  }
+  return `RUPEES: ${main} ONLY`;
+}
+
+export function isInterStateSupplier(supplierGst?: string, gstMode?: PoGstMode): boolean {
+  if (gstMode === 'IGST') return true;
+  if (gstMode === 'CGST_SGST') return false;
+  const cleaned = String(supplierGst || '').trim().toUpperCase();
+  if (cleaned.length >= 2 && /^\d{2}/.test(cleaned)) {
+    return !cleaned.startsWith('33');
+  }
+  return false;
+}
+
+export function computeAccessoryPoTotals(params: {
+  items: PoLineItem[];
+  defaultTaxPct: number;
+  supplierGst?: string;
+  gstMode?: PoGstMode;
+  autoRoundOff?: boolean;
+  manualRoundOff?: number;
+  currency?: string;
+}) {
+  const {
+    items,
+    defaultTaxPct,
+    supplierGst,
+    gstMode = 'AUTO',
+    autoRoundOff = false,
+    manualRoundOff = 0,
+    currency = 'INR',
+  } = params;
+
+  let totalQty = 0;
+  let subtotal = 0;
+  let taxTotal = 0;
+
+  for (const row of items) {
+    const qty = Number(row.qty || 0);
+    const rate = Number(row.rate || 0);
+    const amt = Number((qty * rate).toFixed(2));
+    const rowGst = row.gstPct !== undefined && row.gstPct !== null && String(row.gstPct) !== ''
+      ? Number(row.gstPct)
+      : Number(defaultTaxPct ?? 0);
+    totalQty += qty;
+    subtotal += amt;
+    taxTotal += (amt * rowGst) / 100;
+  }
+
+  subtotal = Number(subtotal.toFixed(2));
+  taxTotal = Number(taxTotal.toFixed(2));
+  const isInterState = isInterStateSupplier(supplierGst, gstMode);
+  const cgstAmount = isInterState ? 0 : Number((taxTotal / 2).toFixed(2));
+  const sgstAmount = isInterState ? 0 : Number((taxTotal - cgstAmount).toFixed(2));
+  const igstAmount = isInterState ? taxTotal : 0;
+
+  const preRoundTotal = Number((subtotal + taxTotal).toFixed(2));
+  const roundOff = autoRoundOff
+    ? Number((Math.round(preRoundTotal) - preRoundTotal).toFixed(2))
+    : Number(Number(manualRoundOff || 0).toFixed(2));
+  const netAmount = Number((preRoundTotal + roundOff).toFixed(2));
+
+  return {
+    totalQty: Number(totalQty.toFixed(2)),
+    subtotal,
+    isInterState,
+    cgstAmount,
+    sgstAmount,
+    igstAmount,
+    taxTotal,
+    roundOff,
+    netAmount,
+    amountInWords: numberToIndianRupeesWords(netAmount, currency),
+  };
+}
+
+export function resolveQtyHeaderLabel(items: PoLineItem[], meta?: PoDocumentMeta): string {
+  if (meta?.qtyHeaderLabel?.trim()) return meta.qtyHeaderLabel.trim();
+  const nonEmptyUnits = Array.from(
+    new Set(items.map((it) => String(it.unit || '').trim()).filter(Boolean)),
+  );
+  if (nonEmptyUnits.length === 1) {
+    const u = nonEmptyUnits[0].toUpperCase();
+    return `Qty in ${u === 'PCS' ? 'NOS' : u}`;
+  }
+  return 'Qty in NOS';
 }
 
 export interface PoTemplate {
@@ -18,14 +281,60 @@ export interface PoTemplate {
   shortDesc: string;
   department: string;
   category: string;
+  documentTitle?: string;
   defaultTaxPct: number;
   defaultTerms: string;
   items: PoLineItem[];
 }
 
-export const PO_UNITS = ['kg', 'm', 'pcs', 'cones', 'rolls', 'gross', 'sets', 'cartons', 'packs'] as const;
+export const PO_UNITS = ['NOS', 'kg', 'm', 'pcs', 'cones', 'rolls', 'gross', 'sets', 'cartons', 'packs'] as const;
 
 export const PO_TEMPLATES: PoTemplate[] = [
+  // ================= OFFICIAL ACCESSORY PO TEMPLATES =================
+  {
+    id: 'acc-carton-box',
+    group: 'Packing',
+    name: 'Carton Box PO (Official Format)',
+    shortDesc: 'Matches your PO No. 2047 layout: Order/Style, Color, Size, Qty in NOS, Rate, GST %',
+    department: 'Packing',
+    category: 'Carton Box',
+    documentTitle: 'ACCESSORY PURCHASE ORDER',
+    defaultTaxPct: 5,
+    defaultTerms: DEFAULT_PO_DECLARATION,
+    items: [
+      { orderStyle: '', item: 'CARTON BOX-', spec: '', colour: '', size: '58 x 40 x 38', hsn: '4819', qty: 0, unit: 'NOS', rate: 0, gstPct: 5, amount: 0 },
+    ],
+  },
+  {
+    id: 'acc-all-master',
+    group: 'Trims',
+    name: 'All Accessories Master PO Template',
+    shortDesc: 'Pre-filled template with every accessory row ready to enter Order/Style, Color, Size, Qty, Rate & GST %',
+    department: 'Trims',
+    category: 'All Accessories',
+    documentTitle: 'ACCESSORY PURCHASE ORDER',
+    defaultTaxPct: 18,
+    defaultTerms: DEFAULT_PO_DECLARATION,
+    items: [
+      { orderStyle: '', item: 'CARTON BOX-', spec: '', colour: '', size: '58 x 40 x 38', hsn: '4819', qty: 0, unit: 'NOS', rate: 0, gstPct: 5, amount: 0 },
+      { orderStyle: '', item: 'Main Brand Label (Damask Woven)', spec: '', colour: '', size: '60 x 20 mm', hsn: '5807', qty: 0, unit: 'NOS', rate: 0, gstPct: 18, amount: 0 },
+      { orderStyle: '', item: 'Size Label (Woven / Printed)', spec: '', colour: '', size: 'S / M / L / XL / XXL', hsn: '5807', qty: 0, unit: 'NOS', rate: 0, gstPct: 18, amount: 0 },
+      { orderStyle: '', item: 'Wash Care & Composition Label', spec: '', colour: '', size: '30 x 70 mm', hsn: '5807', qty: 0, unit: 'NOS', rate: 0, gstPct: 18, amount: 0 },
+      { orderStyle: '', item: 'Brand Hangtag', spec: '', colour: '', size: '50 x 90 mm', hsn: '4821', qty: 0, unit: 'NOS', rate: 0, gstPct: 18, amount: 0 },
+      { orderStyle: '', item: 'Price / MRP Tag', spec: '', colour: '', size: '40 x 70 mm', hsn: '4821', qty: 0, unit: 'NOS', rate: 0, gstPct: 18, amount: 0 },
+      { orderStyle: '', item: 'Tag Lock String / Seal Pin', spec: '', colour: '', size: '7 inch', hsn: '5609', qty: 0, unit: 'NOS', rate: 0, gstPct: 18, amount: 0 },
+      { orderStyle: '', item: 'Barcode / Carton Sticker', spec: '', colour: '', size: '50 x 25 mm', hsn: '4821', qty: 0, unit: 'NOS', rate: 0, gstPct: 18, amount: 0 },
+      { orderStyle: '', item: 'Individual Garment Polybag (Self-Seal)', spec: '', colour: 'Clear', size: '10 x 14 in', hsn: '3923', qty: 0, unit: 'NOS', rate: 0, gstPct: 18, amount: 0 },
+      { orderStyle: '', item: 'Sewing Thread (Spun Polyester)', spec: '', colour: 'DTM', size: '40/2 · 4000m', hsn: '5508', qty: 0, unit: 'cones', rate: 0, gstPct: 12, amount: 0 },
+      { orderStyle: '', item: 'Overlock / Flatlock Thread', spec: '', colour: 'DTM', size: '50/2 · 5000m', hsn: '5508', qty: 0, unit: 'cones', rate: 0, gstPct: 12, amount: 0 },
+      { orderStyle: '', item: 'Buttons (Resin / Horn)', spec: '', colour: 'DTM', size: '18L', hsn: '9606', qty: 0, unit: 'NOS', rate: 0, gstPct: 18, amount: 0 },
+      { orderStyle: '', item: 'Zipper (Nylon / Metal)', spec: '', colour: 'DTM', size: 'Custom cm', hsn: '9607', qty: 0, unit: 'NOS', rate: 0, gstPct: 18, amount: 0 },
+      { orderStyle: '', item: 'Elastic (Knitted / Woven)', spec: '', colour: '', size: '38 mm', hsn: '5604', qty: 0, unit: 'm', rate: 0, gstPct: 12, amount: 0 },
+      { orderStyle: '', item: 'Cotton Drawcord (With Tipping)', spec: '', colour: 'DTM', size: '130 cm', hsn: '5609', qty: 0, unit: 'NOS', rate: 0, gstPct: 12, amount: 0 },
+      { orderStyle: '', item: 'Acid-Free Tissue Paper', spec: '', colour: 'White', size: 'Standard', hsn: '4802', qty: 0, unit: 'NOS', rate: 0, gstPct: 12, amount: 0 },
+      { orderStyle: '', item: 'BOPP Packing Tape', spec: '', colour: 'Transparent', size: '72 mm x 65 m', hsn: '3919', qty: 0, unit: 'rolls', rate: 0, gstPct: 18, amount: 0 },
+    ],
+  },
   // ================= FABRIC TEMPLATES =================
   {
     id: 'fab-single-jersey',

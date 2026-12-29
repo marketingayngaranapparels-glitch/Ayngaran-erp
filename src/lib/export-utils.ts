@@ -2,6 +2,17 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { renderPdfFirstPageToDataUrl } from './pdf-renderer.ts';
 import { computeCostingTemplate, CostingTemplateData } from './costing-template.ts';
+import {
+  AYNGARAN_COMPANY_PROFILE,
+  computeAccessoryPoTotals,
+  DEFAULT_PO_DECLARATION,
+  formatDateDdMmYyyy,
+  formatPrintedTimestamp,
+  getDefaultDocumentTitle,
+  resolveQtyHeaderLabel,
+  type PoDocumentMeta,
+  type PoLineItem,
+} from './po-templates.ts';
 
 const LOGO_URL = '/assets/aistudio/ayngaran_logo_1bf2023c.jpeg';
 let cachedLogoDataUrl: string | null | undefined = undefined;
@@ -223,10 +234,11 @@ export async function exportOrderSheetPdf(order: {
 
 export async function exportPurchaseOrderPdf(po: {
   poNumber: string;
-  prNumber: string;
+  prNumber?: string;
   department: string;
   category: string;
   orderNo: string;
+  buyerPoNumber?: string;
   styleNumber?: string;
   supplierName: string;
   supplierAddress?: string;
@@ -246,145 +258,301 @@ export async function exportPurchaseOrderPdf(po: {
   approvedBy?: string;
   notes?: string;
   createdAt?: string;
-  items: Array<{
-    item: string;
-    spec?: string;
-    colour?: string;
-    hsn?: string;
-    qty: number;
-    unit: string;
-    rate: number;
-    amount: number;
-  }>;
+  poMeta?: PoDocumentMeta;
+  items: PoLineItem[];
 }) {
-  const logoDataUrl = await loadCircularLogoDataUrl();
-  const doc = new jsPDF();
-  const pageWidth = doc.internal.pageSize.getWidth();
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth(); // 210mm
+  const pageHeight = doc.internal.pageSize.getHeight(); // 297mm
+  const marginX = 10;
+  const contentW = pageWidth - marginX * 2; // 190mm
+  const meta: PoDocumentMeta = po.poMeta ?? {};
+  const title = (meta.documentTitle || getDefaultDocumentTitle(po.department, po.category)).toUpperCase();
+  const poDateStr = formatDateDdMmYyyy(meta.poDate || po.createdAt || new Date()) || '';
+  const deliveryDateStr = formatDateDdMmYyyy(po.expectedDelivery) || '';
+  const deliveryToName = meta.deliveryToName || AYNGARAN_COMPANY_PROFILE.deliveryToName;
+  const deliveryToAddress = meta.deliveryToAddress || AYNGARAN_COMPANY_PROFILE.deliveryToAddress;
+  const declaration = meta.declarationText?.trim() || DEFAULT_PO_DECLARATION;
+  const qtyHeader = resolveQtyHeaderLabel(po.items, meta);
 
-  // Header band with logo
-  drawPdfHeader(
-    doc,
-    28,
-    'Tiruppur, Tamil Nadu, India · Export & Domestic Garment Manufacturing',
-    15,
-    logoDataUrl,
-  );
-  doc.setTextColor(255, 255, 255);
-  doc.setFontSize(11);
-  doc.text(`PURCHASE ORDER (${po.department.toUpperCase()})`, pageWidth - 14, 13, { align: 'right' });
-  doc.setFontSize(8.5);
-  doc.text(po.poNumber, pageWidth - 14, 20, { align: 'right' });
-
-  // Vendor & PO Meta block
-  autoTable(doc, {
-    startY: 34,
-    theme: 'grid',
-    styles: { fontSize: 8.5, cellPadding: 3, textColor: [15, 23, 42] },
-    columnStyles: {
-      0: { cellWidth: 96 },
-      1: { cellWidth: 86 },
-    },
-    head: [['VENDOR DETAILS', 'ORDER & DELIVERY DETAILS']],
-    headStyles: { fillColor: [241, 245, 249], textColor: [15, 34, 61], fontStyle: 'bold', fontSize: 8 },
-    body: [
-      [
-        [
-          po.supplierName,
-          [po.supplierAddress, po.supplierCity].filter(Boolean).join(', '),
-          po.supplierGst ? `GSTIN: ${po.supplierGst}` : '',
-          po.supplierContact ? `Attn: ${po.supplierContact}${po.supplierPhone ? ` (${po.supplierPhone})` : ''}` : '',
-          po.supplierEmail || '',
-        ]
-          .filter(Boolean)
-          .join('\n'),
-        [
-          `PO No: ${po.poNumber}  |  PR No: ${po.prNumber || '—'}`,
-          `Date: ${po.createdAt ? new Date(po.createdAt).toLocaleDateString('en-IN') : new Date().toLocaleDateString('en-IN')}`,
-          `Category: ${po.category} (${po.department})`,
-          `Order / Style: ${po.orderNo}${po.styleNumber ? ` · ${po.styleNumber}` : ''}`,
-          `Expected Delivery: ${po.expectedDelivery || 'TBD'}`,
-          `Payment Terms: ${po.supplierPaymentTerms || 'As agreed'}`,
-          `Status: ${po.status}`,
-        ].join('\n'),
-      ],
-    ],
+  const totals = computeAccessoryPoTotals({
+    items: po.items,
+    defaultTaxPct: po.taxPct,
+    supplierGst: po.supplierGst,
+    gstMode: meta.gstMode ?? 'AUTO',
+    autoRoundOff: Boolean(meta.autoRoundOff),
+    manualRoundOff: Number(meta.roundOff ?? 0),
+    currency: po.currency || 'INR',
   });
 
-  const metaEndY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 80;
+  // Centered bold underlined title above outer box
+  doc.setTextColor(0, 0, 0);
+  doc.setFont('times', 'bold');
+  doc.setFontSize(11.5);
+  const titleY = 12.5;
+  doc.text(title, pageWidth / 2, titleY, { align: 'center' });
+  const titleW = doc.getTextWidth(title);
+  doc.setLineWidth(0.35);
+  doc.line(pageWidth / 2 - titleW / 2, titleY + 0.8, pageWidth / 2 + titleW / 2, titleY + 0.8);
 
-  // Line items table
-  autoTable(doc, {
-    startY: metaEndY + 6,
-    head: [['#', 'Item Description & Specification', 'Colour / Shade', 'HSN', 'Qty', 'Unit', 'Rate', 'Amount']],
-    body: po.items.map((it, idx) => [
-      idx + 1,
-      it.spec ? `${it.item}\n${it.spec}` : it.item,
-      it.colour || '—',
-      it.hsn || '—',
-      Number(it.qty || 0).toLocaleString('en-IN'),
-      it.unit || 'pcs',
-      Number(it.rate || 0).toFixed(2),
-      Number(it.amount || (Number(it.qty || 0) * Number(it.rate || 0))).toLocaleString('en-IN', {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      }),
-    ]),
-    styles: { fontSize: 8, cellPadding: 2.5, valign: 'top' },
-    headStyles: { fillColor: [15, 34, 61], textColor: 255, fontSize: 8 },
-    columnStyles: {
-      0: { cellWidth: 8, halign: 'center' },
-      1: { cellWidth: 62 },
-      2: { cellWidth: 26 },
-      3: { cellWidth: 14, halign: 'center' },
-      4: { cellWidth: 16, halign: 'right' },
-      5: { cellWidth: 12, halign: 'center' },
-      6: { cellWidth: 19, halign: 'right' },
-      7: { cellWidth: 25, halign: 'right' },
-    },
-    alternateRowStyles: { fillColor: [248, 250, 252] },
+  const boxTop = 15.5;
+  const boxBottom = pageHeight - 17; // 280mm
+  doc.setDrawColor(0, 0, 0);
+  doc.setLineWidth(0.4);
+  doc.rect(marginX, boxTop, contentW, boxBottom - boxTop);
+
+  // Row 1: Company Header (left 112mm) | PO Meta (right 78mm)
+  const r1H = 31;
+  const r1SplitX = marginX + 112;
+  doc.setLineWidth(0.28);
+  doc.line(marginX, boxTop + r1H, marginX + contentW, boxTop + r1H);
+  doc.line(r1SplitX, boxTop, r1SplitX, boxTop + r1H);
+
+  doc.setFont('times', 'bold');
+  doc.setFontSize(17.5);
+  doc.text(AYNGARAN_COMPANY_PROFILE.name, marginX + 2.5, boxTop + 7.2);
+  doc.setFont('times', 'normal');
+  doc.setFontSize(9.2);
+  doc.text(`${AYNGARAN_COMPANY_PROFILE.tagline} ${AYNGARAN_COMPANY_PROFILE.addressLine1}`, marginX + 2.5, boxTop + 12.2);
+  doc.text(AYNGARAN_COMPANY_PROFILE.addressLine2, marginX + 2.5, boxTop + 16.5);
+  doc.text(`Phone No : ${AYNGARAN_COMPANY_PROFILE.phone}`, marginX + 2.5, boxTop + 20.8);
+  doc.text(`Mail Id : ${AYNGARAN_COMPANY_PROFILE.email}`, marginX + 2.5, boxTop + 25.0);
+  doc.setFont('times', 'bold');
+  doc.text(`GST No.: ${AYNGARAN_COMPANY_PROFILE.gstNo}`, marginX + 2.5, boxTop + 29.1);
+
+  doc.setFontSize(9.6);
+  doc.setFont('times', 'bold');
+  doc.text(`PO No.: ${po.poNumber || ''}`, r1SplitX + 3, boxTop + 7.5);
+  doc.text(`PO Date.: ${poDateStr}`, r1SplitX + 3, boxTop + 17.0);
+  doc.text(`Delivery Date.: ${deliveryDateStr}`, r1SplitX + 3, boxTop + 26.5);
+
+  // Row 2: To (Supplier, left 99mm) | Delivery To (right 91mm)
+  const r2Top = boxTop + r1H;
+  const r2H = 26;
+  const r2SplitX = marginX + 99;
+  doc.line(marginX, r2Top + r2H, marginX + contentW, r2Top + r2H);
+  doc.line(r2SplitX, r2Top, r2SplitX, r2Top + r2H);
+
+  doc.setFont('times', 'bold');
+  doc.setFontSize(9.3);
+  doc.text('To', marginX + 2.5, r2Top + 4.5);
+  doc.setFontSize(10.5);
+  doc.text((po.supplierName || '').toUpperCase(), marginX + 2.5, r2Top + 9.2, { maxWidth: 94 });
+  doc.setFont('times', 'normal');
+  doc.setFontSize(8.8);
+  const supAddr = [po.supplierAddress, po.supplierCity].filter(Boolean).join('\n');
+  if (supAddr) {
+    doc.text(supAddr, marginX + 2.5, r2Top + 13.6, { maxWidth: 94 });
+  }
+  doc.setFont('times', 'bold');
+  doc.setFontSize(9.0);
+  doc.text(`GST IN : ${po.supplierGst || ''}`, marginX + 2.5, r2Top + 24.0);
+
+  doc.setFont('times', 'bold');
+  doc.setFontSize(9.3);
+  doc.text('Delivery To', r2SplitX + 3, r2Top + 4.5);
+  doc.setFontSize(10.2);
+  doc.text(deliveryToName.toUpperCase(), r2SplitX + 3, r2Top + 9.2, { maxWidth: 85 });
+  doc.setFont('times', 'normal');
+  doc.setFontSize(9.0);
+  doc.text(deliveryToAddress, r2SplitX + 3, r2Top + 14.0, { maxWidth: 85 });
+
+  // Fixed footer heights
+  const declRowH = 42;
+  const wordsRowH = 24;
+  const totalRowH = 7;
+  const declTop = boxBottom - declRowH;
+  const wordsTop = declTop - wordsRowH;
+  const totalTop = wordsTop - totalRowH;
+
+  // Row 3: 9-Column Items Table with continuous vertical borders down to totalTop
+  const tableTop = r2Top + r2H;
+  const headerH = 6.8;
+  // Columns sum to 190mm
+  const colWidths = [9.5, 41.5, 34, 19, 17, 20.5, 15.5, 12, 21];
+  const colXs: number[] = [marginX];
+  for (let i = 0; i < colWidths.length; i += 1) {
+    colXs.push(colXs[i] + colWidths[i]);
+  }
+  const colHeaders = ['SNo', 'Order / Style', 'Item Description', 'Color', 'Size', qtyHeader, 'Rate', 'GST %', 'Amount'];
+
+  // Header divider line + vertical borders down through total row
+  doc.line(marginX, tableTop + headerH, marginX + contentW, tableTop + headerH);
+  for (let i = 1; i < colWidths.length; i += 1) {
+    doc.line(colXs[i], tableTop, colXs[i], totalTop + (i === 5 || i === 8 ? totalRowH : 0));
+  }
+  // Ensure vertical lines around Total qty and Total amount
+  doc.line(colXs[5], totalTop, colXs[5], totalTop + totalRowH);
+  doc.line(colXs[6], totalTop, colXs[6], totalTop + totalRowH);
+  doc.line(colXs[8], totalTop, colXs[8], totalTop + totalRowH);
+
+  doc.setFont('times', 'bold');
+  doc.setFontSize(8.7);
+  colHeaders.forEach((lbl, idx) => {
+    const rightAlign = idx >= 5;
+    if (rightAlign) {
+      doc.text(lbl, colXs[idx + 1] - 1.5, tableTop + 4.7, { align: 'right' });
+    } else {
+      doc.text(lbl, colXs[idx] + 1.5, tableTop + 4.7);
+    }
   });
 
-  const itemsEndY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 140;
+  // Render rows (auto-adds overflow page if extraordinarily long)
+  let cursorY = tableTop + headerH + 4.2;
+  doc.setFont('times', 'normal');
+  doc.setFontSize(8.7);
+  const lineH = 3.8;
 
-  // Totals box aligned right
-  autoTable(doc, {
-    startY: itemsEndY + 4,
-    margin: { left: pageWidth - 94 },
-    theme: 'plain',
-    styles: { fontSize: 9, cellPadding: 2 },
-    columnStyles: { 0: { cellWidth: 42 }, 1: { cellWidth: 38, halign: 'right', fontStyle: 'bold' } },
-    body: [
-      ['Subtotal', `${po.currency} ${Number(po.subtotal).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`],
-      [`GST (${po.taxPct}%)`, `${po.currency} ${Number(po.taxAmount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`],
-      ['Grand Total', `${po.currency} ${Number(po.totalAmount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`],
-    ],
+  po.items.forEach((it, idx) => {
+    const fallbackOrderStyle = [po.buyerPoNumber || (po.orderNo !== 'General' ? po.orderNo : ''), po.styleNumber]
+      .filter(Boolean)
+      .join(' - ');
+    const orderStyleText = (it.orderStyle ?? '').trim() || fallbackOrderStyle;
+    const itemDesc =
+      it.spec && it.spec.trim() && it.spec.trim() !== (it.size || '').trim()
+        ? `${it.item}\n${it.spec}`
+        : it.item;
+    const orderLines = doc.splitTextToSize(orderStyleText || '', colWidths[1] - 2.5);
+    const itemLines = doc.splitTextToSize(itemDesc || '', colWidths[2] - 2.5);
+    const colorLines = doc.splitTextToSize(it.colour || '', colWidths[3] - 2.5);
+    const sizeLines = doc.splitTextToSize(it.size || '', colWidths[4] - 2.5);
+    const maxLines = Math.max(1, orderLines.length, itemLines.length, colorLines.length, sizeLines.length);
+    const rowNeededH = maxLines * lineH + 2.2;
+
+    if (cursorY + rowNeededH > totalTop - 1.5) {
+      doc.addPage();
+      cursorY = 18;
+      doc.setFont('times', 'bold');
+      doc.text(`${title} (Contd.) — PO No.: ${po.poNumber}`, marginX, 12);
+      doc.setFont('times', 'normal');
+    }
+
+    const rowAmt = Number((Number(it.qty || 0) * Number(it.rate || 0)).toFixed(2));
+    const rowGst =
+      it.gstPct !== undefined && it.gstPct !== null && String(it.gstPct) !== ''
+        ? Number(it.gstPct)
+        : po.taxPct;
+
+    doc.text(String(idx + 1), colXs[0] + 1.5, cursorY);
+    if (orderLines.length) doc.text(orderLines, colXs[1] + 1.3, cursorY);
+    if (itemLines.length) doc.text(itemLines, colXs[2] + 1.3, cursorY);
+    if (colorLines.length) doc.text(colorLines, colXs[3] + 1.3, cursorY);
+    if (sizeLines.length) doc.text(sizeLines, colXs[4] + 1.3, cursorY);
+    if (Number(it.qty || 0) > 0) {
+      const qtyStr = Number.isInteger(Number(it.qty)) ? String(it.qty) : Number(it.qty).toFixed(2);
+      doc.text(qtyStr, colXs[6] - 1.5, cursorY, { align: 'right' });
+    }
+    if (Number(it.rate || 0) > 0) {
+      doc.text(Number(it.rate).toFixed(2), colXs[7] - 1.5, cursorY, { align: 'right' });
+    }
+    if (rowGst > 0) {
+      doc.text(String(rowGst), colXs[8] - 1.5, cursorY, { align: 'right' });
+    }
+    if (rowAmt > 0) {
+      doc.text(rowAmt.toFixed(2), colXs[9] - 1.5, cursorY, { align: 'right' });
+    }
+    cursorY += rowNeededH;
   });
 
-  const totalsEndY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? itemsEndY + 25;
-
-  // Terms & Conditions
-  if (po.notes) {
-    doc.setFontSize(8.5);
-    doc.setTextColor(15, 34, 61);
-    doc.text('Terms & Quality Conditions', 14, totalsEndY + 10);
-    doc.setFontSize(7.5);
-    doc.setTextColor(71, 85, 105);
-    doc.text(po.notes, 14, totalsEndY + 15, { maxWidth: pageWidth - 28 });
+  // Total row
+  doc.line(marginX, totalTop, marginX + contentW, totalTop);
+  doc.line(marginX, wordsTop, marginX + contentW, wordsTop);
+  doc.setFont('times', 'bold');
+  doc.setFontSize(9.1);
+  doc.text('Total :', colXs[5] - 3, totalTop + 4.8, { align: 'right' });
+  if (totals.totalQty > 0) {
+    const tqStr = Number.isInteger(totals.totalQty) ? String(totals.totalQty) : totals.totalQty.toFixed(2);
+    doc.text(tqStr, colXs[6] - 1.5, totalTop + 4.8, { align: 'right' });
+  }
+  if (totals.subtotal > 0) {
+    doc.text(totals.subtotal.toFixed(2), colXs[9] - 1.5, totalTop + 4.8, { align: 'right' });
   }
 
-  // Signature block at bottom
-  const sigY = Math.max(totalsEndY + 44, 252);
-  doc.setDrawColor(203, 213, 225);
-  doc.line(14, sigY, 64, sigY);
-  doc.line(80, sigY, 130, sigY);
-  doc.line(146, sigY, 196, sigY);
-  doc.setFontSize(8);
-  doc.setTextColor(71, 85, 105);
-  doc.text('Prepared By', 39, sigY + 5, { align: 'center' });
-  doc.text('Purchase Manager', 105, sigY + 5, { align: 'center' });
-  doc.text(po.approvedBy ? `Approved (${po.approvedBy})` : 'Authorized Signatory', 171, sigY + 5, { align: 'center' });
+  // Row 4: Amount in Words (left 118mm) | GST & Net Amount (right 72mm)
+  const wordsSplitX = marginX + 118;
+  doc.line(wordsSplitX, wordsTop, wordsSplitX, declTop);
+  doc.line(marginX, declTop, marginX + contentW, declTop);
 
-  doc.save(`${po.poNumber}_PurchaseOrder.pdf`);
+  doc.setFont('times', 'bold');
+  doc.setFontSize(9.2);
+  doc.text('Amount in Words', marginX + 2.5, wordsTop + 5.2);
+  doc.setFontSize(8.8);
+  if (totals.netAmount > 0) {
+    doc.text(totals.amountInWords, marginX + 2.5, wordsTop + 12.2, { maxWidth: 112 });
+  }
+
+  const taxRightX = marginX + contentW - 2.5;
+  const taxLabelX = wordsSplitX + 2.5;
+  const fmtComma = (v: number) =>
+    v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  doc.setFont('times', 'bold');
+  doc.setFontSize(9.2);
+  if (totals.isInterState) {
+    doc.text('IGST Amount :', taxLabelX, wordsTop + 7.2);
+    doc.text(fmtComma(totals.igstAmount), taxRightX, wordsTop + 7.2, { align: 'right' });
+  } else {
+    doc.text('CGST Amount :', taxLabelX, wordsTop + 5.8);
+    doc.text(fmtComma(totals.cgstAmount), taxRightX, wordsTop + 5.8, { align: 'right' });
+    doc.text('SGST Amount :', taxLabelX, wordsTop + 11.2);
+    doc.text(fmtComma(totals.sgstAmount), taxRightX, wordsTop + 11.2, { align: 'right' });
+  }
+  doc.text('Round Off :', taxLabelX, wordsTop + 16.4);
+  if (Math.abs(totals.roundOff) >= 0.005) {
+    doc.text(fmtComma(totals.roundOff), taxRightX, wordsTop + 16.4, { align: 'right' });
+  }
+  doc.line(wordsSplitX, wordsTop + 18.2, marginX + contentW, wordsTop + 18.2);
+  doc.setFontSize(10.0);
+  doc.text('Net Amount :', taxLabelX, wordsTop + 22.4);
+  if (totals.netAmount > 0) {
+    doc.text(totals.netAmount.toFixed(2), taxRightX, wordsTop + 22.4, { align: 'right' });
+  }
+
+  // Row 5: Declaration (left 78mm) | For AYNGARAN APPARELS + 3 Signatories (right 112mm)
+  const declSplitX = marginX + 78;
+  doc.line(declSplitX, declTop, declSplitX, boxBottom);
+
+  doc.setFont('times', 'bold');
+  doc.setFontSize(9.2);
+  doc.text('Declaration:', marginX + 2.5, declTop + 5.2);
+  const dW = doc.getTextWidth('Declaration:');
+  doc.line(marginX + 2.5, declTop + 5.8, marginX + 2.5 + dW, declTop + 5.8);
+
+  doc.setFont('times', 'normal');
+  doc.setFontSize(8.2);
+  const declLines = doc.splitTextToSize(declaration, 73);
+  doc.text(declLines, marginX + 2.5, declTop + 10.5, { lineHeightFactor: 1.28 });
+
+  doc.setFont('times', 'bold');
+  doc.setFontSize(10.2);
+  doc.text(`For ${AYNGARAN_COMPANY_PROFILE.name}`, marginX + contentW - 2.5, declTop + 6.2, { align: 'right' });
+
+  doc.setFont('times', 'normal');
+  doc.setFontSize(8.8);
+  const sigNameY = declTop + 17.5;
+  const sigLabelY = boxBottom - 3.5;
+  if (meta.preparedByName) {
+    doc.text(meta.preparedByName.toUpperCase(), declSplitX + 3, sigNameY);
+  }
+  if (meta.verifiedByName) {
+    doc.text(meta.verifiedByName.toUpperCase(), declSplitX + 56, sigNameY, { align: 'center' });
+  }
+  const authName = meta.authorisedByName || po.approvedBy || '';
+  if (authName) {
+    doc.text(authName.toUpperCase(), marginX + contentW - 3, sigNameY, { align: 'right' });
+  }
+  doc.setFont('times', 'bold');
+  doc.setFontSize(9.0);
+  doc.text('Prepared By', declSplitX + 3, sigLabelY);
+  doc.text('Verified By', declSplitX + 56, sigLabelY, { align: 'center' });
+  doc.text('Authorised Signatory', marginX + contentW - 3, sigLabelY, { align: 'right' });
+
+  // Printed timestamp below outer box
+  doc.setFont('times', 'normal');
+  doc.setFontSize(8.8);
+  doc.text(`Printed on : ${formatPrintedTimestamp()}`, marginX, boxBottom + 5.2);
+
+  doc.save(`${(po.poNumber || 'ACCESSORY_PO').replace(/[^a-zA-Z0-9_-]/g, '_')}_FinalPO.pdf`);
 }
 
 export async function exportCostingSheetPdf(sheet: {

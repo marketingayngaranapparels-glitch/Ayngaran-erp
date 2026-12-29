@@ -174,7 +174,7 @@ export function filterSuppliersByDepartment<T extends SupplierFilterable>(
     }
 
     if (dept === 'trims' || dept === 'accessories') {
-      return cat === 'trims';
+      return dept === 'accessories' ? cat === 'trims' || cat === 'packing' : cat === 'trims';
     }
 
     if (dept === 'packing' || dept === 'packing materials') {

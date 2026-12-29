@@ -15,6 +15,10 @@ import {
   XCircle,
   Lock,
   Sparkles,
+  Printer,
+  FileText,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import {
@@ -32,8 +36,22 @@ import {
   suggestCostingLineKey,
   type PoCostViolation,
 } from '../../lib/costing-po-mapping.ts';
-import { PO_TEMPLATES, PO_UNITS, type PoLineItem, type PoTemplate } from '../../lib/po-templates.ts';
+import {
+  ACCESSORY_ITEM_PRESETS,
+  AYNGARAN_COMPANY_PROFILE,
+  computeAccessoryPoTotals,
+  DEFAULT_PO_DECLARATION,
+  getDefaultDocumentTitle,
+  PO_DOCUMENT_TITLES,
+  PO_TEMPLATES,
+  PO_UNITS,
+  type PoDocumentMeta,
+  type PoGstMode,
+  type PoLineItem,
+  type PoTemplate,
+} from '../../lib/po-templates.ts';
 import { exportPurchaseOrderPdf } from '../../lib/export-utils.ts';
+import { AccessoryPoDocument, printAccessoryPoDocument, type PrintablePoData } from './AccessoryPoDocument.tsx';
 import { PoCostMappingPanel, type OrderBudgetApiResponse } from './PoCostMappingPanel.tsx';
 import { GrnPanel } from './GrnPanel.tsx';
 import {
@@ -91,6 +109,7 @@ interface PoRow {
   costApprovedBy?: string;
   costApprovedAt?: string;
   costVarianceJson?: string;
+  poMetaJson?: string;
   hasSavedCosting?: boolean;
   costingVersionNo?: number | null;
   costingSheetStatus?: string;
@@ -117,8 +136,24 @@ const GROUP_ICONS: Record<PoTemplate['group'], React.FC<{ className?: string }>>
   'Job Work': Palette,
 };
 
-function emptyRow(unit = 'kg'): PoLineItem {
-  return { item: '', spec: '', colour: '', hsn: '', qty: 0, unit, rate: 0, amount: 0 };
+function emptyRow(unit = 'NOS', gstPct = 5): PoLineItem {
+  return { orderStyle: '', item: '', spec: '', colour: '', size: '', hsn: '', qty: 0, unit, rate: 0, gstPct, amount: 0 };
+}
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+interface SupplierOption {
+  id: number;
+  companyName: string;
+  category: string;
+  subCategories?: string[];
+  isActive?: boolean;
+  address?: string;
+  city?: string;
+  gstNumber?: string;
+  phone?: string;
 }
 
 export function PurchasingView({
@@ -127,6 +162,7 @@ export function PurchasingView({
   canDelete,
   isAdmin = false,
   activeBuyerId = null,
+  currentUserName = '',
 }: {
   canCreate: boolean;
   canEdit: boolean;
@@ -134,9 +170,10 @@ export function PurchasingView({
   canDelete: boolean;
   isAdmin?: boolean;
   activeBuyerId?: number | null;
+  currentUserName?: string;
 }) {
   const [pos, setPos] = useState<PoRow[]>([]);
-  const [suppliers, setSuppliers] = useState<Array<{ id: number; companyName: string; category: string; subCategories?: string[]; isActive?: boolean }>>([]);
+  const [suppliers, setSuppliers] = useState<SupplierOption[]>([]);
   const [orders, setOrders] = useState<Array<{ id: number; buyerId?: number; buyerName?: string; buyerPoNumber?: string; orderNo: string; styleNumber: string; colour?: string }>>([]);
   const [inventory, setInventory] = useState<InventoryOption[]>([]);
 
@@ -145,6 +182,8 @@ export function PurchasingView({
   const [viewTab, setViewTab] = useState<'po' | 'grn'>('po');
   const [modalOpen, setModalOpen] = useState(false);
   const [previewPo, setPreviewPo] = useState<PoRow | null>(null);
+  const [draftPreviewData, setDraftPreviewData] = useState<PrintablePoData | null>(null);
+  const [showDocOptions, setShowDocOptions] = useState(false);
   const [editingPoId, setEditingPoId] = useState<number | null>(null);
   const [activeTemplateId, setActiveTemplateId] = useState<string>('');
   const [error, setError] = useState('');
@@ -162,19 +201,30 @@ export function PurchasingView({
   const [reviewBusy, setReviewBusy] = useState(false);
 
   const [form, setForm] = useState({
-    department: 'Fabric',
-    category: 'Raw Fabric',
+    poNumber: '',
+    poDate: todayIso(),
+    documentTitle: 'ACCESSORY PURCHASE ORDER',
+    department: 'Trims',
+    category: 'All Accessories',
     supplierId: '',
     orderId: '',
     currency: 'INR',
     taxPct: 5,
-    expectedDelivery: '',
+    expectedDelivery: todayIso(),
     status: 'Requisition',
     grnNumber: '',
     invoiceNumber: '',
-    notes: '',
+    notes: DEFAULT_PO_DECLARATION,
+    deliveryToName: AYNGARAN_COMPANY_PROFILE.deliveryToName as string,
+    deliveryToAddress: AYNGARAN_COMPANY_PROFILE.deliveryToAddress as string,
+    gstMode: 'AUTO' as PoGstMode,
+    autoRoundOff: false,
+    manualRoundOff: 0,
+    preparedByName: currentUserName,
+    verifiedByName: '',
+    authorisedByName: '',
   });
-  const [lineItems, setLineItems] = useState<PoLineItem[]>([emptyRow('kg')]);
+  const [lineItems, setLineItems] = useState<PoLineItem[]>([emptyRow('NOS', 5)]);
 
   async function load() {
     const [pRes, sRes, oRes, iRes] = await Promise.all([
@@ -233,14 +283,24 @@ export function PurchasingView({
     };
   }, [modalOpen, form.orderId, editingPoId]);
 
+  function getOrderStyleLabel(orderIdStr: string): string {
+    if (!orderIdStr) return '';
+    const ord = orders.find((o) => String(o.id) === orderIdStr);
+    if (!ord) return '';
+    return [ord.buyerPoNumber || ord.orderNo, ord.styleNumber].filter(Boolean).join(' - ');
+  }
+
   function applyTemplate(tpl: PoTemplate) {
     setActiveTemplateId(tpl.id);
     const deptSuppliers = filterSuppliersByDepartment(suppliers, tpl.department);
     const matchingSupplier = deptSuppliers[0] ?? null;
+    const defaultOrderStyle = getOrderStyleLabel(form.orderId);
+    const docTitle = tpl.documentTitle || getDefaultDocumentTitle(tpl.department, tpl.category);
     setForm((prev) => {
       const keepPrev = deptSuppliers.some((s) => String(s.id) === prev.supplierId);
       return {
         ...prev,
+        documentTitle: docTitle,
         department: tpl.department,
         category: tpl.category,
         taxPct: tpl.defaultTaxPct,
@@ -248,37 +308,105 @@ export function PurchasingView({
         supplierId: keepPrev ? prev.supplierId : matchingSupplier ? String(matchingSupplier.id) : '',
       };
     });
-    setLineItems(tpl.items.map((it) => ({ ...it })));
+    setLineItems(
+      tpl.items.map((it) => ({
+        ...it,
+        orderStyle: it.orderStyle || defaultOrderStyle,
+        size: it.size || '',
+        gstPct: it.gstPct ?? tpl.defaultTaxPct,
+      })),
+    );
   }
 
   function openNewWithTemplate(tpl?: PoTemplate) {
     setEditingPoId(null);
     setError('');
     setOrderBudget(null);
-    const defaultDept = tpl?.department ?? 'Fabric';
+    setShowDocOptions(false);
+    const defaultDept = tpl?.department ?? 'Trims';
+    const defaultCat = tpl?.category ?? 'All Accessories';
+    const docTitle = tpl?.documentTitle || getDefaultDocumentTitle(defaultDept, defaultCat);
     const matchingSupplier = filterSuppliersByDepartment(suppliers, defaultDept)[0] ?? null;
     const defaultOrder = activeBuyerId ? orders.find((o) => o.buyerId === activeBuyerId) : undefined;
+    const defaultOrderStyle = defaultOrder
+      ? [defaultOrder.buyerPoNumber || defaultOrder.orderNo, defaultOrder.styleNumber].filter(Boolean).join(' - ')
+      : '';
     setForm({
+      poNumber: '',
+      poDate: todayIso(),
+      documentTitle: docTitle,
       department: defaultDept,
-      category: tpl?.category ?? 'Raw Fabric',
+      category: defaultCat,
       supplierId: matchingSupplier ? String(matchingSupplier.id) : '',
       orderId: defaultOrder ? String(defaultOrder.id) : '',
       currency: 'INR',
       taxPct: tpl?.defaultTaxPct ?? 5,
-      expectedDelivery: '',
+      expectedDelivery: todayIso(),
       status: 'Requisition',
       grnNumber: '',
       invoiceNumber: '',
-      notes: tpl?.defaultTerms ?? '',
+      notes: tpl?.defaultTerms ?? DEFAULT_PO_DECLARATION,
+      deliveryToName: AYNGARAN_COMPANY_PROFILE.deliveryToName,
+      deliveryToAddress: AYNGARAN_COMPANY_PROFILE.deliveryToAddress,
+      gstMode: 'AUTO',
+      autoRoundOff: false,
+      manualRoundOff: 0,
+      preparedByName: currentUserName,
+      verifiedByName: '',
+      authorisedByName: '',
     });
     if (tpl) {
       setActiveTemplateId(tpl.id);
-      setLineItems(tpl.items.map((it) => ({ ...it })));
+      setLineItems(
+        tpl.items.map((it) => ({
+          ...it,
+          orderStyle: it.orderStyle || defaultOrderStyle,
+          size: it.size || '',
+          gstPct: it.gstPct ?? tpl.defaultTaxPct,
+        })),
+      );
     } else {
       setActiveTemplateId('');
-      setLineItems([emptyRow('kg')]);
+      setLineItems([emptyRow(defaultDept === 'Fabric' ? 'kg' : 'NOS', 5)]);
     }
     setModalOpen(true);
+  }
+
+  function openBlankAccessoryTemplatePreview() {
+    const masterTpl = PO_TEMPLATES.find((t) => t.id === 'acc-all-master');
+    setDraftPreviewData({
+      poNumber: '',
+      department: 'Trims',
+      category: 'All Accessories',
+      supplierName: '',
+      supplierAddress: '',
+      supplierCity: '',
+      supplierGst: '',
+      taxPct: 5,
+      currency: 'INR',
+      expectedDelivery: '',
+      createdAt: '',
+      items: (masterTpl?.items ?? []).slice(0, 12).map((it) => ({
+        ...it,
+        orderStyle: '',
+        colour: '',
+        size: it.size || '',
+        qty: 0,
+        rate: 0,
+        gstPct: it.gstPct ?? 5,
+        amount: 0,
+      })),
+      meta: {
+        poDate: '',
+        documentTitle: 'ACCESSORY PURCHASE ORDER',
+        deliveryToName: AYNGARAN_COMPANY_PROFILE.deliveryToName,
+        deliveryToAddress: AYNGARAN_COMPANY_PROFILE.deliveryToAddress,
+        gstMode: 'AUTO',
+        preparedByName: currentUserName,
+        declarationText: DEFAULT_PO_DECLARATION,
+        qtyHeaderLabel: 'Qty in NOS',
+      },
+    });
   }
 
   function openEditPo(po: PoRow, duplicate = false) {
@@ -286,7 +414,15 @@ export function PurchasingView({
     setActiveTemplateId('');
     setError('');
     setOrderBudget(null);
+    setShowDocOptions(false);
+    const meta = safeJsonParse<PoDocumentMeta>(po.poMetaJson, {});
+    const fallbackOrderStyle = [po.buyerPoNumber || (po.orderNo !== 'General' ? po.orderNo : ''), po.styleNumber]
+      .filter(Boolean)
+      .join(' - ');
     setForm({
+      poNumber: duplicate ? '' : po.poNumber || '',
+      poDate: duplicate ? todayIso() : meta.poDate || (po.createdAt ? String(po.createdAt).slice(0, 10) : todayIso()),
+      documentTitle: meta.documentTitle || getDefaultDocumentTitle(po.department, po.category),
       department: po.department,
       category: po.category,
       supplierId: String(po.supplierId),
@@ -297,24 +433,35 @@ export function PurchasingView({
       status: duplicate ? 'Requisition' : po.status,
       grnNumber: duplicate ? '' : po.grnNumber || '',
       invoiceNumber: duplicate ? '' : po.invoiceNumber || '',
-      notes: po.notes || '',
+      notes: po.notes || DEFAULT_PO_DECLARATION,
+      deliveryToName: meta.deliveryToName || AYNGARAN_COMPANY_PROFILE.deliveryToName,
+      deliveryToAddress: meta.deliveryToAddress || AYNGARAN_COMPANY_PROFILE.deliveryToAddress,
+      gstMode: meta.gstMode || 'AUTO',
+      autoRoundOff: Boolean(meta.autoRoundOff),
+      manualRoundOff: Number(meta.roundOff || 0),
+      preparedByName: meta.preparedByName || currentUserName,
+      verifiedByName: meta.verifiedByName || '',
+      authorisedByName: meta.authorisedByName || '',
     });
     const parsed = safeJsonParse<PoLineItem[]>(po.itemsJson, []);
     setLineItems(
       parsed.length > 0
         ? parsed.map((it) => ({
+            orderStyle: it.orderStyle || fallbackOrderStyle,
             item: it.item || '',
             spec: it.spec || '',
             colour: it.colour || '',
+            size: it.size || '',
             hsn: it.hsn || '',
             qty: Number(it.qty || 0),
-            unit: it.unit || 'pcs',
+            unit: it.unit || 'NOS',
             rate: Number(it.rate || 0),
+            gstPct: it.gstPct !== undefined && it.gstPct !== null ? Number(it.gstPct) : po.taxPct,
             amount: Number(it.amount || Number(it.qty || 0) * Number(it.rate || 0)),
             costingLineKey: it.costingLineKey || '',
             costingLineLabel: it.costingLineLabel || '',
           }))
-        : [emptyRow(po.department === 'Fabric' ? 'kg' : 'pcs')],
+        : [emptyRow(po.department === 'Fabric' ? 'kg' : 'NOS', po.taxPct)],
     );
     setModalOpen(true);
   }
@@ -374,21 +521,119 @@ export function PurchasingView({
     setLineItems((prev) => [
       ...prev,
       {
+        orderStyle: getOrderStyleLabel(form.orderId),
         item: `${found.itemName} (${found.itemCode})`,
         spec: specParts.join(' · '),
         colour: found.colour || '',
+        size: '',
         hsn: found.category === 'Raw Fabric' ? '6006' : '5807',
         qty: 0,
-        unit: found.unit || 'kg',
+        unit: found.unit || 'NOS',
         rate: found.unitRate || 0,
+        gstPct: form.taxPct,
         amount: 0,
       },
     ]);
   }
 
-  const subtotal = lineItems.reduce((s, r) => s + Number(r.qty || 0) * Number(r.rate || 0), 0);
-  const taxAmount = (subtotal * Number(form.taxPct || 0)) / 100;
-  const grandTotal = subtotal + taxAmount;
+  function addAccessoryPreset(itemName: string) {
+    const preset = ACCESSORY_ITEM_PRESETS.find((a) => a.item === itemName);
+    if (!preset) return;
+    setLineItems((prev) => [
+      ...prev,
+      {
+        orderStyle: getOrderStyleLabel(form.orderId),
+        item: preset.item,
+        spec: '',
+        colour: '',
+        size: preset.defaultSize,
+        hsn: preset.hsn,
+        qty: 0,
+        unit: preset.unit,
+        rate: 0,
+        gstPct: preset.gstPct,
+        amount: 0,
+      },
+    ]);
+  }
+
+  const selectedSupplier = suppliers.find((s) => String(s.id) === form.supplierId);
+  const liveTotals = computeAccessoryPoTotals({
+    items: lineItems,
+    defaultTaxPct: form.taxPct,
+    supplierGst: selectedSupplier?.gstNumber ?? '',
+    gstMode: form.gstMode,
+    autoRoundOff: form.autoRoundOff,
+    manualRoundOff: form.manualRoundOff,
+    currency: form.currency,
+  });
+  const subtotal = liveTotals.subtotal;
+  const taxAmount = liveTotals.taxTotal;
+  const grandTotal = liveTotals.netAmount;
+
+  function buildCurrentDraftPrintable(): PrintablePoData {
+    const ord = orders.find((o) => String(o.id) === form.orderId);
+    return {
+      poNumber: form.poNumber.trim() || 'DRAFT',
+      department: form.department,
+      category: form.category,
+      orderNo: ord?.orderNo || '',
+      buyerPoNumber: ord?.buyerPoNumber || '',
+      styleNumber: ord?.styleNumber || '',
+      orderColour: ord?.colour || '',
+      supplierName: selectedSupplier?.companyName || '',
+      supplierAddress: selectedSupplier?.address || '',
+      supplierCity: selectedSupplier?.city || '',
+      supplierGst: selectedSupplier?.gstNumber || '',
+      supplierPhone: selectedSupplier?.phone || '',
+      taxPct: form.taxPct,
+      currency: form.currency,
+      expectedDelivery: form.expectedDelivery,
+      createdAt: form.poDate,
+      items: lineItems.filter((it) => it.item.trim() !== '' || (it.orderStyle || '').trim() !== '' || Number(it.qty) > 0),
+      meta: {
+        poDate: form.poDate,
+        documentTitle: form.documentTitle,
+        deliveryToName: form.deliveryToName,
+        deliveryToAddress: form.deliveryToAddress,
+        gstMode: form.gstMode,
+        autoRoundOff: form.autoRoundOff,
+        roundOff: liveTotals.roundOff,
+        preparedByName: form.preparedByName,
+        verifiedByName: form.verifiedByName,
+        authorisedByName: form.authorisedByName,
+        declarationText: form.notes,
+      },
+    };
+  }
+
+  function toPrintableFromRow(po: PoRow): PrintablePoData {
+    const meta = safeJsonParse<PoDocumentMeta>(po.poMetaJson, {});
+    return {
+      poNumber: po.poNumber,
+      department: po.department,
+      category: po.category,
+      orderNo: po.orderNo,
+      buyerPoNumber: po.buyerPoNumber,
+      styleNumber: po.styleNumber,
+      orderColour: po.orderColour,
+      supplierName: po.supplierName,
+      supplierAddress: po.supplierAddress,
+      supplierCity: po.supplierCity,
+      supplierGst: po.supplierGst,
+      supplierPhone: po.supplierPhone,
+      taxPct: po.taxPct,
+      currency: po.currency,
+      expectedDelivery: po.expectedDelivery,
+      approvedBy: po.approvedBy,
+      createdAt: po.createdAt,
+      items: safeJsonParse<PoLineItem[]>(po.itemsJson, []),
+      meta: {
+        ...meta,
+        declarationText: meta.declarationText || po.notes || DEFAULT_PO_DECLARATION,
+      },
+    };
+  }
 
   const liveEvaluation =
     form.orderId && orderBudget?.hasFixedCost && orderBudget.lineCaps
@@ -436,6 +681,7 @@ export function PurchasingView({
       return;
     }
     const payload = {
+      poNumber: form.poNumber.trim() || undefined,
       department: form.department,
       category: form.category,
       supplierId: Number(form.supplierId),
@@ -447,10 +693,29 @@ export function PurchasingView({
       grnNumber: form.grnNumber,
       invoiceNumber: form.invoiceNumber,
       notes: form.notes,
+      poMeta: {
+        poDate: form.poDate,
+        documentTitle: form.documentTitle,
+        deliveryToName: form.deliveryToName,
+        deliveryToAddress: form.deliveryToAddress,
+        gstMode: form.gstMode,
+        autoRoundOff: form.autoRoundOff,
+        roundOff: liveTotals.roundOff,
+        preparedByName: form.preparedByName,
+        verifiedByName: form.verifiedByName,
+        authorisedByName: form.authorisedByName,
+        declarationText: form.notes,
+      },
       items: validItems.map((it) => ({
         ...it,
+        orderStyle: String(it.orderStyle || '').trim(),
+        size: String(it.size || '').trim(),
         qty: Number(it.qty || 0),
         rate: Number(it.rate || 0),
+        gstPct:
+          it.gstPct !== undefined && it.gstPct !== null && String(it.gstPct) !== ''
+            ? Number(it.gstPct)
+            : Number(form.taxPct),
         amount: Number((Number(it.qty || 0) * Number(it.rate || 0)).toFixed(2)),
       })),
     };
@@ -534,9 +799,42 @@ export function PurchasingView({
   }
 
   function downloadPoPdf(po: PoRow) {
-    exportPurchaseOrderPdf({
+    const meta = safeJsonParse<PoDocumentMeta>(po.poMetaJson, {});
+    void exportPurchaseOrderPdf({
       ...po,
+      poMeta: {
+        ...meta,
+        declarationText: meta.declarationText || po.notes || DEFAULT_PO_DECLARATION,
+      },
       items: safeJsonParse<PoLineItem[]>(po.itemsJson, []),
+    });
+  }
+
+  function downloadPrintablePdf(p: PrintablePoData) {
+    void exportPurchaseOrderPdf({
+      poNumber: p.poNumber || 'ACCESSORY_PO_TEMPLATE',
+      department: p.department || 'Trims',
+      category: p.category || 'All Accessories',
+      orderNo: p.orderNo || 'General',
+      buyerPoNumber: p.buyerPoNumber,
+      styleNumber: p.styleNumber,
+      supplierName: p.supplierName,
+      supplierAddress: p.supplierAddress,
+      supplierCity: p.supplierCity,
+      supplierGst: p.supplierGst,
+      supplierPhone: p.supplierPhone,
+      subtotal: 0,
+      taxPct: p.taxPct,
+      taxAmount: 0,
+      totalAmount: 0,
+      currency: p.currency || 'INR',
+      status: 'Template',
+      expectedDelivery: p.expectedDelivery || '',
+      approvedBy: p.approvedBy,
+      notes: p.meta?.declarationText || DEFAULT_PO_DECLARATION,
+      createdAt: p.createdAt,
+      poMeta: p.meta,
+      items: p.items,
     });
   }
 
@@ -557,10 +855,34 @@ export function PurchasingView({
         title="Purchase Orders & GRN Inward"
         subtitle="Create multi-line Purchase Orders linked to fixed order costing, record Goods Receipt Notes (GRN), inspect material, and post accepted stock."
         actions={
-          viewTab === 'po' && canCreate ? (
-            <button type="button" onClick={() => openNewWithTemplate()} className={btnPrimary}>
-              <Plus className="w-3.5 h-3.5" /> Blank PO
-            </button>
+          viewTab === 'po' ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openBlankAccessoryTemplatePreview()}
+                className={btnSecondary}
+                title="View, print, or download blank official Accessory PO template before entering details"
+              >
+                <FileText className="w-3.5 h-3.5" /> Blank Template
+              </button>
+              {canCreate && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const masterTpl = PO_TEMPLATES.find((t) => t.id === 'acc-all-master');
+                      openNewWithTemplate(masterTpl);
+                    }}
+                    className={btnTeal}
+                  >
+                    <Plus className="w-3.5 h-3.5" /> All Accessories PO
+                  </button>
+                  <button type="button" onClick={() => openNewWithTemplate()} className={btnPrimary}>
+                    <Plus className="w-3.5 h-3.5" /> Blank PO
+                  </button>
+                </>
+              )}
+            </div>
           ) : undefined
         }
       />
@@ -968,6 +1290,41 @@ export function PurchasingView({
 
           {/* Header Fields */}
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <FormField label="PO Number (optional manual)">
+              <input
+                className={`${inputClass} font-mono`}
+                placeholder="e.g. 2047 (auto if blank)"
+                value={form.poNumber}
+                onChange={(e) => setForm({ ...form, poNumber: e.target.value })}
+              />
+            </FormField>
+            <FormField label="PO Date">
+              <input
+                type="date"
+                className={inputClass}
+                value={form.poDate}
+                onChange={(e) => setForm({ ...form, poDate: e.target.value })}
+              />
+            </FormField>
+            <FormField label="Delivery Date">
+              <input
+                type="date"
+                className={inputClass}
+                value={form.expectedDelivery}
+                onChange={(e) => setForm({ ...form, expectedDelivery: e.target.value })}
+              />
+            </FormField>
+            <FormField label="Final PO Heading">
+              <select
+                className={selectClass}
+                value={form.documentTitle}
+                onChange={(e) => setForm({ ...form, documentTitle: e.target.value })}
+              >
+                {PO_DOCUMENT_TITLES.map((t) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
+            </FormField>
             <FormField label="Department / Category" required>
               <select
                 className={selectClass}
@@ -980,7 +1337,12 @@ export function PurchasingView({
                     : nextMatches.length === 1
                       ? String(nextMatches[0].id)
                       : '';
-                  setForm({ ...form, department: nextDept, supplierId: keepId });
+                  setForm({
+                    ...form,
+                    department: nextDept,
+                    supplierId: keepId,
+                    documentTitle: getDefaultDocumentTitle(nextDept, form.category),
+                  });
                 }}
               >
                 {PO_DEPARTMENTS.map((d) => (
@@ -1022,8 +1384,21 @@ export function PurchasingView({
               </select>
             </FormField>
             <FormField label="Linked Order (Buyer · PO · Style · Colour)">
-              <select className={selectClass} value={form.orderId} onChange={(e) => setForm({ ...form, orderId: e.target.value })}>
-                {!activeBuyerId && <option value="">General Stock</option>}
+              <select
+                className={selectClass}
+                value={form.orderId}
+                onChange={(e) => {
+                  const nextOrderId = e.target.value;
+                  setForm({ ...form, orderId: nextOrderId });
+                  const nextLabel = getOrderStyleLabel(nextOrderId);
+                  if (nextLabel) {
+                    setLineItems((rows) =>
+                      rows.map((r) => (r.orderStyle?.trim() ? r : { ...r, orderStyle: nextLabel })),
+                    );
+                  }
+                }}
+              >
+                {!activeBuyerId && <option value="">General / Multi-Order</option>}
                 {scopedOrders.map((o) => (
                   <option key={o.id} value={o.id}>
                     {[o.orderNo, o.buyerName, o.buyerPoNumber ? `PO ${o.buyerPoNumber}` : '', o.styleNumber, o.colour].filter(Boolean).join(' · ')}
@@ -1039,17 +1414,106 @@ export function PurchasingView({
                 {PURCHASE_STATUSES.map((s) => <option key={s}>{s}</option>)}
               </select>
             </FormField>
-            <FormField label="Expected Delivery">
-              <input type="date" className={inputClass} value={form.expectedDelivery} onChange={(e) => setForm({ ...form, expectedDelivery: e.target.value })} />
+            <FormField label="Default GST %">
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                className={inputClass}
+                value={form.taxPct}
+                onChange={(e) => setForm({ ...form, taxPct: Number(e.target.value) })}
+              />
+            </FormField>
+            <FormField label="GST Format">
+              <select
+                className={selectClass}
+                value={form.gstMode}
+                onChange={(e) => setForm({ ...form, gstMode: e.target.value as PoGstMode })}
+              >
+                <option value="AUTO">Auto (TN: CGST+SGST / Else: IGST)</option>
+                <option value="CGST_SGST">CGST + SGST</option>
+                <option value="IGST">IGST</option>
+              </select>
             </FormField>
             <FormField label="Currency">
               <select className={selectClass} value={form.currency} onChange={(e) => setForm({ ...form, currency: e.target.value })}>
                 {CURRENCIES.map((c) => <option key={c}>{c}</option>)}
               </select>
             </FormField>
-            <FormField label="GST Tax %">
-              <input type="number" step="0.5" min="0" className={inputClass} value={form.taxPct} onChange={(e) => setForm({ ...form, taxPct: Number(e.target.value) })} />
-            </FormField>
+          </div>
+
+          {/* Collapsible Delivery To & Signatories Options */}
+          <div className="border border-slate-200 rounded-md bg-slate-50/70">
+            <button
+              type="button"
+              onClick={() => setShowDocOptions((v) => !v)}
+              className="w-full px-3.5 py-2 flex items-center justify-between text-xs font-semibold text-[#0F223D] cursor-pointer"
+            >
+              <span>Delivery To Address &amp; Signatories (Prepared By / Verified By / Authorised)</span>
+              {showDocOptions ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
+            {showDocOptions && (
+              <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-200 grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                <FormField label="Delivery To Name">
+                  <input
+                    className={inputClass}
+                    value={form.deliveryToName}
+                    onChange={(e) => setForm({ ...form, deliveryToName: e.target.value })}
+                  />
+                </FormField>
+                <FormField label="Delivery To Address">
+                  <textarea
+                    rows={2}
+                    className={`${textareaClass} text-xs`}
+                    value={form.deliveryToAddress}
+                    onChange={(e) => setForm({ ...form, deliveryToAddress: e.target.value })}
+                  />
+                </FormField>
+                <div className="space-y-2">
+                  <label className="flex items-center gap-2 text-xs text-slate-700 pt-1">
+                    <input
+                      type="checkbox"
+                      checked={form.autoRoundOff}
+                      onChange={(e) => setForm({ ...form, autoRoundOff: e.target.checked })}
+                    />
+                    Auto round off Net Amount to nearest rupee
+                  </label>
+                  {!form.autoRoundOff && (
+                    <FormField label="Manual Round Off">
+                      <input
+                        type="number"
+                        step="0.01"
+                        className={inputClass}
+                        value={form.manualRoundOff}
+                        onChange={(e) => setForm({ ...form, manualRoundOff: Number(e.target.value) })}
+                      />
+                    </FormField>
+                  )}
+                </div>
+                <FormField label="Prepared By (Printed Name)">
+                  <input
+                    className={inputClass}
+                    placeholder="e.g. PONMANI"
+                    value={form.preparedByName}
+                    onChange={(e) => setForm({ ...form, preparedByName: e.target.value })}
+                  />
+                </FormField>
+                <FormField label="Verified By (Optional)">
+                  <input
+                    className={inputClass}
+                    value={form.verifiedByName}
+                    onChange={(e) => setForm({ ...form, verifiedByName: e.target.value })}
+                  />
+                </FormField>
+                <FormField label="Authorised Signatory (Optional)">
+                  <input
+                    className={inputClass}
+                    value={form.authorisedByName}
+                    onChange={(e) => setForm({ ...form, authorisedByName: e.target.value })}
+                  />
+                </FormField>
+              </div>
+            )}
           </div>
 
           {/* Live Order-Specific Fixed & Frozen Budget Mapping Panel */}
@@ -1129,6 +1593,21 @@ export function PurchasingView({
                     <Sparkles className="w-3 h-3" /> Load Costing Lines
                   </button>
                 )}
+                <select
+                  defaultValue=""
+                  onChange={(e) => {
+                    addAccessoryPreset(e.target.value);
+                    e.target.value = '';
+                  }}
+                  className={`${selectClass} w-48 h-8 text-xs`}
+                >
+                  <option value="">+ Add accessory item</option>
+                  {ACCESSORY_ITEM_PRESETS.map((acc) => (
+                    <option key={acc.item} value={acc.item}>
+                      {acc.item} ({acc.gstPct}% GST)
+                    </option>
+                  ))}
+                </select>
                 {inventory.length > 0 && (
                   <select
                     defaultValue=""
@@ -1136,7 +1615,7 @@ export function PurchasingView({
                       addFromInventory(e.target.value);
                       e.target.value = '';
                     }}
-                    className={`${selectClass} w-52 h-8 text-xs`}
+                    className={`${selectClass} w-48 h-8 text-xs`}
                   >
                     <option value="">+ Pull from stock master</option>
                     {inventory.map((inv) => (
@@ -1148,7 +1627,15 @@ export function PurchasingView({
                 )}
                 <button
                   type="button"
-                  onClick={() => setLineItems((prev) => [...prev, emptyRow(form.department === 'Fabric' ? 'kg' : 'pcs')])}
+                  onClick={() =>
+                    setLineItems((prev) => [
+                      ...prev,
+                      {
+                        ...emptyRow(form.department === 'Fabric' ? 'kg' : 'NOS', form.taxPct),
+                        orderStyle: getOrderStyleLabel(form.orderId),
+                      },
+                    ])
+                  }
                   className={btnSecondary}
                 >
                   <Plus className="w-3.5 h-3.5" /> Add row
@@ -1157,20 +1644,22 @@ export function PurchasingView({
             </div>
 
             <div className="border border-slate-200 rounded-md overflow-x-auto">
-              <table className="w-full text-xs min-w-[920px]">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-medium">
+              <table className="w-full text-xs min-w-[1060px]">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                   <tr>
-                    <th className="px-2 py-2 text-left w-[18%]">Item Description</th>
+                    <th className="px-2 py-2 text-center w-[4%]">SNo</th>
+                    <th className="px-2 py-2 text-left w-[17%]">Order / Style</th>
+                    <th className="px-2 py-2 text-left w-[16%]">Item Description</th>
                     {orderBudget?.hasFixedCost && (
-                      <th className="px-2 py-2 text-left w-[18%]">Map to Costing Line</th>
+                      <th className="px-2 py-2 text-left w-[14%]">Map to Costing Line</th>
                     )}
-                    <th className="px-2 py-2 text-left w-[14%]">Spec (GSM/Size)</th>
-                    <th className="px-2 py-2 text-left w-[10%]">Colour</th>
-                    <th className="px-2 py-2 text-left w-[6%]">HSN</th>
-                    <th className="px-2 py-2 text-right w-[8%]">Qty</th>
-                    <th className="px-2 py-2 text-left w-[8%]">Unit</th>
-                    <th className="px-2 py-2 text-right w-[8%]">Rate</th>
-                    <th className="px-2 py-2 text-right w-[9%]">Amount</th>
+                    <th className="px-2 py-2 text-left w-[9%]">Color</th>
+                    <th className="px-2 py-2 text-left w-[10%]">Size</th>
+                    <th className="px-2 py-2 text-right w-[7%]">Qty</th>
+                    <th className="px-2 py-2 text-left w-[6%]">Unit</th>
+                    <th className="px-2 py-2 text-right w-[7%]">Rate</th>
+                    <th className="px-2 py-2 text-right w-[6%]">GST %</th>
+                    <th className="px-2 py-2 text-right w-[8%]">Amount</th>
                     <th className="px-1 py-2 w-8"></th>
                   </tr>
                 </thead>
@@ -1180,16 +1669,36 @@ export function PurchasingView({
                     const rowOver = Boolean(lineEval && (lineEval.rateExceeded || lineEval.budgetExceeded));
                     return (
                       <tr key={idx} className={rowOver ? 'bg-rose-50/70' : ''}>
-                        <td className="p-1.5">
+                        <td className="px-1.5 py-2 text-center font-mono text-slate-500 align-top">
+                          {idx + 1}
+                        </td>
+                        <td className="p-1.5 align-top">
+                          <textarea
+                            rows={2}
+                            className={`${textareaClass} text-[11px] leading-tight py-1 min-h-[40px]`}
+                            placeholder="e.g. 11545817/11620363&#10;E-COM - 761LU"
+                            value={row.orderStyle || ''}
+                            onChange={(e) => updateRow(idx, { orderStyle: e.target.value })}
+                          />
+                        </td>
+                        <td className="p-1.5 align-top">
                           <input
                             className={`${inputClass} h-8 text-xs`}
-                            placeholder="e.g. Dyeing / Poly / WCL"
+                            placeholder="e.g. CARTON BOX-"
                             value={row.item}
                             onChange={(e) => updateRow(idx, { item: e.target.value })}
                           />
+                          {row.spec && (
+                            <input
+                              className={`${inputClass} h-6 mt-1 text-[10px] text-slate-600`}
+                              placeholder="Extra spec (optional)"
+                              value={row.spec}
+                              onChange={(e) => updateRow(idx, { spec: e.target.value })}
+                            />
+                          )}
                         </td>
                         {orderBudget?.hasFixedCost && (
-                          <td className="p-1.5">
+                          <td className="p-1.5 align-top">
                             <select
                               className={`${selectClass} h-8 text-[11px] px-1.5 ${
                                 rowOver ? 'border-rose-400 bg-rose-50 text-rose-900' : ''
@@ -1217,32 +1726,24 @@ export function PurchasingView({
                             )}
                           </td>
                         )}
-                        <td className="p-1.5">
-                          <input
-                            className={`${inputClass} h-8 text-xs`}
-                            placeholder="180 GSM / 60x20 mm"
-                            value={row.spec}
-                            onChange={(e) => updateRow(idx, { spec: e.target.value })}
-                          />
-                        </td>
-                        <td className="p-1.5">
+                        <td className="p-1.5 align-top">
                           <input
                             list="po-order-colours"
                             className={`${inputClass} h-8 text-xs`}
-                            placeholder={orderBudget?.colour || 'DTM / Navy'}
+                            placeholder={orderBudget?.colour || 'Color'}
                             value={row.colour}
                             onChange={(e) => updateRow(idx, { colour: e.target.value })}
                           />
                         </td>
-                        <td className="p-1.5">
+                        <td className="p-1.5 align-top">
                           <input
-                            className={`${inputClass} h-8 text-xs font-mono`}
-                            placeholder="6006"
-                            value={row.hsn}
-                            onChange={(e) => updateRow(idx, { hsn: e.target.value })}
+                            className={`${inputClass} h-8 text-xs`}
+                            placeholder="58 x 40 x 38"
+                            value={row.size || ''}
+                            onChange={(e) => updateRow(idx, { size: e.target.value })}
                           />
                         </td>
-                        <td className="p-1.5">
+                        <td className="p-1.5 align-top">
                           <input
                             type="number"
                             step="0.01"
@@ -1252,16 +1753,16 @@ export function PurchasingView({
                             onChange={(e) => updateRow(idx, { qty: Number(e.target.value) })}
                           />
                         </td>
-                        <td className="p-1.5">
+                        <td className="p-1.5 align-top">
                           <select
-                            className={`${selectClass} h-8 text-xs px-1.5`}
+                            className={`${selectClass} h-8 text-xs px-1`}
                             value={row.unit}
                             onChange={(e) => updateRow(idx, { unit: e.target.value })}
                           >
                             {PO_UNITS.map((u) => <option key={u}>{u}</option>)}
                           </select>
                         </td>
-                        <td className="p-1.5">
+                        <td className="p-1.5 align-top">
                           <input
                             type="number"
                             step="0.01"
@@ -1273,10 +1774,21 @@ export function PurchasingView({
                             onChange={(e) => updateRow(idx, { rate: Number(e.target.value) })}
                           />
                         </td>
-                        <td className={`p-2 text-right font-mono font-semibold whitespace-nowrap ${rowOver ? 'text-rose-700' : 'text-[#0F223D]'}`}>
+                        <td className="p-1.5 align-top">
+                          <input
+                            type="number"
+                            step="0.5"
+                            min="0"
+                            max="28"
+                            className={`${inputClass} h-8 text-xs text-right font-mono`}
+                            value={row.gstPct ?? form.taxPct}
+                            onChange={(e) => updateRow(idx, { gstPct: Number(e.target.value) })}
+                          />
+                        </td>
+                        <td className={`p-2 text-right font-mono font-semibold whitespace-nowrap align-top ${rowOver ? 'text-rose-700' : 'text-[#0F223D]'}`}>
                           {formatNumber(Number(row.qty || 0) * Number(row.rate || 0), 2)}
                         </td>
-                        <td className="p-1 text-center">
+                        <td className="p-1 text-center align-top">
                           <button
                             type="button"
                             onClick={() => setLineItems((prev) => prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev)}
@@ -1301,9 +1813,9 @@ export function PurchasingView({
             </div>
           </div>
 
-          {/* Totals + Tracking */}
+          {/* Totals + Declaration */}
           <div className="grid md:grid-cols-12 gap-4 items-start">
-            <div className="md:col-span-8 space-y-3">
+            <div className="md:col-span-7 space-y-3">
               {editingPoId && (
                 <div className="grid sm:grid-cols-2 gap-3">
                   <FormField label="GRN Number">
@@ -1314,27 +1826,58 @@ export function PurchasingView({
                   </FormField>
                 </div>
               )}
-              <FormField label="Terms & Quality Conditions (printed on PO PDF)">
+              <FormField label="Declaration (printed at bottom-left of Final PO)">
                 <textarea
                   rows={4}
                   className={`${textareaClass} text-xs leading-relaxed`}
                   value={form.notes}
                   onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                  placeholder="Tolerance, GSM/shrinkage test, shade band, packaging, delivery schedule..."
+                  placeholder={DEFAULT_PO_DECLARATION}
                 />
               </FormField>
+              {liveTotals.netAmount > 0 && (
+                <div className="p-2.5 rounded-md bg-slate-50 border border-slate-200 text-[11px] text-slate-800">
+                  <span className="font-semibold text-[#0F223D]">Amount in Words: </span>
+                  <span className="font-medium">{liveTotals.amountInWords}</span>
+                </div>
+              )}
             </div>
-            <div className="md:col-span-4 bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2 text-xs">
+            <div className="md:col-span-5 bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-1.5 text-xs">
+              <div className="flex justify-between text-slate-600">
+                <span>Total Qty</span>
+                <span className="font-mono font-semibold text-slate-800">
+                  {Number.isInteger(liveTotals.totalQty) ? liveTotals.totalQty : liveTotals.totalQty.toFixed(2)}
+                </span>
+              </div>
               <div className="flex justify-between">
                 <span className="text-slate-600">Subtotal</span>
                 <span className="font-mono font-medium">{formatCurrency(subtotal, form.currency)}</span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-slate-600">GST ({form.taxPct}%)</span>
-                <span className="font-mono font-medium">{formatCurrency(taxAmount, form.currency)}</span>
-              </div>
-              <div className="pt-2 border-t border-slate-200 flex justify-between text-sm font-semibold text-[#0F223D]">
-                <span>Grand Total</span>
+              {liveTotals.isInterState ? (
+                <div className="flex justify-between">
+                  <span className="text-slate-600">IGST Amount</span>
+                  <span className="font-mono font-medium">{formatCurrency(liveTotals.igstAmount, form.currency)}</span>
+                </div>
+              ) : (
+                <>
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">CGST Amount</span>
+                    <span className="font-mono font-medium">{formatCurrency(liveTotals.cgstAmount, form.currency)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">SGST Amount</span>
+                    <span className="font-mono font-medium">{formatCurrency(liveTotals.sgstAmount, form.currency)}</span>
+                  </div>
+                </>
+              )}
+              {Math.abs(liveTotals.roundOff) >= 0.005 && (
+                <div className="flex justify-between">
+                  <span className="text-slate-600">Round Off</span>
+                  <span className="font-mono font-medium">{liveTotals.roundOff.toFixed(2)}</span>
+                </div>
+              )}
+              <div className="pt-2 border-t border-slate-300 flex justify-between text-sm font-bold text-[#0F223D]">
+                <span>Net Amount</span>
                 <span className="font-mono">{formatCurrency(grandTotal, form.currency)}</span>
               </div>
             </div>
@@ -1380,164 +1923,109 @@ export function PurchasingView({
             </div>
           )}
 
-          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-200">
-            <button type="button" onClick={() => setModalOpen(false)} className={btnSecondary}>
-              Cancel
-            </button>
+          <div className="flex flex-wrap justify-between items-center gap-2 pt-2 border-t border-slate-200">
             <button
-              type="submit"
-              disabled={isPoBlocked}
-              className={
-                isPoBlocked
-                  ? 'inline-flex items-center justify-center gap-1.5 h-9 px-4 text-xs font-semibold text-white bg-slate-400 rounded-md cursor-not-allowed'
-                  : btnTeal
-              }
+              type="button"
+              onClick={() => setDraftPreviewData(buildCurrentDraftPrintable())}
+              className={btnSecondary}
             >
-              {isPoBlocked ? (
-                <>
-                  <Lock className="w-3.5 h-3.5" /> Blocked (Above / Un-Frozen Budget)
-                </>
-              ) : editingPoId ? (
-                'Update Purchase Order'
-              ) : (
-                'Save Purchase Order'
-              )}
+              <Eye className="w-3.5 h-3.5" /> Preview Final PO Format
             </button>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" onClick={() => setModalOpen(false)} className={btnSecondary}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isPoBlocked}
+                className={
+                  isPoBlocked
+                    ? 'inline-flex items-center justify-center gap-1.5 h-9 px-4 text-xs font-semibold text-white bg-slate-400 rounded-md cursor-not-allowed'
+                    : btnTeal
+                }
+              >
+                {isPoBlocked ? (
+                  <>
+                    <Lock className="w-3.5 h-3.5" /> Blocked (Above / Un-Frozen Budget)
+                  </>
+                ) : editingPoId ? (
+                  'Update Purchase Order'
+                ) : (
+                  'Save Purchase Order'
+                )}
+              </button>
+            </div>
           </div>
         </form>
       </Modal>
 
-      {/* Print-Ready PO Preview Modal */}
+      {/* Official Print-Ready Final PO Preview Modal (Matches PO No. 2047 Format) */}
       <Modal
-        open={!!previewPo}
-        title={`Purchase Order Preview — ${previewPo?.poNumber ?? ''}`}
-        onClose={() => setPreviewPo(null)}
-        maxWidth="max-w-4xl"
+        open={Boolean(previewPo || draftPreviewData)}
+        title={
+          previewPo
+            ? `Final PO Preview — ${previewPo.poNumber}`
+            : draftPreviewData?.poNumber
+              ? `Final PO Draft Preview — ${draftPreviewData.poNumber}`
+              : 'Blank Accessory Purchase Order Template'
+        }
+        onClose={() => {
+          setPreviewPo(null);
+          setDraftPreviewData(null);
+        }}
+        maxWidth="max-w-5xl"
       >
-        {previewPo && (
-          <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
-              <div className="text-xs text-slate-500">
-                {previewPo.department} · {previewPo.category} · {previewPo.status}
+        {(() => {
+          const activePrintable = previewPo ? toPrintableFromRow(previewPo) : draftPreviewData;
+          if (!activePrintable) return null;
+          return (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
+                <div className="text-xs text-slate-600">
+                  {previewPo
+                    ? `${previewPo.department} · ${previewPo.category} · ${previewPo.status}`
+                    : 'Official Ayngaran Apparels A4 print format — ready to print or download PDF'}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {previewPo && canCreate && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        openEditPo(previewPo, true);
+                        setPreviewPo(null);
+                      }}
+                      className={btnSecondary}
+                    >
+                      <Copy className="w-3.5 h-3.5" /> Reuse as template
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => printAccessoryPoDocument(activePrintable)}
+                    className={btnSecondary}
+                  >
+                    <Printer className="w-3.5 h-3.5" /> Print (A4)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      previewPo ? downloadPoPdf(previewPo) : downloadPrintablePdf(activePrintable)
+                    }
+                    className={btnPrimary}
+                  >
+                    <FileDown className="w-3.5 h-3.5" /> Download Final PO PDF
+                  </button>
+                </div>
               </div>
-              <div className="flex gap-2">
-                <button type="button" onClick={() => { openEditPo(previewPo, true); setPreviewPo(null); }} className={btnSecondary}>
-                  <Copy className="w-3.5 h-3.5" /> Reuse as template
-                </button>
-                <button type="button" onClick={() => downloadPoPdf(previewPo)} className={btnPrimary}>
-                  <FileDown className="w-3.5 h-3.5" /> Download PDF
-                </button>
-              </div>
-            </div>
 
-            <div className="border border-slate-300 rounded-lg overflow-hidden bg-white">
-              <div className="bg-[#0F223D] text-white px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-                <div className="flex items-center gap-3.5">
-                  <img
-                    src="/assets/aistudio/ayngaran_logo_1bf2023c.jpeg"
-                    alt="Ayngaran Apparels logo"
-                    className="w-11 h-11 rounded-full object-cover bg-white ring-1 ring-white/25 shrink-0"
-                  />
-                  <div>
-                    <div className="font-display text-lg font-bold tracking-tight">AYNGARAN APPARELS</div>
-                    <div className="text-xs text-slate-300">Tiruppur, Tamil Nadu, India · Garment Manufacturing ERP</div>
-                  </div>
-                </div>
-                <div className="text-right">
-                  <div className="text-xs font-semibold text-teal-300 uppercase">Purchase Order · {previewPo.department}</div>
-                  <div className="font-mono text-base font-semibold">{previewPo.poNumber}</div>
-                </div>
-              </div>
-
-              <div className="p-6 space-y-5 text-xs">
-                <div className="grid sm:grid-cols-2 gap-6 pb-4 border-b border-slate-200">
-                  <div>
-                    <div className="font-semibold text-[#0F223D] mb-1">Vendor Details</div>
-                    <div className="font-semibold text-slate-900 text-sm">{previewPo.supplierName}</div>
-                    {(previewPo.supplierAddress || previewPo.supplierCity) && (
-                      <div className="text-slate-600">{[previewPo.supplierAddress, previewPo.supplierCity].filter(Boolean).join(', ')}</div>
-                    )}
-                    {previewPo.supplierGst && <div className="font-mono text-slate-600 mt-0.5">GSTIN: {previewPo.supplierGst}</div>}
-                    {previewPo.supplierContact && (
-                      <div className="text-slate-600">{previewPo.supplierContact} {previewPo.supplierPhone ? `· ${previewPo.supplierPhone}` : ''}</div>
-                    )}
-                  </div>
-                  <div className="sm:text-right space-y-0.5 text-slate-600">
-                    <div><span className="text-slate-400">PR Number:</span> <span className="font-mono text-slate-900">{previewPo.prNumber || '—'}</span></div>
-                    <div><span className="text-slate-400">Linked Order:</span> <span className="font-mono text-slate-900">{previewPo.orderNo}{previewPo.styleNumber ? ` · ${previewPo.styleNumber}` : ''}</span></div>
-                    <div><span className="text-slate-400">Expected Delivery:</span> <span className="font-mono text-slate-900">{previewPo.expectedDelivery || 'TBD'}</span></div>
-                    <div><span className="text-slate-400">Payment Terms:</span> <span className="text-slate-900">{previewPo.supplierPaymentTerms || 'As agreed'}</span></div>
-                  </div>
-                </div>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs border border-slate-200">
-                    <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
-                      <tr>
-                        <th className="px-3 py-2 text-left">#</th>
-                        <th className="px-3 py-2 text-left">Item & Specification</th>
-                        <th className="px-3 py-2 text-left">Colour</th>
-                        <th className="px-3 py-2 text-center">HSN</th>
-                        <th className="px-3 py-2 text-right">Qty</th>
-                        <th className="px-3 py-2 text-right">Rate</th>
-                        <th className="px-3 py-2 text-right">Amount</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {safeJsonParse<PoLineItem[]>(previewPo.itemsJson, []).map((it, i) => (
-                        <tr key={i}>
-                          <td className="px-3 py-2 font-mono">{i + 1}</td>
-                          <td className="px-3 py-2">
-                            <div className="font-medium text-slate-900">{it.item}</div>
-                            {it.spec && <div className="text-slate-500">{it.spec}</div>}
-                          </td>
-                          <td className="px-3 py-2 text-slate-600">{it.colour || '—'}</td>
-                          <td className="px-3 py-2 text-center font-mono">{it.hsn || '—'}</td>
-                          <td className="px-3 py-2 text-right font-mono">{formatNumber(it.qty)} {it.unit || 'pcs'}</td>
-                          <td className="px-3 py-2 text-right font-mono">{Number(it.rate || 0).toFixed(2)}</td>
-                          <td className="px-3 py-2 text-right font-mono font-medium">
-                            {formatCurrency(it.amount || Number(it.qty || 0) * Number(it.rate || 0), previewPo.currency)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                <div className="flex flex-col sm:flex-row justify-between gap-6 pt-2">
-                  <div className="max-w-md">
-                    <div className="font-semibold text-[#0F223D] mb-1">Terms & Quality Conditions</div>
-                    <div className="text-slate-600 whitespace-pre-line leading-relaxed">
-                      {previewPo.notes || 'Standard Ayngaran Apparels quality and delivery terms apply.'}
-                    </div>
-                  </div>
-                  <div className="w-full sm:w-64 space-y-1.5 shrink-0">
-                    <div className="flex justify-between text-slate-600">
-                      <span>Subtotal</span>
-                      <span className="font-mono">{formatCurrency(previewPo.subtotal, previewPo.currency)}</span>
-                    </div>
-                    <div className="flex justify-between text-slate-600">
-                      <span>GST ({previewPo.taxPct}%)</span>
-                      <span className="font-mono">{formatCurrency(previewPo.taxAmount, previewPo.currency)}</span>
-                    </div>
-                    <div className="pt-2 border-t border-slate-300 flex justify-between text-sm font-bold text-[#0F223D]">
-                      <span>Grand Total</span>
-                      <span className="font-mono">{formatCurrency(previewPo.totalAmount, previewPo.currency)}</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="pt-8 grid grid-cols-3 gap-6 text-center text-slate-500">
-                  <div className="border-t border-slate-300 pt-2">Prepared By</div>
-                  <div className="border-t border-slate-300 pt-2">Purchase Manager</div>
-                  <div className="border-t border-slate-300 pt-2">
-                    {previewPo.approvedBy ? `Approved (${previewPo.approvedBy})` : 'Authorized Signatory'}
-                  </div>
+              <div className="bg-slate-100 p-3 sm:p-5 rounded-lg border border-slate-200 overflow-x-auto">
+                <div className="bg-white shadow-sm p-4 sm:p-6 mx-auto max-w-[820px]">
+                  <AccessoryPoDocument po={activePrintable} />
                 </div>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </Modal>
 
       {/* Admin Manager Over-Cost Approval Review Modal */}

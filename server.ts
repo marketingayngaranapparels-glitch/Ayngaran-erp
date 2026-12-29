@@ -58,7 +58,7 @@ import {
   suggestCostingLineKey,
   type CostBucketKey,
 } from './src/lib/costing-po-mapping.ts';
-import type { PoLineItem } from './src/lib/po-templates.ts';
+import { computeAccessoryPoTotals, type PoDocumentMeta, type PoLineItem } from './src/lib/po-templates.ts';
 import {
   clearFailedLogins,
   checkLoginRateLimit,
@@ -6647,23 +6647,45 @@ app.post('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
     const rawItems: PoLineItem[] = Array.isArray(p.items) ? p.items : [];
     const currency = String(p.currency ?? 'INR');
     const orderIdNum = p.orderId ? Number(p.orderId) : null;
+    const supplierIdNum = Number(p.supplierId);
     const dept = String(p.department ?? 'Fabric');
     const category = String(p.category ?? 'Raw Fabric');
     const costApprovalReason = String(p.costApprovalReason ?? '').trim();
+    const rawPoMeta: PoDocumentMeta = p.poMeta && typeof p.poMeta === 'object' ? p.poMeta : {};
 
     let status = String(p.status ?? 'Requisition');
+    const taxPct = Number(p.taxPct ?? 5);
     let resolvedItems: PoLineItem[] = rawItems.map((it) => ({
       ...it,
+      orderStyle: String(it.orderStyle ?? '').trim(),
+      size: String(it.size ?? '').trim(),
       qty: Number(it.qty ?? 0),
       rate: Number(it.rate ?? 0),
+      gstPct:
+        it.gstPct !== undefined && it.gstPct !== null && String(it.gstPct) !== ''
+          ? Number(it.gstPct)
+          : taxPct,
       amount: Number((Number(it.qty ?? 0) * Number(it.rate ?? 0)).toFixed(2)),
     }));
-    const subtotal =
-      resolvedItems.reduce((s, i) => s + Number(i.qty ?? 0) * Number(i.rate ?? 0), 0) ||
-      Number(p.subtotal || 0);
-    const taxPct = Number(p.taxPct ?? 5);
-    const taxAmount = (subtotal * taxPct) / 100;
-    const totalAmount = subtotal + taxAmount;
+    const supplierRows = Number.isInteger(supplierIdNum) && supplierIdNum > 0
+      ? await db.select({ gstNumber: suppliers.gstNumber }).from(suppliers).where(eq(suppliers.id, supplierIdNum)).limit(1)
+      : [];
+    const computedTotals = computeAccessoryPoTotals({
+      items: resolvedItems,
+      defaultTaxPct: taxPct,
+      supplierGst: supplierRows[0]?.gstNumber ?? '',
+      gstMode: rawPoMeta.gstMode ?? 'AUTO',
+      autoRoundOff: Boolean(rawPoMeta.autoRoundOff),
+      manualRoundOff: Number(rawPoMeta.roundOff ?? 0),
+      currency,
+    });
+    const subtotal = resolvedItems.length > 0 ? computedTotals.subtotal : Number(p.subtotal || 0);
+    const taxAmount = resolvedItems.length > 0 ? computedTotals.taxTotal : (subtotal * taxPct) / 100;
+    const totalAmount = resolvedItems.length > 0 ? computedTotals.netAmount : subtotal + taxAmount;
+    const poMetaToSave: PoDocumentMeta = {
+      ...rawPoMeta,
+      roundOff: computedTotals.roundOff,
+    };
 
     let costApprovalStatus = '';
     let costApprovedBy = '';
@@ -6729,7 +6751,12 @@ app.post('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
       costVarianceJson = '[]';
     }
 
-    const poNumber = p.poNumber?.trim() || `PO-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
+    const poNumber = String(p.poNumber ?? '').trim() || `PO-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
+    const dupPo = await db.select({ id: purchaseOrders.id }).from(purchaseOrders).where(eq(purchaseOrders.poNumber, poNumber)).limit(1);
+    if (dupPo.length > 0) {
+      res.status(409).json({ error: `PO No. "${poNumber}" already exists. Enter a different PO number.` });
+      return;
+    }
 
     const inserted = await db
       .insert(purchaseOrders)
@@ -6738,7 +6765,7 @@ app.post('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
         prNumber: String(p.prNumber ?? `PR-${String(Date.now()).slice(-4)}`),
         department: dept,
         orderId: orderIdNum,
-        supplierId: Number(p.supplierId),
+        supplierId: supplierIdNum,
         category,
         itemsJson: JSON.stringify(resolvedItems),
         quotationsJson: JSON.stringify(Array.isArray(p.quotations) ? p.quotations : []),
@@ -6757,6 +6784,7 @@ app.post('/api/purchasing', requireAuth, async (req: AuthRequest, res) => {
         costApprovedBy,
         costApprovedAt,
         costVarianceJson,
+        poMetaJson: JSON.stringify(poMetaToSave),
         notes: String(p.notes ?? ''),
       })
       .returning();
@@ -6832,6 +6860,15 @@ app.put('/api/purchasing/:id', requireAuth, async (req: AuthRequest, res) => {
       invoiceNumber: p.invoiceNumber ?? existingPo.invoiceNumber,
       notes: p.notes ?? existingPo.notes,
     };
+    const nextPoNumber = p.poNumber !== undefined ? String(p.poNumber).trim() : '';
+    if (nextPoNumber && nextPoNumber !== existingPo.poNumber) {
+      const dupPo = await db.select({ id: purchaseOrders.id }).from(purchaseOrders).where(eq(purchaseOrders.poNumber, nextPoNumber)).limit(1);
+      if (dupPo.length > 0 && dupPo[0].id !== id) {
+        res.status(409).json({ error: `PO No. "${nextPoNumber}" already exists. Enter a different PO number.` });
+        return;
+      }
+      updatePayload.poNumber = nextPoNumber;
+    }
     if (p.supplierId !== undefined) updatePayload.supplierId = Number(p.supplierId);
     if (p.orderId !== undefined) updatePayload.orderId = nextOrderId;
     if (p.department !== undefined) updatePayload.department = nextDept;
@@ -6912,14 +6949,47 @@ app.put('/api/purchasing/:id', requireAuth, async (req: AuthRequest, res) => {
       }
     }
 
-    if (itemsChanged) {
+    const existingPoMeta = safeJsonParse<PoDocumentMeta>(existingPo.poMetaJson, {});
+    const metaChanged = Boolean(p.poMeta && typeof p.poMeta === 'object');
+    const mergedPoMeta: PoDocumentMeta = metaChanged
+      ? { ...existingPoMeta, ...(p.poMeta as PoDocumentMeta) }
+      : existingPoMeta;
+
+    if (itemsChanged || metaChanged || p.taxPct !== undefined) {
       const taxPct = Number(p.taxPct ?? existingPo.taxPct ?? 5);
-      const taxAmount = (nextSubtotal * taxPct) / 100;
-      updatePayload.itemsJson = JSON.stringify(resolvedItems);
-      updatePayload.subtotal = Number(nextSubtotal.toFixed(2));
+      const nextSupplierId = p.supplierId !== undefined ? Number(p.supplierId) : existingPo.supplierId;
+      const supplierRows = nextSupplierId
+        ? await db.select({ gstNumber: suppliers.gstNumber }).from(suppliers).where(eq(suppliers.id, nextSupplierId)).limit(1)
+        : [];
+      const normalizedLines: PoLineItem[] = resolvedItems.map((it) => ({
+        ...it,
+        orderStyle: String(it.orderStyle ?? '').trim(),
+        size: String(it.size ?? '').trim(),
+        gstPct:
+          it.gstPct !== undefined && it.gstPct !== null && String(it.gstPct) !== ''
+            ? Number(it.gstPct)
+            : taxPct,
+      }));
+      const computedTotals = computeAccessoryPoTotals({
+        items: normalizedLines,
+        defaultTaxPct: taxPct,
+        supplierGst: supplierRows[0]?.gstNumber ?? '',
+        gstMode: mergedPoMeta.gstMode ?? 'AUTO',
+        autoRoundOff: Boolean(mergedPoMeta.autoRoundOff),
+        manualRoundOff: Number(mergedPoMeta.roundOff ?? 0),
+        currency: nextCurrency,
+      });
+      if (itemsChanged) {
+        updatePayload.itemsJson = JSON.stringify(normalizedLines);
+      }
+      updatePayload.subtotal = computedTotals.subtotal;
       updatePayload.taxPct = taxPct;
-      updatePayload.taxAmount = Number(taxAmount.toFixed(2));
-      updatePayload.totalAmount = Number((nextSubtotal + taxAmount).toFixed(2));
+      updatePayload.taxAmount = computedTotals.taxTotal;
+      updatePayload.totalAmount = computedTotals.netAmount;
+      updatePayload.poMetaJson = JSON.stringify({
+        ...mergedPoMeta,
+        roundOff: computedTotals.roundOff,
+      });
     }
 
     if (nextStatus === 'Approved' && !updatePayload.approvedBy) {

@@ -369,6 +369,7 @@ export default function App() {
           canDelete={p.canDelete}
           isAdmin={erpUser.role === 'Managing Director'}
           activeBuyerId={activeBuyerId}
+          currentUserName={erpUser.fullName || erpUser.username || ''}
         />
       )}
       {activeModule === 'jobwork' && (

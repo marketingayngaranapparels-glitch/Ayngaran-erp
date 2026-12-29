@@ -329,6 +329,7 @@ export const purchaseOrders = pgTable('purchase_orders', {
   costApprovedBy: text('cost_approved_by').notNull().default(''),
   costApprovedAt: text('cost_approved_at').notNull().default(''),
   costVarianceJson: text('cost_variance_json').notNull().default('[]'),
+  poMetaJson: text('po_meta_json').notNull().default('{}'),
   notes: text('notes').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
