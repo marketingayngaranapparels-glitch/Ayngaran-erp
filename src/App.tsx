@@ -54,7 +54,9 @@ export default function App() {
   const [workspaceBuyers, setWorkspaceBuyers] = useState<Array<{ id: number; buyerCode: string; companyName: string }>>([]);
   const [activeBuyerId, setActiveBuyerId] = useState<number | null>(() => {
     try {
-      const saved = window.localStorage.getItem(ACTIVE_BUYER_STORAGE_KEY);
+      // Purge any stale cross-tab buyer filter left in localStorage from older sessions
+      window.localStorage.removeItem(ACTIVE_BUYER_STORAGE_KEY);
+      const saved = window.sessionStorage.getItem(ACTIVE_BUYER_STORAGE_KEY);
       const num = saved ? Number(saved) : NaN;
       return Number.isFinite(num) && num > 0 ? num : null;
     } catch {
@@ -123,10 +125,11 @@ export default function App() {
     }
     setActiveBuyerId(buyerId);
     try {
+      window.localStorage.removeItem(ACTIVE_BUYER_STORAGE_KEY);
       if (buyerId) {
-        window.localStorage.setItem(ACTIVE_BUYER_STORAGE_KEY, String(buyerId));
+        window.sessionStorage.setItem(ACTIVE_BUYER_STORAGE_KEY, String(buyerId));
       } else {
-        window.localStorage.removeItem(ACTIVE_BUYER_STORAGE_KEY);
+        window.sessionStorage.removeItem(ACTIVE_BUYER_STORAGE_KEY);
       }
     } catch {
       // ignore storage errors
@@ -190,15 +193,37 @@ export default function App() {
       : [];
     if (payload.user.role === 'Buyer' && payload.user.buyerId) {
       setActiveBuyerId(payload.user.buyerId);
+      try {
+        window.localStorage.removeItem(ACTIVE_BUYER_STORAGE_KEY);
+        window.sessionStorage.setItem(ACTIVE_BUYER_STORAGE_KEY, String(payload.user.buyerId));
+      } catch {
+        // ignore
+      }
     } else if (isMerchandisingRole(payload.user.role) && ids.length === 1) {
       setActiveBuyerId(ids[0]);
       try {
-        window.localStorage.setItem(ACTIVE_BUYER_STORAGE_KEY, String(ids[0]));
+        window.localStorage.removeItem(ACTIVE_BUYER_STORAGE_KEY);
+        window.sessionStorage.setItem(ACTIVE_BUYER_STORAGE_KEY, String(ids[0]));
       } catch {
         // ignore
       }
     } else if (isMerchandisingRole(payload.user.role) && ids.length > 1) {
-      setActiveBuyerId((cur) => (cur && ids.includes(cur) ? cur : null));
+      setActiveBuyerId(null);
+      try {
+        window.localStorage.removeItem(ACTIVE_BUYER_STORAGE_KEY);
+        window.sessionStorage.removeItem(ACTIVE_BUYER_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+    } else {
+      // Admin / unrestricted roles always start with ALL buyers synced
+      setActiveBuyerId(null);
+      try {
+        window.localStorage.removeItem(ACTIVE_BUYER_STORAGE_KEY);
+        window.sessionStorage.removeItem(ACTIVE_BUYER_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -233,6 +258,7 @@ export default function App() {
     setWorkspaceBuyers([]);
     try {
       window.localStorage.removeItem(ACTIVE_BUYER_STORAGE_KEY);
+      window.sessionStorage.removeItem(ACTIVE_BUYER_STORAGE_KEY);
     } catch {
       // ignore
     }
