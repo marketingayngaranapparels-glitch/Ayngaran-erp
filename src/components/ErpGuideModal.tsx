@@ -168,24 +168,24 @@ export function ErpGuideModal({
           <div className="p-4 rounded-lg border border-teal-200 bg-teal-50/70 space-y-2">
             <div className="text-xs font-semibold text-[#0F223D] flex items-center gap-1.5">
               <Lightbulb className="w-4 h-4 text-[#0F766E]" />
-              Recommended Next Enhancements (When Ready)
+              Ready-to-Use Advanced Knitwear ERP Features (Live Now)
             </div>
             <ul className="text-xs text-slate-700 space-y-1.5">
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="w-3.5 h-3.5 text-[#0F766E] shrink-0 mt-0.5" />
-                <span><strong>Quick Find (Ctrl+K):</strong> Already live! Search any buyer, order, style, buyer PO, supplier, or PO from anywhere.</span>
+                <span><strong>Tiruppur Knit Suite (7 Tabs):</strong> Yarn-to-Fabric BOM, GST Sec 143 1-year job-work ageing, Piece-Rate Wages, ISO AQL / 4-Point / Needle QC, SMV &amp; Line Load (with live DHU %), EU Digital Product Passport (ESG / CO₂e / ZLD), and DBK / RoDTEP / LUT tracking.</span>
               </li>
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="w-3.5 h-3.5 text-[#0F766E] shrink-0 mt-0.5" />
-                <span><strong>Automated WhatsApp / Email Alerts:</strong> Notify merchandisers when a T&amp;A milestone or buyer shipment date is within 3 days.</span>
+                <span><strong>Budget Freeze &amp; Costing Sync:</strong> Approved cost sheet prices sync directly into Budget Fixing; once locked, POs are strictly controlled against the fixed cap.</span>
               </li>
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="w-3.5 h-3.5 text-[#0F766E] shrink-0 mt-0.5" />
-                <span><strong>Buyer &amp; Vendor Scorecards:</strong> Track on-time delivery %, rejection %, and average fabric loss % per supplier automatically.</span>
+                <span><strong>Official Accessory PO Format (No. 2047 Style):</strong> Print/PDF-ready GST purchase orders with Indian rupee words, declarations, and signatory blocks for all 20 accessories.</span>
               </li>
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="w-3.5 h-3.5 text-[#0F766E] shrink-0 mt-0.5" />
-                <span><strong>Line Load Capacity Board:</strong> Visual sewing-line calendar showing pieces/day capacity vs confirmed order delivery dates.</span>
+                <span><strong>Quick Find (Ctrl+K) &amp; Barcode/QR Bundles:</strong> Instant search across buyers, orders, styles, suppliers, and POs, plus serialized QR bundle tracking.</span>
               </li>
             </ul>
           </div>

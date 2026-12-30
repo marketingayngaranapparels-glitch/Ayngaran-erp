@@ -33,6 +33,7 @@ import {
   Target,
   Search,
   HelpCircle,
+  Compass,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo.tsx';
 import { QuickSearchPalette } from './QuickSearchPalette.tsx';
@@ -85,7 +86,7 @@ const NAV_GROUPS: NavGroup[] = [
       { key: 'production', label: 'Production Floor', icon: Factory },
       { key: 'qr', label: 'Barcode / QR', icon: QrCode },
       { key: 'quality', label: 'Quality & Finishing', icon: ShieldCheck },
-      { key: 'tiruppur', label: 'Tiruppur Knit Suite', icon: Layers },
+      { key: 'tiruppur', label: 'Tiruppur Knit Suite', icon: Compass },
       { key: 'shipments', label: 'Packing & Shipment', icon: Truck },
     ],
   },

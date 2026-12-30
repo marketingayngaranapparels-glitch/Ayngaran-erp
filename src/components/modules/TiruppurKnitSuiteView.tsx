@@ -10,17 +10,24 @@ import {
   Wallet,
   ShieldCheck,
   Ship,
+  Gauge,
+  Leaf,
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { formatCurrency, formatNumber } from '../../lib/erp-constants.ts';
 import { exportToCsv } from '../../lib/export-utils.ts';
 import {
+  COMPLIANCE_STANDARDS,
+  computeEsgFootprint,
+  computeIeLineBalance,
   computeKnitProgramme,
+  ESG_FIBER_BENCHMARKS,
   evaluateAqlInspection,
   evaluateFourPointRoll,
   TIRUPPUR_KNIT_FABRIC_PRESETS,
   TIRUPPUR_PIECE_RATE_PRESETS,
   TIRUPPUR_PORTS,
+  TIRUPPUR_SMV_PRESETS,
   TIRUPPUR_YARN_COUNTS,
 } from '../../lib/tiruppur-calculations.ts';
 import {
@@ -34,7 +41,7 @@ import {
   textareaClass,
 } from '../ui/Primitives.tsx';
 
-type SuiteTab = 'programme' | 'sec143' | 'piecerate' | 'qc' | 'export';
+type SuiteTab = 'programme' | 'sec143' | 'piecerate' | 'qc' | 'ie' | 'esg' | 'export';
 
 interface OrderOption {
   id: number;
@@ -160,6 +167,77 @@ interface ExportIncentiveRow {
   remarks: string;
 }
 
+interface IePlanRow {
+  id: number;
+  orderId: number | null;
+  orderNo?: string;
+  styleNumber: string;
+  lineNumber: string;
+  garmentType: string;
+  smvMinutes: number;
+  operatorCount: number;
+  helperCount: number;
+  shiftHours: number;
+  targetEfficiencyPct: number;
+  orderQty: number;
+  hourlyWageInr: number;
+  targetPerHour: number;
+  targetPerDay: number;
+  requiredLineDays: number;
+  cmtCostPerPcInr: number;
+  remarks: string;
+}
+
+interface FloorAnalyticsData {
+  summary: {
+    totalInspections: number;
+    totalChecked: number;
+    totalPassed: number;
+    overallDhuPct: number;
+    overallFpyPct: number;
+    activeLines: number;
+  };
+  lines: Array<{
+    lineNumber: string;
+    stage: string;
+    logsCount: number;
+    totalTarget: number;
+    totalActual: number;
+    totalGood: number;
+    totalRejected: number;
+    totalRework: number;
+    avgEfficiencyPct: number;
+    dhuPct: number;
+    firstPassYieldPct: number;
+  }>;
+}
+
+interface DppRow {
+  id: number;
+  orderId: number | null;
+  orderNo?: string;
+  supplierName?: string;
+  recordType: string;
+  buyerName: string;
+  styleNumber: string;
+  fiberType: string;
+  garmentWeightKg: number;
+  zldDyeing: boolean;
+  solarPowered: boolean;
+  recycledPackaging: boolean;
+  waterLitersPerPc: number;
+  co2KgPerPc: number;
+  certStandard: string;
+  certNumber: string;
+  issuingBody: string;
+  validFrom: string;
+  validUntil: string;
+  scopeNotes: string;
+  status: string;
+  daysRemaining: number | null;
+  expiryBand: 'Active' | 'Expiring Soon' | 'Expired' | 'No Expiry';
+}
+
 const today = () => new Date().toISOString().slice(0, 10);
 
 export function TiruppurKnitSuiteView({
@@ -180,6 +258,9 @@ export function TiruppurKnitSuiteView({
   const [pieceRates, setPieceRates] = useState<PieceRateRow[]>([]);
   const [qcLogs, setQcLogs] = useState<QcLogRow[]>([]);
   const [incentives, setIncentives] = useState<ExportIncentiveRow[]>([]);
+  const [iePlans, setIePlans] = useState<IePlanRow[]>([]);
+  const [floorAnalytics, setFloorAnalytics] = useState<FloorAnalyticsData | null>(null);
+  const [dppRecords, setDppRecords] = useState<DppRow[]>([]);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [secFilter, setSecFilter] = useState<'ALL' | 'OPEN' | 'Warning' | 'Critical'>('ALL');
@@ -257,14 +338,50 @@ export function TiruppurKnitSuiteView({
     remarks: '',
   });
 
+  const [ieForm, setIeForm] = useState({
+    orderId: '',
+    styleNumber: '',
+    lineNumber: 'Line 01',
+    garmentType: 'Basic Crew Neck T-Shirt',
+    smvMinutes: 6.5,
+    operatorCount: 16,
+    helperCount: 4,
+    shiftHours: 8,
+    targetEfficiencyPct: 70,
+    orderQty: 3000,
+    hourlyWageInr: 85,
+    remarks: '',
+  });
+
+  const [dppForm, setDppForm] = useState({
+    recordType: 'DPP' as 'DPP' | 'Certificate',
+    orderId: '',
+    buyerName: '',
+    styleNumber: '',
+    fiberType: 'Organic Cotton',
+    garmentWeightKg: 0.22,
+    zldDyeing: true,
+    solarPowered: false,
+    recycledPackaging: true,
+    certStandard: 'GOTS (Organic Textile)',
+    certNumber: '',
+    issuingBody: '',
+    validFrom: today(),
+    validUntil: '',
+    scopeNotes: '',
+  });
+
   async function loadAll() {
-    const [oRes, pRes, sRes, prRes, qRes, iRes] = await Promise.all([
+    const [oRes, pRes, sRes, prRes, qRes, iRes, ieRes, faRes, dRes] = await Promise.all([
       authFetch('/api/orders'),
       authFetch('/api/tiruppur/programmes'),
       authFetch('/api/tiruppur/sec143-ageing'),
       authFetch('/api/tiruppur/piece-rates'),
       authFetch('/api/tiruppur/qc-logs'),
       authFetch('/api/tiruppur/incentives'),
+      authFetch('/api/tiruppur/ie-plans'),
+      authFetch('/api/tiruppur/floor-analytics'),
+      authFetch('/api/tiruppur/dpp-records'),
     ]);
     if (oRes.ok) setOrders(await oRes.json());
     if (pRes.ok) setProgrammes(await pRes.json());
@@ -272,6 +389,9 @@ export function TiruppurKnitSuiteView({
     if (prRes.ok) setPieceRates(await prRes.json());
     if (qRes.ok) setQcLogs(await qRes.json());
     if (iRes.ok) setIncentives(await iRes.json());
+    if (ieRes.ok) setIePlans(await ieRes.json());
+    if (faRes.ok) setFloorAnalytics(await faRes.json());
+    if (dRes.ok) setDppRecords(await dRes.json());
   }
 
   useEffect(() => {
@@ -297,6 +417,18 @@ export function TiruppurKnitSuiteView({
         rollWidthInch: qcForm.rollWidthInch,
       }),
     [qcForm.defectPoints, qcForm.rollLengthYds, qcForm.rollWidthInch],
+  );
+  const liveIe = useMemo(() => computeIeLineBalance(ieForm), [ieForm]);
+  const liveEsg = useMemo(
+    () =>
+      computeEsgFootprint({
+        fiberType: dppForm.fiberType,
+        garmentWeightKg: dppForm.garmentWeightKg,
+        zldDyeing: dppForm.zldDyeing,
+        solarPowered: dppForm.solarPowered,
+        recycledPackaging: dppForm.recycledPackaging,
+      }),
+    [dppForm.fiberType, dppForm.garmentWeightKg, dppForm.zldDyeing, dppForm.solarPowered, dppForm.recycledPackaging],
   );
 
   function flash(msg: string) {
@@ -378,6 +510,34 @@ export function TiruppurKnitSuiteView({
     if (res.ok) await loadAll();
   }
 
+  async function saveIePlan(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    const res = await authFetch('/api/tiruppur/ie-plans', {
+      method: 'POST',
+      body: JSON.stringify(ieForm),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) return void setError(json.error || 'Failed to save IE / SMV line plan.');
+    flash(`Saved line plan for ${json.lineNumber} (${json.targetPerDay} pcs/day).`);
+    setIeForm((prev) => ({ ...prev, remarks: '' }));
+    await loadAll();
+  }
+
+  async function saveDppRecord(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    const res = await authFetch('/api/tiruppur/dpp-records', {
+      method: 'POST',
+      body: JSON.stringify(dppForm),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) return void setError(json.error || 'Failed to save DPP / ESG compliance record.');
+    flash(`Saved ${json.recordType} record (${json.certStandard || json.fiberType}).`);
+    setDppForm((prev) => ({ ...prev, certNumber: '', scopeNotes: '' }));
+    await loadAll();
+  }
+
   async function deleteRecord(endpoint: string) {
     const res = await authFetch(endpoint, { method: 'DELETE' });
     if (res.ok) await loadAll();
@@ -407,11 +567,15 @@ export function TiruppurKnitSuiteView({
     .filter((r) => r.paymentStatus === 'Paid')
     .reduce((s, r) => s + Number(r.amountInr || 0), 0);
 
+  const expiringCerts = dppRecords.filter((r) => r.expiryBand === 'Expired' || r.expiryBand === 'Expiring Soon').length;
+
   const tabs: Array<{ key: SuiteTab; label: string; icon: React.FC<{ className?: string }> }> = [
     { key: 'programme', label: 'Yarn-to-Fabric BOM', icon: Layers },
     { key: 'sec143', label: `Sec 143 Ageing (${secCritical > 0 ? `${secCritical}!` : secOpen.length})`, icon: Clock },
     { key: 'piecerate', label: 'Piece-Rate Wages', icon: Wallet },
     { key: 'qc', label: 'AQL / 4-Point / Needle', icon: ShieldCheck },
+    { key: 'ie', label: 'SMV & Line Load', icon: Gauge },
+    { key: 'esg', label: `ESG & DPP${expiringCerts > 0 ? ` (${expiringCerts}!)` : ''}`, icon: Leaf },
     { key: 'export', label: 'DBK / RoDTEP / LUT', icon: Ship },
   ];
 
@@ -419,7 +583,7 @@ export function TiruppurKnitSuiteView({
     <div className="space-y-5">
       <PageHeader
         title="Tiruppur Knitwear ERP Suite"
-        subtitle="Specialized Tiruppur knit garment tools added alongside existing modules: Yarn-to-Fabric BOM, GST Sec 143 Job-Work Ageing, Piece-Rate Wages, ISO AQL / 4-Point / Needle Detector QC, and DBK / RoDTEP / LUT Tracking."
+        subtitle="Specialized knitwear exporter toolkit: Yarn-to-Fabric BOM, GST Sec 143 Ageing, Piece-Rate Wages, AQL / 4-Point / Needle QC, IE / SMV Line Balancing & live DHU %, EU Digital Product Passport (ESG / CO2 / ZLD), and DBK / RoDTEP / LUT."
       />
 
       {error && (
@@ -1203,6 +1367,427 @@ export function TiruppurKnitSuiteView({
                       <td className="px-3 py-2 text-right">
                         {canDelete && (
                           <button type="button" onClick={() => void deleteRecord(`/api/tiruppur/incentives/${r.id}`)} className="text-rose-600 cursor-pointer"><Trash2 className="w-3.5 h-3.5" /></button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= TAB 6: IE / SMV, LINE BALANCING & LIVE DHU / EFFICIENCY ================= */}
+      {tab === 'ie' && (
+        <div className="space-y-5">
+          {floorAnalytics && (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+                <div className="text-[11px] font-medium text-slate-500">Live Overall DHU %</div>
+                <div className={`text-xl font-bold font-mono mt-0.5 ${floorAnalytics.summary.overallDhuPct > 4 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                  {floorAnalytics.summary.overallDhuPct.toFixed(2)}%
+                </div>
+                <div className="text-[11px] text-slate-400">From {floorAnalytics.summary.totalInspections} QC checks</div>
+              </div>
+              <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+                <div className="text-[11px] font-medium text-slate-500">First-Pass Yield (FPY)</div>
+                <div className="text-xl font-bold font-mono text-[#0F223D] mt-0.5">{floorAnalytics.summary.overallFpyPct.toFixed(1)}%</div>
+                <div className="text-[11px] text-slate-400">{formatNumber(floorAnalytics.summary.totalPassed)} / {formatNumber(floorAnalytics.summary.totalChecked)} passed</div>
+              </div>
+              <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+                <div className="text-[11px] font-medium text-slate-500">Active Production Lines</div>
+                <div className="text-xl font-bold font-mono text-[#0F766E] mt-0.5">{floorAnalytics.summary.activeLines}</div>
+                <div className="text-[11px] text-slate-400">Tracked from floor logs</div>
+              </div>
+              <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+                <div className="text-[11px] font-medium text-slate-500">Saved SMV Line Plans</div>
+                <div className="text-xl font-bold font-mono text-[#0F223D] mt-0.5">{iePlans.length}</div>
+                <div className="text-[11px] text-slate-400">Capacity &amp; CMT plans</div>
+              </div>
+            </div>
+          )}
+
+          <form onSubmit={saveIePlan} className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display text-sm font-semibold text-[#0F223D]">
+                  SMV / SAM Line Balancing &amp; Capacity Planner
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Calculates hourly/daily line target, takt time, required line-days, and estimated CMT cost per piece from style SMV.
+                </p>
+              </div>
+              {canCreate && (
+                <button type="submit" className={btnTeal}>
+                  <Plus className="w-3.5 h-3.5" /> Save line plan
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <FormField label="Linked Order (optional)">
+                <select
+                  className={selectClass}
+                  value={ieForm.orderId}
+                  onChange={(e) => {
+                    const ord = orders.find((o) => String(o.id) === e.target.value);
+                    setIeForm((prev) => ({
+                      ...prev,
+                      orderId: e.target.value,
+                      styleNumber: ord?.styleNumber || prev.styleNumber,
+                      orderQty: ord?.orderQty || prev.orderQty,
+                    }));
+                  }}
+                >
+                  <option value="">— Standalone estimate —</option>
+                  {orders.map((o) => (
+                    <option key={o.id} value={o.id}>{o.orderNo} · {o.styleNumber}</option>
+                  ))}
+                </select>
+              </FormField>
+              <FormField label="Garment SMV Preset">
+                <select
+                  className={selectClass}
+                  value={ieForm.garmentType}
+                  onChange={(e) => {
+                    const p = TIRUPPUR_SMV_PRESETS.find((x) => x.garmentType === e.target.value);
+                    setIeForm((prev) => ({
+                      ...prev,
+                      garmentType: e.target.value,
+                      smvMinutes: p?.smvMinutes ?? prev.smvMinutes,
+                      operatorCount: p?.defaultOperators ?? prev.operatorCount,
+                      targetEfficiencyPct: p?.defaultEff ?? prev.targetEfficiencyPct,
+                    }));
+                  }}
+                >
+                  {TIRUPPUR_SMV_PRESETS.map((p) => (
+                    <option key={p.garmentType} value={p.garmentType}>{p.garmentType} ({p.smvMinutes}m)</option>
+                  ))}
+                </select>
+              </FormField>
+              <FormField label="Line Number">
+                <input className={inputClass} value={ieForm.lineNumber} onChange={(e) => setIeForm({ ...ieForm, lineNumber: e.target.value })} placeholder="Line 01" />
+              </FormField>
+              <FormField label="Style Number">
+                <input className={inputClass} value={ieForm.styleNumber} onChange={(e) => setIeForm({ ...ieForm, styleNumber: e.target.value })} />
+              </FormField>
+              <FormField label="Style SMV (mins)">
+                <input type="number" step="0.1" min="0.5" className={inputClass} value={ieForm.smvMinutes} onChange={(e) => setIeForm({ ...ieForm, smvMinutes: Number(e.target.value) })} />
+              </FormField>
+              <FormField label="Operators">
+                <input type="number" min="1" className={inputClass} value={ieForm.operatorCount} onChange={(e) => setIeForm({ ...ieForm, operatorCount: Number(e.target.value) })} />
+              </FormField>
+              <FormField label="Shift Hours">
+                <input type="number" step="0.5" min="1" className={inputClass} value={ieForm.shiftHours} onChange={(e) => setIeForm({ ...ieForm, shiftHours: Number(e.target.value) })} />
+              </FormField>
+              <FormField label="Target Efficiency %">
+                <input type="number" min="1" max="100" className={inputClass} value={ieForm.targetEfficiencyPct} onChange={(e) => setIeForm({ ...ieForm, targetEfficiencyPct: Number(e.target.value) })} />
+              </FormField>
+              <FormField label="Order Qty (pcs)">
+                <input type="number" min="0" className={inputClass} value={ieForm.orderQty} onChange={(e) => setIeForm({ ...ieForm, orderQty: Number(e.target.value) })} />
+              </FormField>
+              <FormField label="Hourly Labor Cost (₹/op)">
+                <input type="number" min="0" className={inputClass} value={ieForm.hourlyWageInr} onChange={(e) => setIeForm({ ...ieForm, hourlyWageInr: Number(e.target.value) })} />
+              </FormField>
+              <FormField label="Remarks" className="md:col-span-2">
+                <input className={inputClass} value={ieForm.remarks} onChange={(e) => setIeForm({ ...ieForm, remarks: e.target.value })} placeholder="Operation bottlenecks, skill notes..." />
+              </FormField>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-2 border-t border-slate-100">
+              <div className="rounded-md bg-slate-50 border border-slate-200 p-2.5">
+                <div className="text-[11px] text-slate-500">Target / Hour</div>
+                <div className="font-mono font-bold text-[#0F223D]">{formatNumber(liveIe.targetPerHour)} pcs</div>
+              </div>
+              <div className="rounded-md bg-slate-50 border border-slate-200 p-2.5">
+                <div className="text-[11px] text-slate-500">Target / Day</div>
+                <div className="font-mono font-bold text-[#0F766E]">{formatNumber(liveIe.targetPerDay)} pcs</div>
+              </div>
+              <div className="rounded-md bg-slate-50 border border-slate-200 p-2.5">
+                <div className="text-[11px] text-slate-500">Takt Time</div>
+                <div className="font-mono font-bold text-[#0F223D]">{liveIe.taktTimeMin} min/pc</div>
+              </div>
+              <div className="rounded-md bg-slate-50 border border-slate-200 p-2.5">
+                <div className="text-[11px] text-slate-500">Line-Days Needed</div>
+                <div className="font-mono font-bold text-[#0F223D]">{liveIe.requiredLineDays} days</div>
+              </div>
+              <div className="rounded-md bg-teal-50 border border-teal-200 p-2.5">
+                <div className="text-[11px] text-teal-700">Est. CMT / Pc</div>
+                <div className="font-mono font-bold text-[#0F766E]">{formatCurrency(liveIe.cmtCostPerPcInr, 'INR')}</div>
+              </div>
+            </div>
+          </form>
+
+          {floorAnalytics && floorAnalytics.lines.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-[#0F223D]">Live Floor Line Efficiency &amp; DHU % (from Production Logs)</h3>
+                <button
+                  type="button"
+                  onClick={() => exportToCsv('tiruppur_line_dhu_efficiency.csv', floorAnalytics.lines as unknown as Array<Record<string, unknown>>)}
+                  className={btnSecondary}
+                >
+                  <FileDown className="w-3.5 h-3.5" /> Export CSV
+                </button>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                    <tr>
+                      <th className="px-3 py-2 text-left">Line / Stage</th>
+                      <th className="px-3 py-2 text-right">Logs</th>
+                      <th className="px-3 py-2 text-right">Target / Actual</th>
+                      <th className="px-3 py-2 text-right">Rej / Rework</th>
+                      <th className="px-3 py-2 text-right">Efficiency %</th>
+                      <th className="px-3 py-2 text-right">DHU %</th>
+                      <th className="px-3 py-2 text-right">FPY %</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {floorAnalytics.lines.map((l) => (
+                      <tr key={`${l.lineNumber}-${l.stage}`}>
+                        <td className="px-3 py-2 font-semibold text-[#0F223D]">{l.lineNumber} <span className="font-normal text-slate-500">· {l.stage}</span></td>
+                        <td className="px-3 py-2 text-right font-mono">{l.logsCount}</td>
+                        <td className="px-3 py-2 text-right font-mono">{formatNumber(l.totalTarget)} / {formatNumber(l.totalActual)}</td>
+                        <td className="px-3 py-2 text-right font-mono text-rose-700">{l.totalRejected} / {l.totalRework}</td>
+                        <td className="px-3 py-2 text-right font-mono font-semibold">{l.avgEfficiencyPct.toFixed(1)}%</td>
+                        <td className={`px-3 py-2 text-right font-mono font-semibold ${l.dhuPct > 4 ? 'text-rose-700' : 'text-emerald-700'}`}>{l.dhuPct.toFixed(2)}%</td>
+                        <td className="px-3 py-2 text-right font-mono text-[#0F766E]">{l.firstPassYieldPct.toFixed(1)}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-xs font-semibold text-[#0F223D]">Saved SMV &amp; Line Balancing Plans</h3>
+              <button
+                type="button"
+                onClick={() => exportToCsv('tiruppur_smv_line_plans.csv', iePlans as unknown as Array<Record<string, unknown>>)}
+                className={btnSecondary}
+              >
+                <FileDown className="w-3.5 h-3.5" /> Export CSV
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                  <tr>
+                    <th className="px-3 py-2 text-left">Line / Style</th>
+                    <th className="px-3 py-2 text-left">Garment</th>
+                    <th className="px-3 py-2 text-right">SMV / Ops</th>
+                    <th className="px-3 py-2 text-right">Target/Day</th>
+                    <th className="px-3 py-2 text-right">Order Qty / Days</th>
+                    <th className="px-3 py-2 text-right">Est. CMT/Pc</th>
+                    <th className="px-3 py-2 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {iePlans.length === 0 ? (
+                    <tr><td colSpan={7} className="px-4 py-6 text-center text-slate-400">No SMV line plans saved yet.</td></tr>
+                  ) : iePlans.map((p) => (
+                    <tr key={p.id}>
+                      <td className="px-3 py-2">
+                        <div className="font-semibold text-[#0F223D]">{p.lineNumber}</div>
+                        <div className="font-mono text-slate-500">{p.orderNo || '—'} {p.styleNumber ? `· ${p.styleNumber}` : ''}</div>
+                      </td>
+                      <td className="px-3 py-2 text-slate-600">{p.garmentType}</td>
+                      <td className="px-3 py-2 text-right font-mono">{p.smvMinutes}m · {p.operatorCount} op ({p.targetEfficiencyPct}%)</td>
+                      <td className="px-3 py-2 text-right font-mono font-semibold text-[#0F766E]">{formatNumber(p.targetPerDay)}</td>
+                      <td className="px-3 py-2 text-right font-mono">{formatNumber(p.orderQty)} ({p.requiredLineDays}d)</td>
+                      <td className="px-3 py-2 text-right font-mono">{formatCurrency(p.cmtCostPerPcInr, 'INR')}</td>
+                      <td className="px-3 py-2 text-right">
+                        {canDelete && (
+                          <button type="button" onClick={() => void deleteRecord(`/api/tiruppur/ie-plans/${p.id}`)} className="text-rose-600 cursor-pointer"><Trash2 className="w-3.5 h-3.5" /></button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= TAB 7: EU DIGITAL PRODUCT PASSPORT (DPP), ESG & CERTIFICATIONS ================= */}
+      {tab === 'esg' && (
+        <div className="space-y-5">
+          <form onSubmit={saveDppRecord} className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display text-sm font-semibold text-[#0F223D]">
+                  EU Digital Product Passport (DPP), Carbon / Water LCA &amp; Compliance Vault
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Track style-level CO₂e &amp; water footprint (with Tiruppur ZLD dyeing &amp; solar offsets) and monitor GOTS / OEKO-TEX / GRS / SEDEX / WRAP / BSCI certificate expiry.
+                </p>
+              </div>
+              {canCreate && (
+                <button type="submit" className={btnTeal}>
+                  <Plus className="w-3.5 h-3.5" /> Save record
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <FormField label="Record Type">
+                <select
+                  className={selectClass}
+                  value={dppForm.recordType}
+                  onChange={(e) => setDppForm({ ...dppForm, recordType: e.target.value as 'DPP' | 'Certificate' })}
+                >
+                  <option value="DPP">Digital Product Passport (ESG)</option>
+                  <option value="Certificate">Factory / Mill Certificate</option>
+                </select>
+              </FormField>
+              <FormField label="Linked Order (optional)">
+                <select
+                  className={selectClass}
+                  value={dppForm.orderId}
+                  onChange={(e) => {
+                    const ord = orders.find((o) => String(o.id) === e.target.value);
+                    setDppForm((prev) => ({
+                      ...prev,
+                      orderId: e.target.value,
+                      buyerName: ord?.buyerName || prev.buyerName,
+                      styleNumber: ord?.styleNumber || prev.styleNumber,
+                    }));
+                  }}
+                >
+                  <option value="">— Unit / general —</option>
+                  {orders.map((o) => (
+                    <option key={o.id} value={o.id}>{o.orderNo} · {o.styleNumber}</option>
+                  ))}
+                </select>
+              </FormField>
+              <FormField label="Buyer / Brand">
+                <input className={inputClass} value={dppForm.buyerName} onChange={(e) => setDppForm({ ...dppForm, buyerName: e.target.value })} />
+              </FormField>
+              <FormField label="Style Number">
+                <input className={inputClass} value={dppForm.styleNumber} onChange={(e) => setDppForm({ ...dppForm, styleNumber: e.target.value })} />
+              </FormField>
+              <FormField label="Fiber Type">
+                <select className={selectClass} value={dppForm.fiberType} onChange={(e) => setDppForm({ ...dppForm, fiberType: e.target.value })}>
+                  {Object.keys(ESG_FIBER_BENCHMARKS).map((f) => (
+                    <option key={f} value={f}>{f}</option>
+                  ))}
+                </select>
+              </FormField>
+              <FormField label="Garment Weight (kg)">
+                <input type="number" step="0.01" min="0.05" className={inputClass} value={dppForm.garmentWeightKg} onChange={(e) => setDppForm({ ...dppForm, garmentWeightKg: Number(e.target.value) })} />
+              </FormField>
+              <FormField label="Certification Standard">
+                <select className={selectClass} value={dppForm.certStandard} onChange={(e) => setDppForm({ ...dppForm, certStandard: e.target.value })}>
+                  {COMPLIANCE_STANDARDS.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </FormField>
+              <FormField label="Certificate / TC No.">
+                <input className={inputClass} value={dppForm.certNumber} onChange={(e) => setDppForm({ ...dppForm, certNumber: e.target.value })} placeholder="GOTS-2026-IN..." />
+              </FormField>
+              <FormField label="Issuing Body">
+                <input className={inputClass} value={dppForm.issuingBody} onChange={(e) => setDppForm({ ...dppForm, issuingBody: e.target.value })} placeholder="Control Union / Intertek / SGS" />
+              </FormField>
+              <FormField label="Valid From">
+                <input type="date" className={inputClass} value={dppForm.validFrom} onChange={(e) => setDppForm({ ...dppForm, validFrom: e.target.value })} />
+              </FormField>
+              <FormField label="Valid Until">
+                <input type="date" className={inputClass} value={dppForm.validUntil} onChange={(e) => setDppForm({ ...dppForm, validUntil: e.target.value })} />
+              </FormField>
+              <FormField label="Process Sustainability">
+                <div className="flex flex-wrap gap-3 pt-1.5 text-xs text-slate-700">
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <input type="checkbox" checked={dppForm.zldDyeing} onChange={(e) => setDppForm({ ...dppForm, zldDyeing: e.target.checked })} /> ZLD
+                  </label>
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <input type="checkbox" checked={dppForm.solarPowered} onChange={(e) => setDppForm({ ...dppForm, solarPowered: e.target.checked })} /> Solar
+                  </label>
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <input type="checkbox" checked={dppForm.recycledPackaging} onChange={(e) => setDppForm({ ...dppForm, recycledPackaging: e.target.checked })} /> Rec. Pack
+                  </label>
+                </div>
+              </FormField>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
+              <div className="rounded-md bg-emerald-50 border border-emerald-200 p-2.5">
+                <div className="text-[11px] text-emerald-700">Est. Carbon Footprint / Garment</div>
+                <div className="font-mono font-bold text-emerald-900">{liveEsg.co2KgPerPc} kg CO₂e</div>
+              </div>
+              <div className="rounded-md bg-sky-50 border border-sky-200 p-2.5">
+                <div className="text-[11px] text-sky-700">Est. Water Usage / Garment</div>
+                <div className="font-mono font-bold text-sky-900">{formatNumber(liveEsg.waterLitersPerPc)} L</div>
+              </div>
+              <div className="rounded-md bg-slate-50 border border-slate-200 p-2.5">
+                <div className="text-[11px] text-slate-500">Benchmark Note</div>
+                <div className="text-xs font-medium text-slate-700 mt-0.5">{liveEsg.benchmarkNote}</div>
+              </div>
+            </div>
+          </form>
+
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-xs font-semibold text-[#0F223D]">Registered Digital Product Passports &amp; Compliance Certificates</h3>
+              <button
+                type="button"
+                onClick={() => exportToCsv('tiruppur_dpp_esg_compliance.csv', dppRecords as unknown as Array<Record<string, unknown>>)}
+                className={btnSecondary}
+              >
+                <FileDown className="w-3.5 h-3.5" /> Export CSV
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                  <tr>
+                    <th className="px-3 py-2 text-left">Type / Standard</th>
+                    <th className="px-3 py-2 text-left">Order / Style</th>
+                    <th className="px-3 py-2 text-left">Fiber &amp; Process</th>
+                    <th className="px-3 py-2 text-right">CO₂e / Water</th>
+                    <th className="px-3 py-2 text-left">Validity</th>
+                    <th className="px-3 py-2 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {dppRecords.length === 0 ? (
+                    <tr><td colSpan={6} className="px-4 py-6 text-center text-slate-400">No DPP or compliance certificates recorded yet.</td></tr>
+                  ) : dppRecords.map((r) => (
+                    <tr key={r.id}>
+                      <td className="px-3 py-2">
+                        <div className="font-semibold text-[#0F223D]">{r.certStandard}</div>
+                        <div className="text-slate-500">{r.recordType}{r.certNumber ? ` · ${r.certNumber}` : ''}</div>
+                      </td>
+                      <td className="px-3 py-2 font-mono text-slate-600">
+                        <div>{r.orderNo || r.buyerName || 'Unit-wide'}</div>
+                        <div className="text-[11px]">{r.styleNumber || '—'}</div>
+                      </td>
+                      <td className="px-3 py-2 text-slate-600">
+                        <div>{r.fiberType} ({r.garmentWeightKg} kg)</div>
+                        <div className="text-[11px] text-emerald-700">
+                          {[r.zldDyeing ? 'ZLD' : '', r.solarPowered ? 'Solar' : '', r.recycledPackaging ? 'Rec. Pack' : ''].filter(Boolean).join(' · ') || 'Standard'}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono">
+                        <div className="font-semibold text-emerald-800">{r.co2KgPerPc} kg CO₂e</div>
+                        <div className="text-sky-700">{formatNumber(r.waterLitersPerPc)} L</div>
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="font-mono">{r.validUntil || '—'}</div>
+                        <span className={`inline-block mt-0.5 text-[11px] font-semibold ${
+                          r.expiryBand === 'Expired' ? 'text-rose-700' : r.expiryBand === 'Expiring Soon' ? 'text-amber-700' : 'text-emerald-700'
+                        }`}>
+                          {r.expiryBand}{r.daysRemaining !== null ? ` (${r.daysRemaining}d)` : ''}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        {canDelete && (
+                          <button type="button" onClick={() => void deleteRecord(`/api/tiruppur/dpp-records/${r.id}`)} className="text-rose-600 cursor-pointer"><Trash2 className="w-3.5 h-3.5" /></button>
                         )}
                       </td>
                     </tr>

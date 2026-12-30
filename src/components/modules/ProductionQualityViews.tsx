@@ -555,6 +555,35 @@ export function QualityView({
         <div className="p-3 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-800">{error}</div>
       )}
 
+      {rows.length > 0 && (() => {
+        const totChk = rows.reduce((s, r) => s + Number(r.checkedQty || 0), 0);
+        const totPass = rows.reduce((s, r) => s + Number(r.passedQty || 0), 0);
+        const totRej = rows.reduce((s, r) => s + Number(r.rejectedQty || 0), 0);
+        const totRew = rows.reduce((s, r) => s + Number(r.reworkQty || 0), 0);
+        const dhu = totChk > 0 ? ((totRej + totRew) / totChk) * 100 : 0;
+        const fpy = totChk > 0 ? (totPass / totChk) * 100 : 0;
+        return (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="bg-white border border-slate-200 rounded-lg p-3">
+              <div className="text-[11px] text-slate-500">Total Checked</div>
+              <div className="font-mono text-lg font-bold text-[#0F223D]">{formatNumber(totChk)}</div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-lg p-3">
+              <div className="text-[11px] text-slate-500">First-Pass Yield (FPY)</div>
+              <div className="font-mono text-lg font-bold text-[#0F766E]">{fpy.toFixed(1)}%</div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-lg p-3">
+              <div className="text-[11px] text-slate-500">Live DHU %</div>
+              <div className={`font-mono text-lg font-bold ${dhu > 4 ? 'text-rose-700' : 'text-emerald-700'}`}>{dhu.toFixed(2)}%</div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-lg p-3">
+              <div className="text-[11px] text-slate-500">Rejected / Rework</div>
+              <div className="font-mono text-lg font-bold text-rose-700">{formatNumber(totRej)} / {formatNumber(totRew)}</div>
+            </div>
+          </div>
+        );
+      })()}
+
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">

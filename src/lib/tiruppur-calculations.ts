@@ -233,3 +233,118 @@ export function evaluateSection143Ageing(challanDate: string, balanceWeightKg: n
     daysElapsed > 330 ? ('Critical' as const) : daysElapsed > 270 ? ('Warning' as const) : ('Safe' as const);
   return { daysElapsed, daysRemaining, band };
 }
+
+// ================= INDUSTRIAL ENGINEERING (SMV / SAM & LINE BALANCING) =================
+export const TIRUPPUR_SMV_PRESETS = [
+  { garmentType: 'Basic Crew Neck T-Shirt', smvMinutes: 6.5, defaultOperators: 16, defaultEff: 70 },
+  { garmentType: 'V-Neck / Graphic Tee', smvMinutes: 8.0, defaultOperators: 18, defaultEff: 65 },
+  { garmentType: 'Polo Shirt (2-Button Placket)', smvMinutes: 14.5, defaultOperators: 26, defaultEff: 60 },
+  { garmentType: 'Raglan Sweatshirt', smvMinutes: 13.0, defaultOperators: 22, defaultEff: 62 },
+  { garmentType: 'Zip Hoodie (Fleece)', smvMinutes: 24.0, defaultOperators: 32, defaultEff: 55 },
+  { garmentType: 'Kids Knit Set (Top + Bottom)', smvMinutes: 16.0, defaultOperators: 24, defaultEff: 60 },
+  { garmentType: 'Joggers / Track Pant', smvMinutes: 15.5, defaultOperators: 24, defaultEff: 62 },
+  { garmentType: 'Leggings / Lycra Bottom', smvMinutes: 7.5, defaultOperators: 16, defaultEff: 68 },
+  { garmentType: 'Tank Top / Vest', smvMinutes: 5.5, defaultOperators: 14, defaultEff: 72 },
+] as const;
+
+export function computeIeLineBalance(input: {
+  smvMinutes: number;
+  operatorCount: number;
+  shiftHours: number;
+  targetEfficiencyPct: number;
+  orderQty: number;
+  hourlyWageInr: number;
+}) {
+  const smv = Math.max(0.5, Number(input.smvMinutes || 0));
+  const ops = Math.max(1, Math.floor(Number(input.operatorCount || 1)));
+  const shiftHrs = Math.max(1, Number(input.shiftHours || 8));
+  const effPct = Math.min(100, Math.max(1, Number(input.targetEfficiencyPct || 65)));
+  const qty = Math.max(0, Math.floor(Number(input.orderQty || 0)));
+  const wageHr = Math.max(0, Number(input.hourlyWageInr || 85));
+
+  const effRatio = effPct / 100;
+  const targetPerHour = Math.max(1, Math.round((ops * 60 * effRatio) / smv));
+  const targetPerDay = Math.round(targetPerHour * shiftHrs);
+  const taktTimeMin = Number(((shiftHrs * 60) / Math.max(1, targetPerDay)).toFixed(2));
+  const requiredLineDays = qty > 0 && targetPerDay > 0 ? Number((qty / targetPerDay).toFixed(2)) : 0;
+  const dailyLineCostInr = ops * shiftHrs * wageHr;
+  const cmtCostPerPcInr = targetPerDay > 0 ? Number((dailyLineCostInr / targetPerDay).toFixed(2)) : 0;
+  const totalManMinutes = Number((qty * smv).toFixed(0));
+
+  return {
+    targetPerHour,
+    targetPerDay,
+    taktTimeMin,
+    requiredLineDays,
+    cmtCostPerPcInr,
+    totalManMinutes,
+  };
+}
+
+// ================= ESG, CARBON / WATER FOOTPRINT & DIGITAL PRODUCT PASSPORT (DPP) =================
+export const ESG_FIBER_BENCHMARKS: Record<string, { co2PerKg: number; waterLitersPerKg: number; note: string }> = {
+  'Organic Cotton': { co2PerKg: 5.9, waterLitersPerKg: 1450, note: 'Lower pesticide/fertilizer impact' },
+  'Conventional Cotton': { co2PerKg: 8.5, waterLitersPerKg: 2400, note: 'Standard Tiruppur knit cotton benchmark' },
+  'Recycled Cotton': { co2PerKg: 4.1, waterLitersPerKg: 620, note: 'GRS pre/post-consumer reclaimed cotton' },
+  'BCI Cotton': { co2PerKg: 7.4, waterLitersPerKg: 1950, note: 'Better Cotton Initiative verified lint' },
+  'CVC Blend (60/40)': { co2PerKg: 7.2, waterLitersPerKg: 1550, note: 'Cotton-poly knit blend' },
+  'Recycled Polyester (rPET)': { co2PerKg: 5.2, waterLitersPerKg: 210, note: 'GRS bottle-to-yarn knit' },
+  'Polyester': { co2PerKg: 9.5, waterLitersPerKg: 350, note: 'Virgin filament / spun polyester' },
+  'Viscose / Modal': { co2PerKg: 6.8, waterLitersPerKg: 1200, note: 'Cellulosic knit fiber' },
+};
+
+export const COMPLIANCE_STANDARDS = [
+  'GOTS (Organic Textile)',
+  'OCS (Organic Content)',
+  'GRS (Global Recycled)',
+  'OEKO-TEX Standard 100',
+  'BCI (Better Cotton)',
+  'SEDEX / SMETA 4-Pillar',
+  'WRAP',
+  'BSCI (amfori)',
+  'SA8000',
+  'ZDHC / ZLD Dyeing Consent',
+  'ISO 9001:2015',
+  'HIGG FEM / FSLM',
+] as const;
+
+export function computeEsgFootprint(input: {
+  fiberType: string;
+  garmentWeightKg: number;
+  zldDyeing: boolean;
+  solarPowered: boolean;
+  recycledPackaging: boolean;
+}) {
+  const bench = ESG_FIBER_BENCHMARKS[input.fiberType] ?? ESG_FIBER_BENCHMARKS['Conventional Cotton'];
+  const wt = Math.max(0.01, Number(input.garmentWeightKg || 0.22));
+  // Factor ~1.22x gross fabric weight for knitting/dyeing/cutting process losses
+  const effectiveFiberKg = wt * 1.22;
+
+  let co2 = effectiveFiberKg * bench.co2PerKg;
+  let water = effectiveFiberKg * bench.waterLitersPerKg;
+
+  if (input.zldDyeing) water *= 0.45; // Zero Liquid Discharge reclaims ~55% wet-process water
+  if (input.solarPowered) co2 *= 0.80; // Rooftop solar/wind offsets ~20% plant energy CO2e
+  if (input.recycledPackaging) co2 = Math.max(0.1, co2 - 0.08);
+
+  return {
+    co2KgPerPc: Number(co2.toFixed(2)),
+    waterLitersPerPc: Math.round(water),
+    benchmarkNote: bench.note,
+  };
+}
+
+export function evaluateCertExpiry(validUntil: string): {
+  daysRemaining: number | null;
+  expiryBand: 'Active' | 'Expiring Soon' | 'Expired' | 'No Expiry';
+} {
+  if (!validUntil) return { daysRemaining: null, expiryBand: 'No Expiry' };
+  const dt = new Date(validUntil);
+  if (Number.isNaN(dt.getTime())) return { daysRemaining: null, expiryBand: 'No Expiry' };
+  const now = new Date();
+  const daysRemaining = Math.ceil((dt.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+  const expiryBand =
+    daysRemaining < 0 ? ('Expired' as const) : daysRemaining <= 60 ? ('Expiring Soon' as const) : ('Active' as const);
+  return { daysRemaining, expiryBand };
+}
+

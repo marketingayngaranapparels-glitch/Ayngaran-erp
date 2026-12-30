@@ -46,12 +46,17 @@ import {
   exportIncentiveRecords,
   pieceRateEntries,
   qcComplianceLogs,
+  ieLinePlans,
+  dppComplianceRecords,
 } from './src/db/schema.ts';
 import {
   computeKnitProgramme,
   evaluateAqlInspection,
   evaluateFourPointRoll,
   evaluateSection143Ageing,
+  computeIeLineBalance,
+  computeEsgFootprint,
+  evaluateCertExpiry,
 } from './src/lib/tiruppur-calculations.ts';
 import { parseAssignedBuyerIds, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { seedInitialErpDataIfEmpty, ensureRolePermissionsSeeded } from './src/server/seed.ts';
@@ -12385,6 +12390,292 @@ app.delete('/api/tiruppur/qc-logs/:id', requireAuth, async (req: AuthRequest, re
     res.json({ deleted: true });
   } catch (err) {
     sendError(res, err, 'Failed to delete QC compliance log.');
+  }
+});
+
+// Live Shop-Floor Analytics: Line Efficiency %, DHU % & First-Pass Yield (read-only over existing tables)
+app.get('/api/tiruppur/floor-analytics', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canView'))) return;
+  try {
+    const [prodRows, qcRows, allOrders] = await Promise.all([
+      db.select().from(productionLogs).orderBy(desc(productionLogs.id)),
+      db.select().from(qualityInspections).orderBy(desc(qualityInspections.id)),
+      db.select({ id: orders.id, buyerId: orders.buyerId, orderNo: orders.orderNo }).from(orders),
+    ]);
+    const oMap = new Map(allOrders.map((o) => [o.id, o]));
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    const allowOrder = (orderId: number | null | undefined) => {
+      if (scopedBuyerIds === null) return true;
+      if (!orderId) return true;
+      const ord = oMap.get(orderId);
+      return Boolean(ord && scopedBuyerIds.includes(ord.buyerId));
+    };
+
+    const visProd = prodRows.filter((p) => allowOrder(p.orderId));
+    const visQc = qcRows.filter((q) => allowOrder(q.orderId));
+
+    const lineAgg = new Map<
+      string,
+      {
+        lineNumber: string;
+        stage: string;
+        logsCount: number;
+        totalTarget: number;
+        totalActual: number;
+        totalGood: number;
+        totalRejected: number;
+        totalRework: number;
+        effSum: number;
+      }
+    >();
+    for (const p of visProd) {
+      const line = String(p.lineNumber || p.stage || 'General').trim();
+      const key = `${line}::${p.stage}`;
+      const cur = lineAgg.get(key) ?? {
+        lineNumber: line,
+        stage: p.stage,
+        logsCount: 0,
+        totalTarget: 0,
+        totalActual: 0,
+        totalGood: 0,
+        totalRejected: 0,
+        totalRework: 0,
+        effSum: 0,
+      };
+      cur.logsCount += 1;
+      cur.totalTarget += Number(p.targetQty || 0);
+      cur.totalActual += Number(p.actualQty || 0);
+      cur.totalGood += Number(p.goodQty || 0);
+      cur.totalRejected += Number(p.rejectedQty || 0);
+      cur.totalRework += Number(p.reworkQty || 0);
+      cur.effSum += Number(p.efficiencyPct || 0);
+      lineAgg.set(key, cur);
+    }
+
+    const lines = Array.from(lineAgg.values()).map((l) => {
+      const avgEff =
+        l.totalTarget > 0
+          ? Number(((l.totalActual / l.totalTarget) * 100).toFixed(1))
+          : l.logsCount > 0
+            ? Number((l.effSum / l.logsCount).toFixed(1))
+            : 0;
+      const dhuPct =
+        l.totalActual > 0
+          ? Number((((l.totalRejected + l.totalRework) / l.totalActual) * 100).toFixed(2))
+          : 0;
+      const firstPassYieldPct =
+        l.totalActual > 0
+          ? Number((Math.max(0, l.totalActual - l.totalRejected - l.totalRework) / l.totalActual * 100).toFixed(1))
+          : 0;
+      return {
+        ...l,
+        avgEfficiencyPct: avgEff,
+        dhuPct,
+        firstPassYieldPct,
+      };
+    });
+
+    const totalChecked = visQc.reduce((s, q) => s + Number(q.checkedQty || 0), 0);
+    const totalPassed = visQc.reduce((s, q) => s + Number(q.passedQty || 0), 0);
+    const totalQcRej = visQc.reduce((s, q) => s + Number(q.rejectedQty || 0), 0);
+    const totalQcRework = visQc.reduce((s, q) => s + Number(q.reworkQty || 0), 0);
+    const overallDhuPct =
+      totalChecked > 0 ? Number((((totalQcRej + totalQcRework) / totalChecked) * 100).toFixed(2)) : 0;
+    const overallFpyPct =
+      totalChecked > 0 ? Number(((totalPassed / totalChecked) * 100).toFixed(1)) : 0;
+
+    res.json({
+      summary: {
+        totalInspections: visQc.length,
+        totalChecked,
+        totalPassed,
+        overallDhuPct,
+        overallFpyPct,
+        activeLines: lines.length,
+      },
+      lines,
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to load live floor efficiency & DHU analytics.');
+  }
+});
+
+// Industrial Engineering: SMV / SAM & Line Balancing Plans
+app.get('/api/tiruppur/ie-plans', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canView'))) return;
+  try {
+    const [rows, allOrders] = await Promise.all([
+      db.select().from(ieLinePlans).orderBy(desc(ieLinePlans.id)),
+      db.select({ id: orders.id, buyerId: orders.buyerId, orderNo: orders.orderNo, styleNumber: orders.styleNumber }).from(orders),
+    ]);
+    const oMap = new Map(allOrders.map((o) => [o.id, o]));
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    const visible =
+      scopedBuyerIds !== null
+        ? rows.filter((r) => !r.orderId || (oMap.get(r.orderId) && scopedBuyerIds.includes(oMap.get(r.orderId)!.buyerId)))
+        : rows;
+    res.json(
+      visible.map((r) => ({
+        ...r,
+        orderNo: r.orderId ? oMap.get(r.orderId)?.orderNo ?? '' : '',
+      })),
+    );
+  } catch (err) {
+    sendError(res, err, 'Failed to load IE / SMV line plans.');
+  }
+});
+
+app.post('/api/tiruppur/ie-plans', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canCreate'))) return;
+  try {
+    const b = req.body ?? {};
+    const calc = computeIeLineBalance({
+      smvMinutes: Number(b.smvMinutes || 8.5),
+      operatorCount: Number(b.operatorCount || 20),
+      shiftHours: Number(b.shiftHours || 8),
+      targetEfficiencyPct: Number(b.targetEfficiencyPct || 65),
+      orderQty: Number(b.orderQty || 0),
+      hourlyWageInr: Number(b.hourlyWageInr || 85),
+    });
+    const inserted = await db
+      .insert(ieLinePlans)
+      .values({
+        orderId: b.orderId ? Number(b.orderId) : null,
+        styleNumber: String(b.styleNumber ?? '').trim(),
+        lineNumber: String(b.lineNumber ?? 'Line 01').trim(),
+        garmentType: String(b.garmentType ?? 'Basic Crew Neck T-Shirt').trim(),
+        smvMinutes: Number(b.smvMinutes || 8.5),
+        operatorCount: Math.max(1, Math.floor(Number(b.operatorCount || 20))),
+        helperCount: Math.max(0, Math.floor(Number(b.helperCount || 4))),
+        shiftHours: Number(b.shiftHours || 8),
+        targetEfficiencyPct: Number(b.targetEfficiencyPct || 65),
+        orderQty: Math.max(0, Math.floor(Number(b.orderQty || 0))),
+        hourlyWageInr: Number(b.hourlyWageInr || 85),
+        targetPerHour: calc.targetPerHour,
+        targetPerDay: calc.targetPerDay,
+        requiredLineDays: calc.requiredLineDays,
+        cmtCostPerPcInr: calc.cmtCostPerPcInr,
+        remarks: String(b.remarks ?? '').trim(),
+        createdBy: req.erpUser?.fullName || req.erpUser?.email || '',
+      })
+      .returning();
+    await logActivity(req, 'tiruppur', 'CREATE', 'ie_line_plan', inserted[0].id, `${inserted[0].lineNumber} · ${calc.targetPerDay} pcs/day`);
+    res.status(201).json(inserted[0]);
+  } catch (err) {
+    sendError(res, err, 'Failed to save IE / SMV line plan.');
+  }
+});
+
+app.delete('/api/tiruppur/ie-plans/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canDelete'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return void res.status(400).json({ error: 'Invalid ID.' });
+    await db.delete(ieLinePlans).where(eq(ieLinePlans.id, id));
+    res.json({ deleted: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to delete IE / SMV line plan.');
+  }
+});
+
+// EU Digital Product Passport (DPP), ESG Carbon/Water Footprint & Compliance Certifications
+app.get('/api/tiruppur/dpp-records', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canView'))) return;
+  try {
+    const [rows, allOrders, allSuppliers] = await Promise.all([
+      db.select().from(dppComplianceRecords).orderBy(desc(dppComplianceRecords.id)),
+      db.select({ id: orders.id, buyerId: orders.buyerId, orderNo: orders.orderNo, styleNumber: orders.styleNumber }).from(orders),
+      db.select({ id: suppliers.id, companyName: suppliers.companyName }).from(suppliers),
+    ]);
+    const oMap = new Map(allOrders.map((o) => [o.id, o]));
+    const sMap = new Map(allSuppliers.map((s) => [s.id, s.companyName]));
+    const scopedBuyerIds = getScopedBuyerIds(req);
+    const visible =
+      scopedBuyerIds !== null
+        ? rows.filter((r) => !r.orderId || (oMap.get(r.orderId) && scopedBuyerIds.includes(oMap.get(r.orderId)!.buyerId)))
+        : rows;
+    res.json(
+      visible.map((r) => {
+        const exp = evaluateCertExpiry(r.validUntil);
+        return {
+          ...r,
+          orderNo: r.orderId ? oMap.get(r.orderId)?.orderNo ?? '' : '',
+          supplierName: r.supplierId ? sMap.get(r.supplierId) ?? '' : '',
+          daysRemaining: exp.daysRemaining,
+          expiryBand: exp.expiryBand,
+        };
+      }),
+    );
+  } catch (err) {
+    sendError(res, err, 'Failed to load DPP / ESG compliance records.');
+  }
+});
+
+app.post('/api/tiruppur/dpp-records', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canCreate'))) return;
+  try {
+    const b = req.body ?? {};
+    const recordType = b.recordType === 'Certificate' ? 'Certificate' : 'DPP';
+    const fiberType = String(b.fiberType ?? 'Organic Cotton');
+    const garmentWeightKg = Math.max(0.01, Number(b.garmentWeightKg || 0.22));
+    const zldDyeing = Boolean(b.zldDyeing ?? true);
+    const solarPowered = Boolean(b.solarPowered ?? false);
+    const recycledPackaging = Boolean(b.recycledPackaging ?? true);
+    const esg = computeEsgFootprint({ fiberType, garmentWeightKg, zldDyeing, solarPowered, recycledPackaging });
+    const exp = evaluateCertExpiry(String(b.validUntil ?? ''));
+    const computedStatus =
+      recordType === 'Certificate' && exp.expiryBand === 'Expired'
+        ? 'Expired'
+        : String(b.status || 'Active');
+
+    const inserted = await db
+      .insert(dppComplianceRecords)
+      .values({
+        orderId: b.orderId ? Number(b.orderId) : null,
+        supplierId: b.supplierId ? Number(b.supplierId) : null,
+        recordType,
+        buyerName: String(b.buyerName ?? '').trim(),
+        styleNumber: String(b.styleNumber ?? '').trim(),
+        fiberType,
+        garmentWeightKg,
+        zldDyeing,
+        solarPowered,
+        recycledPackaging,
+        waterLitersPerPc: esg.waterLitersPerPc,
+        co2KgPerPc: esg.co2KgPerPc,
+        certStandard: String(b.certStandard ?? 'GOTS').trim(),
+        certNumber: String(b.certNumber ?? '').trim(),
+        issuingBody: String(b.issuingBody ?? '').trim(),
+        validFrom: String(b.validFrom ?? '').trim(),
+        validUntil: String(b.validUntil ?? '').trim(),
+        scopeNotes: String(b.scopeNotes ?? '').trim(),
+        status: computedStatus,
+        createdBy: req.erpUser?.fullName || req.erpUser?.email || '',
+      })
+      .returning();
+    await logActivity(req, 'tiruppur', 'CREATE', 'dpp_compliance', inserted[0].id, `${recordType} · ${inserted[0].certStandard}`);
+    res.status(201).json({ ...inserted[0], ...exp });
+  } catch (err) {
+    sendError(res, err, 'Failed to save DPP / ESG compliance record.');
+  }
+});
+
+app.delete('/api/tiruppur/dpp-records/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res)) return;
+  if (!(await checkPermission(req, res, 'tiruppur', 'canDelete'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return void res.status(400).json({ error: 'Invalid ID.' });
+    await db.delete(dppComplianceRecords).where(eq(dppComplianceRecords.id, id));
+    res.json({ deleted: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to delete DPP / ESG compliance record.');
   }
 });
 
