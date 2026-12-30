@@ -317,11 +317,12 @@ export function ErpLayout({
             <button
               type="button"
               onClick={() => setGuideOpen(true)}
-              className="inline-flex items-center justify-center h-8 w-8 rounded-md border border-slate-300 bg-white text-slate-600 hover:border-[#0F766E] hover:text-[#0F766E] transition-colors cursor-pointer"
-              title="ERP Workflow Guide & Tips"
-              aria-label="ERP Workflow Guide & Tips"
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-slate-300 bg-white text-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              title="Complete User Manual & PDF Download"
+              aria-label="Complete User Manual & PDF Download"
             >
-              <HelpCircle className="w-4 h-4" />
+              <HelpCircle className="w-3.5 h-3.5 text-[#0F766E]" />
+              <span className="hidden md:inline">Manual</span>
             </button>
             {canOpenTna && user.role !== 'Buyer' && user.role !== 'Supplier' && (
               <button

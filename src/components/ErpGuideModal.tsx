@@ -1,86 +1,23 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   X,
   ArrowRight,
-  CheckCircle2,
+  Download,
+  FileSpreadsheet,
+  BookOpen,
   Lightbulb,
   Users,
-  ClipboardList,
-  Calculator,
-  Target,
-  CalendarClock,
-  ShoppingBag,
-  Factory,
-  TrendingUp,
+  CheckCircle2,
 } from 'lucide-react';
 import type { NavModuleKey } from '../lib/erp-constants.ts';
-
-interface WorkflowStep {
-  step: number;
-  title: string;
-  tip: string;
-  module: NavModuleKey;
-  icon: React.FC<{ className?: string }>;
-}
-
-const ERP_FLOW_STEPS: WorkflowStep[] = [
-  {
-    step: 1,
-    title: 'Buyer & Merchandiser Setup',
-    tip: 'Assign each buyer to their merchandiser login so dashboards and orders stay cleanly separated.',
-    module: 'buyers',
-    icon: Users,
-  },
-  {
-    step: 2,
-    title: 'Confirm Order & Size Breakdown',
-    tip: 'Keep header Order Qty and Unit Price matched to the size/colour breakdown lines.',
-    module: 'orders',
-    icon: ClipboardList,
-  },
-  {
-    step: 3,
-    title: 'Costing Sheet (INR Rates)',
-    tip: 'Enter fabric, trims, CMT & print rates in INR, then lock only the final approved revision.',
-    module: 'costing',
-    icon: Calculator,
-  },
-  {
-    step: 4,
-    title: 'Fix Order Budget Caps',
-    tip: 'Enter total order fabric kg (not per-piece kg), verify totals vs costing, and lock for PO control.',
-    module: 'budget',
-    icon: Target,
-  },
-  {
-    step: 5,
-    title: 'Generate & Sync T&A Calendar',
-    tip: 'Run "Generate & Sync All Missing" once per new order so POs, job work, and daily output auto-sync.',
-    module: 'tna',
-    icon: CalendarClock,
-  },
-  {
-    step: 6,
-    title: 'Supplier Mapping, POs & Job Work',
-    tip: 'Tag every supplier under the right department (Fabric, Trims, Job Work) so PO dropdowns stay exact.',
-    module: 'purchasing',
-    icon: ShoppingBag,
-  },
-  {
-    step: 7,
-    title: 'Daily Production, QC & Packing',
-    tip: 'Log daily line output, inline/final QC checks, and packing lists to keep T&A and buyer status live.',
-    module: 'production',
-    icon: Factory,
-  },
-  {
-    step: 8,
-    title: 'Order P&L & Closure',
-    tip: 'Compare confirmed revenue vs fixed budget, PO spend, and job work before closing shipped orders.',
-    module: 'pnl',
-    icon: TrendingUp,
-  },
-];
+import {
+  downloadUserManualCsv,
+  downloadUserManualPdf,
+  ERP_MANUAL_SECTIONS,
+  ERP_QUICK_START_FLOW,
+  ERP_ROLE_MATRIX,
+  type ManualSectionKey,
+} from '../lib/user-manual.ts';
 
 export function ErpGuideModal({
   open,
@@ -95,107 +32,250 @@ export function ErpGuideModal({
   isAdmin: boolean;
   onNavigate: (key: NavModuleKey) => void;
 }) {
+  const [activeTab, setActiveTab] = useState<ManualSectionKey>('quickstart');
+  const [downloadedMsg, setDownloadedMsg] = useState('');
+
   if (!open) return null;
+
+  const canOpen = (key: NavModuleKey) =>
+    isAdmin || key === 'onhand' || allowedModules.has(key);
+
+  const handleDownloadPdf = () => {
+    downloadUserManualPdf();
+    setDownloadedMsg('PDF User Manual downloaded (Ayngaran_Apparels_ERP_User_Manual.pdf).');
+  };
+
+  const handleDownloadCsv = () => {
+    downloadUserManualCsv();
+    setDownloadedMsg('SOP Checklist downloaded (Ayngaran_Apparels_ERP_SOP_Checklist.csv).');
+  };
+
+  const currentSection = ERP_MANUAL_SECTIONS.find((s) => s.key === activeTab);
+
+  const tabs: Array<{ key: ManualSectionKey; label: string }> = [
+    { key: 'quickstart', label: 'Start Flow & Roles' },
+    ...ERP_MANUAL_SECTIONS.map((s) => ({ key: s.key, label: s.shortLabel })),
+  ];
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/45 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/50 backdrop-blur-[1px]"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="Garment ERP Workflow Guide"
+      aria-label="Ayngaran ERP User Manual"
     >
       <div
-        className="w-full max-w-[780px] max-h-[86vh] bg-white rounded-xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden"
+        className="w-full max-w-[980px] max-h-[90vh] bg-white rounded-xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-5 py-4 bg-[#0F223D] text-white flex items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold">Ayngaran ERP — Recommended Workflow &amp; Tips</h2>
+        {/* Header */}
+        <div className="px-5 py-4 bg-[#0F223D] text-white flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold flex items-center gap-2">
+              <BookOpen className="w-4 h-4 text-teal-300 shrink-0" />
+              <span>Ayngaran Apparels ERP — Complete User Manual &amp; SOP</span>
+            </h2>
             <p className="text-xs text-slate-300 mt-0.5">
-              Follow this proven garment-manufacturing sequence for accurate T&amp;A, costing, PO control, and P&amp;L.
+              Step-by-step guide for every department: Overview, Merchandising, Sourcing &amp; Stores, Production &amp; Dispatch, Finance &amp; Admin.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 text-slate-300 hover:text-white rounded cursor-pointer"
-            aria-label="Close guide"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#0F766E] hover:bg-teal-600 text-white text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" /> Download PDF Manual
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadCsv}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" /> CSV
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 text-slate-300 hover:text-white rounded cursor-pointer"
+              aria-label="Close manual"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {ERP_FLOW_STEPS.map((s) => {
-              const Icon = s.icon;
-              const allowed = isAdmin || allowedModules.has(s.module);
-              return (
-                <div
-                  key={s.step}
-                  className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70 flex flex-col justify-between gap-2.5"
-                >
-                  <div className="flex items-start gap-2.5">
-                    <span className="w-6 h-6 rounded-full bg-[#0F223D] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
-                      {s.step}
-                    </span>
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-semibold text-[#0F223D] flex items-center gap-1.5">
-                        <Icon className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
-                        <span>{s.title}</span>
+        {/* Section Tabs */}
+        <div className="px-4 pt-2 border-b border-slate-200 bg-slate-50 flex overflow-x-auto gap-1 shrink-0">
+          {tabs.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              onClick={() => setActiveTab(t.key)}
+              className={`px-3 py-2 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                activeTab === t.key
+                  ? 'border-[#0F766E] text-[#0F766E] bg-white rounded-t'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {downloadedMsg && (
+          <div className="mx-5 mt-3 px-3 py-2 rounded-md bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center justify-between">
+            <span className="inline-flex items-center gap-1.5">
+              <CheckCircle2 className="w-3.5 h-3.5" /> {downloadedMsg}
+            </span>
+            <button type="button" onClick={() => setDownloadedMsg('')} className="underline cursor-pointer">
+              OK
+            </button>
+          </div>
+        )}
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {activeTab === 'quickstart' ? (
+            <>
+              <div>
+                <h3 className="text-sm font-semibold text-[#0F223D] mb-2">
+                  End-to-End 10-Step Garment Order Workflow
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {ERP_QUICK_START_FLOW.map((s) => (
+                    <div
+                      key={s.step}
+                      className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70 flex flex-col justify-between gap-2"
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <span className="w-6 h-6 rounded-full bg-[#0F223D] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                          {s.step}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-[#0F223D]">
+                            {s.stage} <span className="font-normal text-slate-500">· {s.owner}</span>
+                          </div>
+                          <p className="text-xs text-slate-600 mt-1 leading-relaxed">{s.action}</p>
+                        </div>
                       </div>
-                      <p className="text-xs text-slate-600 mt-1 leading-relaxed">{s.tip}</p>
+                      {canOpen(s.moduleKey) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onNavigate(s.moduleKey);
+                            onClose();
+                          }}
+                          className="self-end inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F766E] hover:text-[#0F223D] cursor-pointer"
+                        >
+                          Open <ArrowRight className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <h3 className="text-sm font-semibold text-[#0F223D] mb-2 flex items-center gap-1.5">
+                  <Users className="w-4 h-4 text-[#0F766E]" /> Role-by-Role Daily Access Guide
+                </h3>
+                <div className="border border-slate-200 rounded-lg overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                        <tr>
+                          <th className="px-3 py-2 text-left">Role</th>
+                          <th className="px-3 py-2 text-left">Modules Used Daily</th>
+                          <th className="px-3 py-2 text-left">Core Responsibility</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {ERP_ROLE_MATRIX.map((r) => (
+                          <tr key={r.role}>
+                            <td className="px-3 py-2 font-semibold text-[#0F223D] whitespace-nowrap">{r.role}</td>
+                            <td className="px-3 py-2 text-slate-600">{r.dailyModules}</td>
+                            <td className="px-3 py-2 text-slate-700">{r.keyResponsibility}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </>
+          ) : currentSection ? (
+            <div className="space-y-4">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0F223D]">{currentSection.title}</h3>
+                <p className="text-xs text-slate-500 mt-0.5">{currentSection.description}</p>
+              </div>
+              <div className="space-y-3">
+                {currentSection.modules.map((m) => (
+                  <div
+                    key={m.moduleKey}
+                    className="rounded-lg border border-slate-200 bg-white overflow-hidden"
+                  >
+                    <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[13px] font-semibold text-[#0F223D]">{m.title}</div>
+                        <div className="text-[11px] text-slate-500">Who uses: {m.whoUses}</div>
+                      </div>
+                      {canOpen(m.moduleKey) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onNavigate(m.moduleKey);
+                            onClose();
+                          }}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F766E] hover:text-[#0F223D] cursor-pointer"
+                        >
+                          Open module <ArrowRight className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="p-4 space-y-2.5 text-xs">
+                      <p className="text-slate-700 font-medium">{m.purpose}</p>
+                      <ol className="list-decimal list-inside space-y-1 text-slate-600 leading-relaxed">
+                        {m.steps.map((st, idx) => (
+                          <li key={idx}>{st}</li>
+                        ))}
+                      </ol>
+                      <div className="rounded-md bg-teal-50/70 border border-teal-200 px-3 py-2 text-[11px] text-teal-900 flex items-start gap-1.5">
+                        <Lightbulb className="w-3.5 h-3.5 text-[#0F766E] shrink-0 mt-0.5" />
+                        <span><strong>Tip:</strong> {m.importantTip}</span>
+                      </div>
                     </div>
                   </div>
-                  {allowed && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onNavigate(s.module);
-                        onClose();
-                      }}
-                      className="self-end inline-flex items-center gap-1 text-xs font-semibold text-[#0F766E] hover:text-[#0F223D] cursor-pointer"
-                    >
-                      Open module <ArrowRight className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="p-4 rounded-lg border border-teal-200 bg-teal-50/70 space-y-2">
-            <div className="text-xs font-semibold text-[#0F223D] flex items-center gap-1.5">
-              <Lightbulb className="w-4 h-4 text-[#0F766E]" />
-              Ready-to-Use Advanced Knitwear ERP Features (Live Now)
+                ))}
+              </div>
             </div>
-            <ul className="text-xs text-slate-700 space-y-1.5">
-              <li className="flex items-start gap-2">
-                <CheckCircle2 className="w-3.5 h-3.5 text-[#0F766E] shrink-0 mt-0.5" />
-                <span><strong>Tiruppur Knit Suite (7 Tabs):</strong> Yarn-to-Fabric BOM, GST Sec 143 1-year job-work ageing, Piece-Rate Wages, ISO AQL / 4-Point / Needle QC, SMV &amp; Line Load (with live DHU %), EU Digital Product Passport (ESG / CO₂e / ZLD), and DBK / RoDTEP / LUT tracking.</span>
-              </li>
-              <li className="flex items-start gap-2">
-                <CheckCircle2 className="w-3.5 h-3.5 text-[#0F766E] shrink-0 mt-0.5" />
-                <span><strong>Budget Freeze &amp; Costing Sync:</strong> Approved cost sheet prices sync directly into Budget Fixing; once locked, POs are strictly controlled against the fixed cap.</span>
-              </li>
-              <li className="flex items-start gap-2">
-                <CheckCircle2 className="w-3.5 h-3.5 text-[#0F766E] shrink-0 mt-0.5" />
-                <span><strong>Official Accessory PO Format (No. 2047 Style):</strong> Print/PDF-ready GST purchase orders with Indian rupee words, declarations, and signatory blocks for all 20 accessories.</span>
-              </li>
-              <li className="flex items-start gap-2">
-                <CheckCircle2 className="w-3.5 h-3.5 text-[#0F766E] shrink-0 mt-0.5" />
-                <span><strong>Quick Find (Ctrl+K) &amp; Barcode/QR Bundles:</strong> Instant search across buyers, orders, styles, suppliers, and POs, plus serialized QR bundle tracking.</span>
-              </li>
-            </ul>
-          </div>
+          ) : null}
         </div>
 
-        <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end text-xs">
+        {/* Footer */}
+        <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#0F766E] text-[#0F766E] bg-white font-semibold hover:bg-teal-50 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" /> Download Full PDF Manual
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 text-slate-700 bg-white font-semibold hover:bg-slate-100 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" /> Download SOP Checklist (CSV)
+            </button>
+          </div>
           <button
             type="button"
             onClick={onClose}
-            className="px-3 py-1.5 rounded-md bg-[#0F223D] text-white font-semibold hover:bg-[#193357] cursor-pointer"
+            className="px-3.5 py-1.5 rounded-md bg-[#0F223D] text-white font-semibold hover:bg-[#193357] cursor-pointer"
           >
             Done
           </button>
