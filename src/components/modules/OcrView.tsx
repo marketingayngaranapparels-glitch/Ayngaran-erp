@@ -232,7 +232,7 @@ export function OcrView({
           <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto">
             {docs.length === 0 && (
               <div className="p-8 text-center text-xs text-slate-500">
-                No documents uploaded yet. Upload a supplier invoice or fabric bill above to run Gemini OCR.
+                No documents uploaded yet.
               </div>
             )}
             {docs.map((d) => (

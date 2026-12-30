@@ -1052,7 +1052,7 @@ export function OrdersView({
               <p className="text-slate-600">
                 {extractMeta.matchedBuyerName
                   ? `Matched existing buyer: ${extractMeta.matchedBuyerName}. Verify all fields before saving.`
-                  : 'Please verify the extracted buyer and order details below before saving to the database.'}
+                  : 'Please verify the extracted buyer and order details below before saving.'}
               </p>
               {extractMeta.warnings.length > 0 && (
                 <ul className="list-disc list-inside text-amber-800 space-y-0.5 pt-1">

@@ -599,7 +599,7 @@ export function ReportsView() {
         const cols = Object.keys(rows[0]).slice(0, 8);
         exportTableToPdf(
           label,
-          `${rows.length} records exported from PostgreSQL${fromDate || toDate ? ` (${fromDate || 'start'} to ${toDate || 'today'})` : ''}`,
+          `${rows.length} records exported${fromDate || toDate ? ` (${fromDate || 'start'} to ${toDate || 'today'})` : ''}`,
           cols,
           rows.map((r) => cols.map((c) => String(r[c] ?? ''))),
           `ayngaran-${key}-report.pdf`,
@@ -614,7 +614,7 @@ export function ReportsView() {
     <div className="space-y-5">
       <PageHeader
         title="Management Reports & Exports"
-        subtitle="Generate 21 live downloadable CSV (Excel-compatible) and PDF reports directly from the central PostgreSQL database."
+        subtitle="Download CSV and PDF reports."
       />
 
       <div className="bg-white border border-slate-200 rounded-lg p-3.5 grid sm:grid-cols-4 gap-3 items-end">
@@ -1201,7 +1201,7 @@ export function AdminView() {
     <div className="space-y-6">
       <PageHeader
         title="Admin & Merchandiser Unique IDs & Permissions"
-        subtitle="Manage your single Admin account and create up to 15+ unique Merchandiser IDs with salted password logins. No Google sign-in required."
+        subtitle="Manage Admin and Merchandiser accounts and role permissions."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <button

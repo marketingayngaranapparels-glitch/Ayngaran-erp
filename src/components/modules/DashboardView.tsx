@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Sparkles, RefreshCw, AlertTriangle, Loader2, FileText, Download, Activity, CalendarClock } from 'lucide-react';
+import { RefreshCw, AlertTriangle, FileText, Download, Activity, CalendarClock } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { formatCurrency, formatNumber, PRODUCTION_STAGES } from '../../lib/erp-constants.ts';
 import {
@@ -130,9 +130,6 @@ export function DashboardView({
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
 
-  const [aiQuestion, setAiQuestion] = useState('');
-  const [aiInsight, setAiInsight] = useState('');
-  const [aiLoading, setAiLoading] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
 
   async function loadDashboard() {
@@ -165,24 +162,6 @@ export function DashboardView({
   useEffect(() => {
     void loadDashboard();
   }, [buyerId, orderId, department, fromDate, toDate]);
-
-  async function runAiBrief() {
-    setAiLoading(true);
-    setAiInsight('');
-    try {
-      const res = await authFetch('/api/ai/insight', {
-        method: 'POST',
-        body: JSON.stringify({ question: aiQuestion }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'AI briefing failed.');
-      setAiInsight(json.insight);
-    } catch (err) {
-      setAiInsight(err instanceof Error ? err.message : 'Unable to generate executive brief.');
-    } finally {
-      setAiLoading(false);
-    }
-  }
 
   const k = data?.kpis;
   const effectiveBuyerId = activeBuyerId ? String(activeBuyerId) : buyerId;
@@ -873,77 +852,41 @@ export function DashboardView({
         </div>
       </div>
 
-      {/* Bottom Split: Alerts + AI Executive Brief (hidden for Buyer logins) */}
-      {!isBuyer && (
-        <div className="grid lg:grid-cols-12 gap-5">
-          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-sm font-semibold text-[#0F223D] flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-600" />
-                Minimum Stock & Quality Alerts
-              </h2>
-            </div>
-
-            <div className="divide-y divide-slate-100">
-              {(data?.lowStockAlerts ?? []).length === 0 && (data?.openQualityCaps ?? []).length === 0 && (
-                <p className="text-xs text-slate-500 py-3">No active stock or quality alerts.</p>
-              )}
-              {(data?.lowStockAlerts ?? []).map((item) => (
-                <div key={item.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                  <div className="min-w-0">
-                    <div className="font-medium text-slate-900 truncate">{item.itemName}</div>
-                    <div className="text-slate-500 font-mono">
-                      {item.itemCode} · Min {item.minStockLevel} {item.unit}
-                    </div>
-                  </div>
-                  <span className="font-mono font-semibold text-rose-700 whitespace-nowrap">
-                    {item.balanceQty} {item.unit}
-                  </span>
-                </div>
-              ))}
-              {(data?.openQualityCaps ?? []).map((cap) => (
-                <div key={cap.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                  <div className="min-w-0">
-                    <div className="font-medium text-slate-900">
-                      {cap.inspectionType}: {cap.defectCategory}
-                    </div>
-                    <div className="text-slate-500">{cap.responsibleDept} Department</div>
-                  </div>
-                  <StatusText status={cap.status} />
-                </div>
-              ))}
-            </div>
+      {/* Active Stock & Quality Alerts (only rendered when alerts exist) */}
+      {!isBuyer && ((data?.lowStockAlerts ?? []).length > 0 || (data?.openQualityCaps ?? []).length > 0) && (
+        <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="font-display text-sm font-semibold text-[#0F223D] flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600" />
+              Minimum Stock &amp; Quality Alerts
+            </h2>
           </div>
 
-          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-5">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="font-display text-sm font-semibold text-[#0F223D] flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-[#0F766E]" />
-                Management Operations Brief
-              </h2>
-            </div>
-            <p className="text-xs text-slate-500 mb-3">
-              Generate an intelligent summary grounded in your live PostgreSQL orders, stock alerts,
-              pending samples, receivables, and quality checks.
-            </p>
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                value={aiQuestion}
-                onChange={(e) => setAiQuestion(e.target.value)}
-                placeholder="Optional question (e.g. Which order needs urgent fabric replenishment?)"
-                className={inputClass}
-              />
-              <button type="button" onClick={runAiBrief} disabled={aiLoading} className={btnTeal}>
-                {aiLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                Generate brief
-              </button>
-            </div>
-            {aiInsight && (
-              <div className="mt-4 p-4 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-700 leading-relaxed whitespace-pre-wrap">
-                {aiInsight}
+          <div className="divide-y divide-slate-100">
+            {(data?.lowStockAlerts ?? []).map((item) => (
+              <div key={item.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                <div className="min-w-0">
+                  <div className="font-medium text-slate-900 truncate">{item.itemName}</div>
+                  <div className="text-slate-500 font-mono">
+                    {item.itemCode} · Min {item.minStockLevel} {item.unit}
+                  </div>
+                </div>
+                <span className="font-mono font-semibold text-rose-700 whitespace-nowrap">
+                  {item.balanceQty} {item.unit}
+                </span>
               </div>
-            )}
+            ))}
+            {(data?.openQualityCaps ?? []).map((cap) => (
+              <div key={cap.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                <div className="min-w-0">
+                  <div className="font-medium text-slate-900">
+                    {cap.inspectionType}: {cap.defectCategory}
+                  </div>
+                  <div className="text-slate-500">{cap.responsibleDept} Department</div>
+                </div>
+                <StatusText status={cap.status} />
+              </div>
+            ))}
           </div>
         </div>
       )}

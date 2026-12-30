@@ -191,8 +191,7 @@ export function ErpGuideModal({
           </div>
         </div>
 
-        <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-500">
-          <span>Existing data and workflows are unchanged by this guide.</span>
+        <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end text-xs">
           <button
             type="button"
             onClick={onClose}
