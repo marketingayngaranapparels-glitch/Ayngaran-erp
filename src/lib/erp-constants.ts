@@ -50,6 +50,7 @@ export const ERP_MODULES = [
   { key: 'pnl', label: 'Order P&L & Closure' },
   { key: 'hr', label: 'HR & Payroll' },
   { key: 'reports', label: 'Reports' },
+  { key: 'comms', label: 'Task Comms & Alerts' },
   { key: 'alerts', label: 'Alerts & Approvals' },
   { key: 'masters', label: 'Master Settings' },
   { key: 'admin', label: 'Users & Permissions' },
@@ -414,7 +415,7 @@ export function getDefaultPermissionForRole(role: string, moduleKey: string): Pe
 
   switch (role) {
     case 'Merchandising Manager':
-      allow(['commercial', 'buyers', 'orders', 'costing', 'budget', 'tna', 'sampling', 'trims', 'shipments', 'reports', 'alerts'], {
+      allow(['commercial', 'buyers', 'orders', 'costing', 'budget', 'tna', 'sampling', 'trims', 'shipments', 'reports', 'alerts', 'comms'], {
         canCreate: true,
         canEdit: true,
         canApprove: true,
@@ -423,14 +424,14 @@ export function getDefaultPermissionForRole(role: string, moduleKey: string): Pe
       allow(['fabric', 'jobwork', 'production', 'qr', 'quality', 'tiruppur', 'inventory', 'pnl', 'masters'], { canView: true });
       break;
     case 'Merchandiser':
-      allow(['commercial', 'buyers', 'orders', 'costing', 'tna', 'sampling', 'trims'], {
+      allow(['commercial', 'buyers', 'orders', 'costing', 'tna', 'sampling', 'trims', 'comms'], {
         canCreate: true,
         canEdit: true,
       });
       allow(['budget', 'shipments', 'fabric', 'jobwork', 'production', 'qr', 'tiruppur', 'alerts'], { canView: true });
       break;
     case 'Purchase Manager':
-      allow(['suppliers', 'purchasing', 'jobwork', 'ocr', 'reports', 'alerts'], {
+      allow(['suppliers', 'purchasing', 'jobwork', 'ocr', 'reports', 'alerts', 'comms'], {
         canCreate: true,
         canEdit: true,
         canApprove: true,
@@ -439,11 +440,11 @@ export function getDefaultPermissionForRole(role: string, moduleKey: string): Pe
       allow(['fabric', 'trims', 'inventory', 'orders', 'budget', 'tna', 'qr', 'tiruppur', 'masters'], { canView: true });
       break;
     case 'Purchase Executive':
-      allow(['suppliers', 'purchasing', 'jobwork', 'ocr'], { canCreate: true, canEdit: true });
+      allow(['suppliers', 'purchasing', 'jobwork', 'ocr', 'comms'], { canCreate: true, canEdit: true });
       allow(['fabric', 'trims', 'inventory', 'budget', 'tna', 'tiruppur', 'alerts'], { canView: true });
       break;
     case 'Fabric Manager':
-      allow(['fabric', 'jobwork', 'inventory', 'qr', 'tiruppur', 'reports'], {
+      allow(['fabric', 'jobwork', 'inventory', 'qr', 'tiruppur', 'reports', 'comms'], {
         canCreate: true,
         canEdit: true,
         canApprove: true,
@@ -452,7 +453,7 @@ export function getDefaultPermissionForRole(role: string, moduleKey: string): Pe
       allow(['orders', 'suppliers', 'purchasing', 'tna', 'alerts'], { canView: true });
       break;
     case 'Trims Manager':
-      allow(['trims', 'inventory', 'qr', 'reports'], {
+      allow(['trims', 'inventory', 'qr', 'reports', 'comms'], {
         canCreate: true,
         canEdit: true,
         canApprove: true,
@@ -461,7 +462,7 @@ export function getDefaultPermissionForRole(role: string, moduleKey: string): Pe
       allow(['orders', 'suppliers', 'purchasing', 'tna', 'alerts'], { canView: true });
       break;
     case 'Stores In-charge':
-      allow(['inventory', 'fabric', 'trims', 'jobwork', 'qr', 'ocr'], {
+      allow(['inventory', 'fabric', 'trims', 'jobwork', 'qr', 'ocr', 'comms'], {
         canCreate: true,
         canEdit: true,
         canExport: true,
@@ -469,7 +470,7 @@ export function getDefaultPermissionForRole(role: string, moduleKey: string): Pe
       allow(['orders', 'purchasing', 'shipments', 'tiruppur', 'alerts'], { canView: true });
       break;
     case 'Sampling Manager':
-      allow(['sampling', 'trims', 'tna', 'reports'], {
+      allow(['sampling', 'trims', 'tna', 'reports', 'comms'], {
         canCreate: true,
         canEdit: true,
         canApprove: true,
@@ -478,7 +479,7 @@ export function getDefaultPermissionForRole(role: string, moduleKey: string): Pe
       allow(['commercial', 'orders', 'buyers', 'fabric', 'alerts'], { canView: true });
       break;
     case 'Production Manager':
-      allow(['production', 'jobwork', 'tna', 'qr', 'quality', 'tiruppur', 'shipments', 'reports', 'alerts'], {
+      allow(['production', 'jobwork', 'tna', 'qr', 'quality', 'tiruppur', 'shipments', 'reports', 'alerts', 'comms'], {
         canCreate: true,
         canEdit: true,
         canApprove: true,
@@ -491,11 +492,11 @@ export function getDefaultPermissionForRole(role: string, moduleKey: string): Pe
     case 'Embroidery Supervisor':
     case 'Sewing Supervisor':
     case 'Finishing Supervisor':
-      allow(['production', 'qr', 'tiruppur'], { canCreate: true, canEdit: true });
+      allow(['production', 'qr', 'tiruppur', 'comms'], { canCreate: true, canEdit: true });
       allow(['orders', 'inventory', 'tna', 'alerts'], { canView: true });
       break;
     case 'Quality Manager':
-      allow(['quality', 'production', 'qr', 'tiruppur', 'reports', 'alerts'], {
+      allow(['quality', 'production', 'qr', 'tiruppur', 'reports', 'alerts', 'comms'], {
         canCreate: true,
         canEdit: true,
         canApprove: true,
@@ -504,7 +505,7 @@ export function getDefaultPermissionForRole(role: string, moduleKey: string): Pe
       allow(['orders', 'shipments', 'fabric', 'trims', 'tna', 'jobwork'], { canView: true });
       break;
     case 'Packing & Dispatch Manager':
-      allow(['shipments', 'qr', 'inventory', 'tiruppur', 'reports'], {
+      allow(['shipments', 'qr', 'inventory', 'tiruppur', 'reports', 'comms'], {
         canCreate: true,
         canEdit: true,
         canApprove: true,
@@ -513,7 +514,7 @@ export function getDefaultPermissionForRole(role: string, moduleKey: string): Pe
       allow(['orders', 'quality', 'production', 'tna', 'alerts'], { canView: true });
       break;
     case 'Accounts Manager':
-      allow(['accounts', 'pnl', 'ocr', 'tiruppur', 'reports', 'alerts'], {
+      allow(['accounts', 'pnl', 'ocr', 'tiruppur', 'reports', 'alerts', 'comms'], {
         canCreate: true,
         canEdit: true,
         canApprove: true,
@@ -525,7 +526,7 @@ export function getDefaultPermissionForRole(role: string, moduleKey: string): Pe
       });
       break;
     case 'HR Manager':
-      allow(['hr', 'reports', 'masters'], {
+      allow(['hr', 'reports', 'masters', 'comms'], {
         canCreate: true,
         canEdit: true,
         canApprove: true,

@@ -48,7 +48,31 @@ import {
   qcComplianceLogs,
   ieLinePlans,
   dppComplianceRecords,
+  erpTasks,
+  communicationLogs,
+  communicationSettings,
 } from './src/db/schema.ts';
+import {
+  dispatchCommunication,
+  encryptSecret,
+  getEffectiveCommsConfig,
+  processWhatsAppWebhookPayload,
+  runAutomaticReminderSweep,
+  sendEmailMessage,
+  sendWhatsAppMessage,
+  toPublicCommsSettings,
+  triggerTaskLifecycleEvent,
+  verifyMetaWebhookSignature,
+  type EnabledEventsMap,
+} from './src/server/comms-service.ts';
+import {
+  buildEmailTaskBody,
+  buildEmailTaskSubject,
+  buildWhatsAppTaskMessage,
+  normalizeWhatsAppPhone,
+  type CommsChannel,
+  type CommsEventType,
+} from './src/lib/comms-templates.ts';
 import {
   computeKnitProgramme,
   evaluateAqlInspection,
@@ -104,7 +128,16 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-app.use(express.json({ limit: '16mb' }));
+app.use(
+  express.json({
+    limit: '16mb',
+    verify: (req, _res, buf) => {
+      if (req.url && req.url.startsWith('/api/webhooks/whatsapp')) {
+        (req as express.Request & { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+      }
+    },
+  }),
+);
 app.use(express.urlencoded({ extended: true, limit: '16mb' }));
 
 app.use((err: { status?: number; type?: string; message?: string }, _req: express.Request, res: Response, next: express.NextFunction) => {
@@ -7761,6 +7794,7 @@ app.post('/api/hr/employees', requireAuth, async (req: AuthRequest, res) => {
         designation: String(e.designation ?? ''),
         joiningDate: String(e.joiningDate ?? new Date().toISOString().slice(0, 10)),
         phone: String(e.phone ?? ''),
+        email: String(e.email ?? '').trim(),
         monthlySalary: Number(e.monthlySalary ?? 0),
         status: String(e.status ?? 'Active'),
         efficiencyPct: Number(e.efficiencyPct ?? 85),
@@ -7791,6 +7825,7 @@ app.put('/api/hr/employees/:id', requireAuth, async (req: AuthRequest, res) => {
       department: String(e.department ?? 'Sewing'),
       designation: String(e.designation ?? ''),
       phone: String(e.phone ?? ''),
+      email: String(e.email ?? '').trim(),
       status: String(e.status ?? 'Active'),
       efficiencyPct: Number(e.efficiencyPct ?? 85),
     };
@@ -12679,6 +12714,853 @@ app.delete('/api/tiruppur/dpp-records/:id', requireAuth, async (req: AuthRequest
   }
 });
 
+// ================= WHATSAPP & EMAIL TASK COMMUNICATIONS =================
+function isCommsAdmin(req: AuthRequest): boolean {
+  return req.erpUser?.role === 'Managing Director';
+}
+
+// Public Meta WhatsApp webhook verification endpoint
+app.get('/api/webhooks/whatsapp', async (req, res) => {
+  try {
+    const mode = String(req.query['hub.mode'] ?? '');
+    const token = String(req.query['hub.verify_token'] ?? '');
+    const challenge = String(req.query['hub.challenge'] ?? '');
+    const cfg = await getEffectiveCommsConfig();
+    if (!cfg.webhookVerifyToken) {
+      res.status(403).send('Webhook verify token not configured');
+      return;
+    }
+    const a = Buffer.from(token);
+    const b = Buffer.from(cfg.webhookVerifyToken);
+    if (mode === 'subscribe' && a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      res.status(200).type('text/plain').send(challenge);
+      return;
+    }
+    res.status(403).send('Forbidden');
+  } catch (err) {
+    console.error('WhatsApp webhook verification error:', err);
+    res.status(500).send('Verification error');
+  }
+});
+
+// Public Meta WhatsApp delivery/read status webhook
+app.post('/api/webhooks/whatsapp', async (req: express.Request & { rawBody?: Buffer }, res) => {
+  try {
+    const cfg = await getEffectiveCommsConfig();
+    if (cfg.whatsappAppSecret) {
+      const sig = String(req.headers['x-hub-signature-256'] ?? '');
+      const raw = req.rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}));
+      if (!verifyMetaWebhookSignature(raw, sig, cfg.whatsappAppSecret)) {
+        res.status(403).json({ error: 'Invalid webhook signature.' });
+        return;
+      }
+    }
+    const updated = await processWhatsAppWebhookPayload(req.body);
+    res.status(200).json({ ok: true, updated });
+  } catch (err) {
+    console.error('WhatsApp webhook processing error:', err);
+    res.status(500).json({ error: 'Webhook processing error.' });
+  }
+});
+
+// Tasks list + employees picker + per-task communication counters
+app.get('/api/comms/tasks', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res) || denySupplier(req, res)) return;
+  if (!(await checkPermission(req, res, 'comms', 'canView'))) return;
+  try {
+    const [taskRows, empRows, logRows, orderRows] = await Promise.all([
+      db.select().from(erpTasks).orderBy(desc(erpTasks.id)),
+      db
+        .select({
+          id: employees.id,
+          empCode: employees.empCode,
+          fullName: employees.fullName,
+          department: employees.department,
+          designation: employees.designation,
+          phone: employees.phone,
+          email: employees.email,
+          status: employees.status,
+        })
+        .from(employees)
+        .orderBy(employees.fullName),
+      db
+        .select({
+          id: communicationLogs.id,
+          sourceType: communicationLogs.sourceType,
+          sourceId: communicationLogs.sourceId,
+          channel: communicationLogs.channel,
+          deliveryStatus: communicationLogs.deliveryStatus,
+          sentAt: communicationLogs.sentAt,
+        })
+        .from(communicationLogs)
+        .where(eq(communicationLogs.sourceType, 'task'))
+        .orderBy(desc(communicationLogs.id)),
+      db
+        .select({ id: orders.id, orderNo: orders.orderNo, styleNumber: orders.styleNumber })
+        .from(orders)
+        .orderBy(desc(orders.id))
+        .limit(200),
+    ]);
+
+    const today = new Date().toISOString().slice(0, 10);
+    const statsByTask = new Map<
+      number,
+      { whatsappCount: number; emailCount: number; failedCount: number; lastSentAt: string }
+    >();
+    for (const l of logRows) {
+      if (!l.sourceId) continue;
+      const cur = statsByTask.get(l.sourceId) ?? {
+        whatsappCount: 0,
+        emailCount: 0,
+        failedCount: 0,
+        lastSentAt: '',
+      };
+      if (l.channel === 'WhatsApp') cur.whatsappCount++;
+      if (l.channel === 'Email') cur.emailCount++;
+      if (l.deliveryStatus === 'Failed') cur.failedCount++;
+      const ts = l.sentAt ? new Date(l.sentAt).toISOString() : '';
+      if (ts && (!cur.lastSentAt || ts > cur.lastSentAt)) cur.lastSentAt = ts;
+      statsByTask.set(l.sourceId, cur);
+    }
+
+    const enrichedTasks = taskRows.map((t) => {
+      const s = statsByTask.get(t.id) ?? {
+        whatsappCount: 0,
+        emailCount: 0,
+        failedCount: 0,
+        lastSentAt: '',
+      };
+      const isOverdue = Boolean(t.dueDate && t.dueDate < today && t.status !== 'Completed');
+      return { ...t, ...s, isOverdue };
+    });
+
+    const deptFilter = String(req.query.department ?? '').trim();
+    const statusFilter = String(req.query.status ?? '').trim();
+    const empFilter = Number(req.query.employeeId ?? 0);
+    const search = String(req.query.search ?? '').trim().toLowerCase();
+
+    const filtered = enrichedTasks.filter((t) => {
+      if (deptFilter && deptFilter !== 'All' && t.department !== deptFilter) return false;
+      if (statusFilter && statusFilter !== 'All') {
+        if (statusFilter === 'Overdue' && !t.isOverdue && t.status !== 'Overdue') return false;
+        if (statusFilter !== 'Overdue' && t.status !== statusFilter) return false;
+      }
+      if (empFilter > 0 && t.assignedEmployeeId !== empFilter) return false;
+      if (search) {
+        const hay = `${t.taskCode} ${t.title} ${t.department} ${t.assignedName} ${t.description}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+
+    res.json({ tasks: filtered, employees: empRows, orders: orderRows });
+  } catch (err) {
+    sendError(res, err, 'Failed to load ERP tasks.');
+  }
+});
+
+app.post('/api/comms/tasks', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res) || denySupplier(req, res)) return;
+  if (!(await checkPermission(req, res, 'comms', 'canCreate'))) return;
+  try {
+    const b = req.body ?? {};
+    const title = String(b.title ?? '').trim();
+    if (!title) {
+      res.status(400).json({ error: 'Task name is required.' });
+      return;
+    }
+
+    const assignedEmployeeId = b.assignedEmployeeId ? Number(b.assignedEmployeeId) : null;
+    const deptHeadEmployeeId = b.departmentHeadEmployeeId ? Number(b.departmentHeadEmployeeId) : null;
+    const orderId = b.orderId ? Number(b.orderId) : null;
+
+    let assignedName = String(b.assignedName ?? '').trim();
+    let assignedPhone = String(b.assignedPhone ?? '').trim();
+    let assignedEmail = String(b.assignedEmail ?? '').trim();
+
+    if (assignedEmployeeId && Number.isInteger(assignedEmployeeId) && assignedEmployeeId > 0) {
+      const emp = await db
+        .select()
+        .from(employees)
+        .where(eq(employees.id, assignedEmployeeId))
+        .limit(1);
+      if (emp[0]) {
+        assignedName = assignedName || emp[0].fullName;
+        assignedPhone = assignedPhone || emp[0].phone;
+        assignedEmail = assignedEmail || emp[0].email;
+      }
+    }
+
+    const codeSuffix = String(Date.now()).slice(-6);
+    const taskCode = `TASK-${codeSuffix}`;
+    const today = new Date().toISOString().slice(0, 10);
+
+    const inserted = await db
+      .insert(erpTasks)
+      .values({
+        taskCode,
+        title,
+        department: String(b.department ?? 'Merchandising').trim() || 'Merchandising',
+        description: String(b.description ?? '').trim(),
+        priority: String(b.priority ?? 'Medium').trim() || 'Medium',
+        orderId: orderId && Number.isInteger(orderId) && orderId > 0 ? orderId : null,
+        assignedEmployeeId:
+          assignedEmployeeId && Number.isInteger(assignedEmployeeId) && assignedEmployeeId > 0
+            ? assignedEmployeeId
+            : null,
+        assignedName,
+        assignedPhone,
+        assignedEmail,
+        departmentHeadEmployeeId:
+          deptHeadEmployeeId && Number.isInteger(deptHeadEmployeeId) && deptHeadEmployeeId > 0
+            ? deptHeadEmployeeId
+            : null,
+        assignedDate: String(b.assignedDate ?? today).trim() || today,
+        dueDate: String(b.dueDate ?? '').trim(),
+        status: String(b.status ?? 'Pending').trim() || 'Pending',
+        requiresApproval: Boolean(b.requiresApproval),
+        createdByUserId: req.erpUser?.id ?? null,
+        createdByName: req.erpUser?.fullName ?? req.erpUser?.username ?? 'System',
+        remarks: String(b.remarks ?? '').trim(),
+      })
+      .returning();
+
+    const task = inserted[0];
+    await logActivity(req, 'comms', 'CREATE', 'erp_task', task.id, `${task.taskCode} · ${task.title}`);
+
+    // Automatically trigger TASK_ASSIGNED notification if auto reminders are enabled
+    let autoNotified = { triggered: 0, skipped: 0 };
+    if (b.sendAutoNotify !== false) {
+      autoNotified = await triggerTaskLifecycleEvent(
+        task,
+        'TASK_ASSIGNED',
+        req.erpUser?.id ?? null,
+        req.erpUser?.fullName ?? 'ERP Management',
+      );
+    }
+
+    res.status(201).json({ task, autoNotified });
+  } catch (err) {
+    sendError(res, err, 'Failed to create task.');
+  }
+});
+
+app.put('/api/comms/tasks/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res) || denySupplier(req, res)) return;
+  if (!(await checkPermission(req, res, 'comms', 'canEdit'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid task ID.' });
+      return;
+    }
+    const existingRows = await db.select().from(erpTasks).where(eq(erpTasks.id, id)).limit(1);
+    const existing = existingRows[0];
+    if (!existing) {
+      res.status(404).json({ error: 'Task not found.' });
+      return;
+    }
+
+    const b = req.body ?? {};
+    const nextEmpId =
+      b.assignedEmployeeId !== undefined
+        ? b.assignedEmployeeId
+          ? Number(b.assignedEmployeeId)
+          : null
+        : existing.assignedEmployeeId;
+
+    let nextName = b.assignedName !== undefined ? String(b.assignedName ?? '').trim() : existing.assignedName;
+    let nextPhone = b.assignedPhone !== undefined ? String(b.assignedPhone ?? '').trim() : existing.assignedPhone;
+    let nextEmail = b.assignedEmail !== undefined ? String(b.assignedEmail ?? '').trim() : existing.assignedEmail;
+
+    if (nextEmpId && nextEmpId !== existing.assignedEmployeeId) {
+      const emp = await db.select().from(employees).where(eq(employees.id, nextEmpId)).limit(1);
+      if (emp[0]) {
+        nextName = emp[0].fullName;
+        nextPhone = emp[0].phone;
+        nextEmail = emp[0].email;
+      }
+    }
+
+    const nextStatus = b.status !== undefined ? String(b.status).trim() : existing.status;
+    const completedAt =
+      nextStatus === 'Completed' && existing.status !== 'Completed'
+        ? new Date().toISOString()
+        : nextStatus !== 'Completed'
+          ? ''
+          : existing.completedAt;
+
+    const updatedRows = await db
+      .update(erpTasks)
+      .set({
+        title: b.title !== undefined ? String(b.title).trim() || existing.title : existing.title,
+        department: b.department !== undefined ? String(b.department).trim() : existing.department,
+        description: b.description !== undefined ? String(b.description).trim() : existing.description,
+        priority: b.priority !== undefined ? String(b.priority).trim() : existing.priority,
+        orderId:
+          b.orderId !== undefined ? (b.orderId ? Number(b.orderId) : null) : existing.orderId,
+        assignedEmployeeId: nextEmpId,
+        assignedName: nextName,
+        assignedPhone: nextPhone,
+        assignedEmail: nextEmail,
+        departmentHeadEmployeeId:
+          b.departmentHeadEmployeeId !== undefined
+            ? b.departmentHeadEmployeeId
+              ? Number(b.departmentHeadEmployeeId)
+              : null
+            : existing.departmentHeadEmployeeId,
+        assignedDate: b.assignedDate !== undefined ? String(b.assignedDate).trim() : existing.assignedDate,
+        dueDate: b.dueDate !== undefined ? String(b.dueDate).trim() : existing.dueDate,
+        status: nextStatus,
+        requiresApproval:
+          b.requiresApproval !== undefined ? Boolean(b.requiresApproval) : existing.requiresApproval,
+        remarks: b.remarks !== undefined ? String(b.remarks).trim() : existing.remarks,
+        completedAt,
+        updatedAt: new Date(),
+      })
+      .where(eq(erpTasks.id, id))
+      .returning();
+
+    const updated = updatedRows[0];
+    await logActivity(req, 'comms', 'UPDATE', 'erp_task', id, `${updated.taskCode} · ${updated.status}`);
+
+    // Lifecycle auto-notifications (never deletes previous communication logs)
+    const actor = req.erpUser?.fullName ?? 'ERP Management';
+    if (nextEmpId && nextEmpId !== existing.assignedEmployeeId) {
+      await triggerTaskLifecycleEvent(updated, 'REASSIGNED', req.erpUser?.id ?? null, actor);
+    }
+    if (nextStatus === 'Awaiting Approval' && existing.status !== 'Awaiting Approval') {
+      await triggerTaskLifecycleEvent(updated, 'AWAITING_APPROVAL', req.erpUser?.id ?? null, actor);
+    }
+    if (nextStatus === 'Completed' && existing.status !== 'Completed') {
+      await triggerTaskLifecycleEvent(updated, 'COMPLETED', req.erpUser?.id ?? null, actor);
+    }
+
+    res.json({ task: updated });
+  } catch (err) {
+    sendError(res, err, 'Failed to update task.');
+  }
+});
+
+app.delete('/api/comms/tasks/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res) || denySupplier(req, res)) return;
+  if (!(await checkPermission(req, res, 'comms', 'canDelete'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid task ID.' });
+      return;
+    }
+    // Intentionally leaves communication_logs intact as immutable audit trail
+    const deleted = await db
+      .delete(erpTasks)
+      .where(eq(erpTasks.id, id))
+      .returning({ id: erpTasks.id, taskCode: erpTasks.taskCode });
+    if (!deleted.length) {
+      res.status(404).json({ error: 'Task not found.' });
+      return;
+    }
+    await logActivity(req, 'comms', 'DELETE', 'erp_task', id, deleted[0].taskCode);
+    res.json({ deleted: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to delete task.');
+  }
+});
+
+// Unified send endpoint (WhatsApp / Email / Reminder / Escalation) for erp_tasks or tna_tasks
+app.post('/api/comms/send', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res) || denySupplier(req, res)) return;
+  if (!(await checkPermission(req, res, 'comms', 'canView'))) return;
+  try {
+    const b = req.body ?? {};
+    const channel: CommsChannel = b.channel === 'Email' ? 'Email' : 'WhatsApp';
+    const sourceType: 'task' | 'tna' | 'test' =
+      b.sourceType === 'tna' ? 'tna' : b.sourceType === 'test' ? 'test' : 'task';
+    const sourceId = b.sourceId ? Number(b.sourceId) : null;
+    const eventType = (String(b.eventType ?? 'TASK_ASSIGNED') as CommsEventType) || 'TASK_ASSIGNED';
+
+    let recipientName = String(b.recipientName ?? '').trim();
+    let recipientContact = String(b.recipientContact ?? '').trim();
+    const recipientEmployeeId = b.recipientEmployeeId ? Number(b.recipientEmployeeId) : null;
+    let department = String(b.department ?? '').trim();
+    let taskCode = String(b.taskCode ?? '').trim();
+    let taskTitle = String(b.taskTitle ?? '').trim();
+    let messageBody = String(b.messageBody ?? '').trim();
+    let subject = String(b.subject ?? '').trim();
+
+    if (recipientEmployeeId && Number.isInteger(recipientEmployeeId) && recipientEmployeeId > 0) {
+      const emp = await db
+        .select()
+        .from(employees)
+        .where(eq(employees.id, recipientEmployeeId))
+        .limit(1);
+      if (emp[0]) {
+        recipientName = recipientName || emp[0].fullName;
+        if (!recipientContact) {
+          recipientContact = channel === 'WhatsApp' ? emp[0].phone : emp[0].email;
+        }
+        department = department || emp[0].department;
+      }
+    }
+
+    let templateParams: string[] | undefined;
+    if (sourceType === 'task' && sourceId && Number.isInteger(sourceId)) {
+      const rows = await db.select().from(erpTasks).where(eq(erpTasks.id, sourceId)).limit(1);
+      const t = rows[0];
+      if (t) {
+        taskCode = taskCode || t.taskCode;
+        taskTitle = taskTitle || t.title;
+        department = department || t.department;
+        recipientName = recipientName || t.assignedName || 'Team Member';
+        if (!recipientContact) {
+          recipientContact = channel === 'WhatsApp' ? t.assignedPhone : t.assignedEmail;
+        }
+        const ctx = {
+          employeeName: recipientName,
+          taskName: t.title,
+          department: t.department,
+          description: t.description,
+          priority: t.priority,
+          assignedDate: t.assignedDate,
+          dueDate: t.dueDate,
+          status: t.status,
+        };
+        if (!messageBody) {
+          messageBody =
+            channel === 'WhatsApp'
+              ? buildWhatsAppTaskMessage(ctx, eventType)
+              : buildEmailTaskBody(ctx, eventType);
+        }
+        if (channel === 'Email' && !subject) {
+          subject = buildEmailTaskSubject(ctx, eventType);
+        }
+        templateParams = [recipientName, t.title, t.department, t.priority, t.dueDate || '—'];
+      }
+    }
+
+    if (!messageBody) {
+      res.status(400).json({ error: 'Message content cannot be empty.' });
+      return;
+    }
+    if (!recipientContact) {
+      res.status(400).json({
+        error:
+          channel === 'WhatsApp'
+            ? 'No mobile number found for this recipient. Update the employee record in HR & Payroll or enter a number.'
+            : 'No email address found for this recipient. Update the employee record in HR & Payroll or enter an email.',
+      });
+      return;
+    }
+
+    const result = await dispatchCommunication({
+      sourceType,
+      sourceId: sourceId && Number.isInteger(sourceId) ? sourceId : null,
+      taskCode,
+      taskTitle: taskTitle || 'Task Notification',
+      department: department || 'General',
+      channel,
+      eventType,
+      recipientEmployeeId:
+        recipientEmployeeId && Number.isInteger(recipientEmployeeId) ? recipientEmployeeId : null,
+      recipientName: recipientName || 'Team Member',
+      recipientContact,
+      subject: channel === 'Email' ? subject || `Task Notification – ${taskTitle || 'ERP Task'}` : '',
+      messageBody,
+      templateName: b.templateName ? String(b.templateName).trim() : undefined,
+      templateParams,
+      attachments: Array.isArray(b.attachments) ? b.attachments : undefined,
+      sentByUserId: req.erpUser?.id ?? null,
+      sentBy: req.erpUser?.fullName ?? req.erpUser?.username ?? 'ERP User',
+    });
+
+    await logActivity(
+      req,
+      'comms',
+      'SEND',
+      channel.toLowerCase(),
+      result.log?.id ?? undefined,
+      `${channel} ${result.ok ? 'sent' : 'failed'} → ${recipientName} (${taskCode || taskTitle})`,
+    );
+
+    res.status(result.ok ? 200 : 202).json({
+      ok: result.ok,
+      log: result.log,
+      error: result.ok ? null : result.log?.errorReason || 'Delivery failed.',
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to send communication.');
+  }
+});
+
+// Retry a failed message
+app.post('/api/comms/logs/:id/retry', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res) || denySupplier(req, res)) return;
+  if (!(await checkPermission(req, res, 'comms', 'canView'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid communication log ID.' });
+      return;
+    }
+    const rows = await db
+      .select()
+      .from(communicationLogs)
+      .where(eq(communicationLogs.id, id))
+      .limit(1);
+    const prev = rows[0];
+    if (!prev) {
+      res.status(404).json({ error: 'Communication log not found.' });
+      return;
+    }
+    const result = await dispatchCommunication({
+      sourceType: (prev.sourceType as 'task' | 'tna' | 'test') || 'task',
+      sourceId: prev.sourceId,
+      taskCode: prev.taskCode,
+      taskTitle: prev.taskTitle,
+      department: prev.department,
+      channel: prev.channel === 'Email' ? 'Email' : 'WhatsApp',
+      eventType: (prev.eventType as CommsEventType) || 'MANUAL_FOLLOWUP',
+      recipientEmployeeId: prev.recipientEmployeeId,
+      recipientName: prev.recipientName,
+      recipientContact: prev.recipientContact,
+      subject: prev.subject,
+      messageBody: prev.messageBody,
+      templateName: prev.templateName || undefined,
+      sentByUserId: req.erpUser?.id ?? null,
+      sentBy: req.erpUser?.fullName ?? req.erpUser?.username ?? 'ERP User',
+      retryLogId: prev.id,
+    });
+    res.status(result.ok ? 200 : 202).json({
+      ok: result.ok,
+      log: result.log,
+      error: result.ok ? null : result.log?.errorReason || 'Retry failed.',
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to retry communication.');
+  }
+});
+
+// Communication History (filterable)
+app.get('/api/comms/logs', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res) || denySupplier(req, res)) return;
+  if (!(await checkPermission(req, res, 'comms', 'canView'))) return;
+  try {
+    const sourceType = String(req.query.sourceType ?? '').trim();
+    const sourceId = Number(req.query.sourceId ?? 0);
+    const channel = String(req.query.channel ?? '').trim();
+    const deliveryStatus = String(req.query.deliveryStatus ?? '').trim();
+    const department = String(req.query.department ?? '').trim();
+    const employeeId = Number(req.query.employeeId ?? 0);
+    const fromDate = String(req.query.fromDate ?? '').trim();
+    const toDate = String(req.query.toDate ?? '').trim();
+    const search = String(req.query.search ?? '').trim().toLowerCase();
+
+    const rows = await db
+      .select()
+      .from(communicationLogs)
+      .orderBy(desc(communicationLogs.sentAt), desc(communicationLogs.id))
+      .limit(500);
+
+    const filtered = rows.filter((l) => {
+      if (sourceType && l.sourceType !== sourceType) return false;
+      if (sourceId > 0 && l.sourceId !== sourceId) return false;
+      if (channel && channel !== 'All' && l.channel !== channel) return false;
+      if (deliveryStatus && deliveryStatus !== 'All' && l.deliveryStatus !== deliveryStatus) return false;
+      if (department && department !== 'All' && l.department !== department) return false;
+      if (employeeId > 0 && l.recipientEmployeeId !== employeeId) return false;
+      const d = l.sentAt ? new Date(l.sentAt).toISOString().slice(0, 10) : '';
+      if (fromDate && d && d < fromDate) return false;
+      if (toDate && d && d > toDate) return false;
+      if (search) {
+        const hay = `${l.taskCode} ${l.taskTitle} ${l.recipientName} ${l.recipientContact} ${l.subject} ${l.messageBody} ${l.sentBy}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+
+    res.json({ logs: filtered });
+  } catch (err) {
+    sendError(res, err, 'Failed to load communication history.');
+  }
+});
+
+// Management Monitoring Dashboard
+app.get('/api/comms/dashboard', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res) || denySupplier(req, res)) return;
+  if (!(await checkPermission(req, res, 'comms', 'canView'))) return;
+  try {
+    const channel = String(req.query.channel ?? '').trim();
+    const department = String(req.query.department ?? '').trim();
+    const employeeId = Number(req.query.employeeId ?? 0);
+    const fromDate = String(req.query.fromDate ?? '').trim();
+    const toDate = String(req.query.toDate ?? '').trim();
+
+    const [allLogs, allTasks] = await Promise.all([
+      db.select().from(communicationLogs).orderBy(desc(communicationLogs.sentAt)),
+      db.select().from(erpTasks),
+    ]);
+
+    const logs = allLogs.filter((l) => {
+      if (channel && channel !== 'All' && l.channel !== channel) return false;
+      if (department && department !== 'All' && l.department !== department) return false;
+      if (employeeId > 0 && l.recipientEmployeeId !== employeeId) return false;
+      const d = l.sentAt ? new Date(l.sentAt).toISOString().slice(0, 10) : '';
+      if (fromDate && d && d < fromDate) return false;
+      if (toDate && d && d > toDate) return false;
+      return true;
+    });
+
+    const totalWhatsApp = logs.filter((l) => l.channel === 'WhatsApp').length;
+    const totalEmails = logs.filter((l) => l.channel === 'Email').length;
+    const delivered = logs.filter((l) => l.deliveryStatus === 'Delivered' || l.deliveryStatus === 'Read').length;
+    const sent = logs.filter((l) => l.deliveryStatus === 'Sent').length;
+    const failed = logs.filter((l) => l.deliveryStatus === 'Failed').length;
+    const pending = logs.filter((l) => l.deliveryStatus === 'Pending').length;
+    const overdueReminders = logs.filter((l) => l.eventType === 'OVERDUE').length;
+
+    const today = new Date().toISOString().slice(0, 10);
+    const openTasks = allTasks.filter((t) => t.status !== 'Completed').length;
+    const overdueTasks = allTasks.filter((t) => t.dueDate && t.dueDate < today && t.status !== 'Completed').length;
+
+    const deptMap = new Map<
+      string,
+      { department: string; whatsapp: number; email: number; delivered: number; failed: number; overdueReminders: number }
+    >();
+    const empMap = new Map<
+      string,
+      { employeeKey: string; employeeName: string; department: string; whatsapp: number; email: number; failed: number; lastSentAt: string }
+    >();
+
+    for (const l of logs) {
+      const dk = l.department || 'General';
+      const dc = deptMap.get(dk) ?? {
+        department: dk,
+        whatsapp: 0,
+        email: 0,
+        delivered: 0,
+        failed: 0,
+        overdueReminders: 0,
+      };
+      if (l.channel === 'WhatsApp') dc.whatsapp++;
+      else dc.email++;
+      if (l.deliveryStatus === 'Delivered' || l.deliveryStatus === 'Read') dc.delivered++;
+      if (l.deliveryStatus === 'Failed') dc.failed++;
+      if (l.eventType === 'OVERDUE') dc.overdueReminders++;
+      deptMap.set(dk, dc);
+
+      const ek = l.recipientEmployeeId ? `emp:${l.recipientEmployeeId}` : `name:${l.recipientName}`;
+      const ec = empMap.get(ek) ?? {
+        employeeKey: ek,
+        employeeName: l.recipientName || 'Unassigned',
+        department: dk,
+        whatsapp: 0,
+        email: 0,
+        failed: 0,
+        lastSentAt: '',
+      };
+      if (l.channel === 'WhatsApp') ec.whatsapp++;
+      else ec.email++;
+      if (l.deliveryStatus === 'Failed') ec.failed++;
+      const ts = l.sentAt ? new Date(l.sentAt).toISOString() : '';
+      if (ts && (!ec.lastSentAt || ts > ec.lastSentAt)) ec.lastSentAt = ts;
+      empMap.set(ek, ec);
+    }
+
+    res.json({
+      kpis: {
+        totalWhatsApp,
+        totalEmails,
+        delivered,
+        sent,
+        failed,
+        pending,
+        overdueReminders,
+        openTasks,
+        overdueTasks,
+      },
+      departmentSummary: Array.from(deptMap.values()).sort((a, b) => b.whatsapp + b.email - (a.whatsapp + a.email)),
+      employeeSummary: Array.from(empMap.values()).sort((a, b) => b.whatsapp + b.email - (a.whatsapp + a.email)),
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to build communication dashboard.');
+  }
+});
+
+// Communication API Settings (secrets NEVER returned in GET)
+app.get('/api/comms/settings', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res) || denySupplier(req, res)) return;
+  if (!(await checkPermission(req, res, 'comms', 'canView'))) return;
+  try {
+    const cfg = await getEffectiveCommsConfig();
+    res.json({
+      settings: toPublicCommsSettings(cfg),
+      canEditSettings: isCommsAdmin(req),
+      webhookPath: '/api/webhooks/whatsapp',
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to load communication settings.');
+  }
+});
+
+app.put('/api/comms/settings', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res) || denySupplier(req, res)) return;
+  if (!isCommsAdmin(req)) {
+    res.status(403).json({ error: 'Only the Managing Director (Admin) can update API credentials and reminder rules.' });
+    return;
+  }
+  try {
+    const b = req.body ?? {};
+    const existingRows = await db.select().from(communicationSettings).orderBy(communicationSettings.id).limit(1);
+    const existing = existingRows[0];
+
+    const enabledEventsRaw = (b.enabledEvents ?? {}) as Partial<EnabledEventsMap>;
+    const enabledEvents: EnabledEventsMap = {
+      TASK_ASSIGNED: enabledEventsRaw.TASK_ASSIGNED !== false,
+      APPROACHING_DEADLINE: enabledEventsRaw.APPROACHING_DEADLINE !== false,
+      PENDING_REMINDER: enabledEventsRaw.PENDING_REMINDER !== false,
+      OVERDUE: enabledEventsRaw.OVERDUE !== false,
+      AWAITING_APPROVAL: enabledEventsRaw.AWAITING_APPROVAL !== false,
+      COMPLETED: enabledEventsRaw.COMPLETED !== false,
+      REASSIGNED: enabledEventsRaw.REASSIGNED !== false,
+    };
+
+    const smtpPortNum = Number(b.smtpPort ?? existing?.smtpPort ?? 587);
+    const payload: Record<string, unknown> = {
+      wabaId: String(b.wabaId ?? existing?.wabaId ?? '').trim(),
+      phoneNumberId: String(b.phoneNumberId ?? existing?.phoneNumberId ?? '').trim(),
+      useTemplate: b.useTemplate !== undefined ? Boolean(b.useTemplate) : Boolean(existing?.useTemplate ?? false),
+      defaultTemplateName: String(b.defaultTemplateName ?? existing?.defaultTemplateName ?? 'task_notification').trim(),
+      templateLanguage: String(b.templateLanguage ?? existing?.templateLanguage ?? 'en').trim(),
+      smtpHost: String(b.smtpHost ?? existing?.smtpHost ?? 'smtp.gmail.com').trim(),
+      smtpPort: Number.isInteger(smtpPortNum) && smtpPortNum > 0 && smtpPortNum <= 65535 ? smtpPortNum : 587,
+      smtpSecure: b.smtpSecure !== undefined ? Boolean(b.smtpSecure) : Boolean(existing?.smtpSecure ?? false),
+      smtpUser: String(b.smtpUser ?? existing?.smtpUser ?? '').trim(),
+      senderEmail: String(b.senderEmail ?? existing?.senderEmail ?? '').trim(),
+      senderName: String(b.senderName ?? existing?.senderName ?? 'Ayngaran Apparels Management').trim(),
+      autoRemindersEnabled: Boolean(b.autoRemindersEnabled ?? existing?.autoRemindersEnabled ?? false),
+      approachingHoursBefore: Math.max(1, Math.min(720, Number(b.approachingHoursBefore ?? existing?.approachingHoursBefore ?? 24))),
+      pendingIntervalHours: Math.max(1, Math.min(720, Number(b.pendingIntervalHours ?? existing?.pendingIntervalHours ?? 24))),
+      overdueIntervalHours: Math.max(1, Math.min(720, Number(b.overdueIntervalHours ?? existing?.overdueIntervalHours ?? 12))),
+      enableWhatsApp: b.enableWhatsApp !== undefined ? Boolean(b.enableWhatsApp) : Boolean(existing?.enableWhatsApp ?? true),
+      enableEmail: b.enableEmail !== undefined ? Boolean(b.enableEmail) : Boolean(existing?.enableEmail ?? true),
+      enabledEventsJson: JSON.stringify(enabledEvents),
+      escalationPhone: normalizeWhatsAppPhone(String(b.escalationPhone ?? existing?.escalationPhone ?? '')),
+      escalationEmail: String(b.escalationEmail ?? existing?.escalationEmail ?? '').trim(),
+      updatedBy: req.erpUser?.fullName ?? req.erpUser?.username ?? 'Admin',
+      updatedAt: new Date(),
+    };
+
+    // Write-only encrypted secret updates: blank leaves existing secret untouched
+    if (typeof b.whatsappAccessToken === 'string' && b.whatsappAccessToken.trim()) {
+      payload.whatsappAccessTokenEnc = encryptSecret(b.whatsappAccessToken.trim());
+    }
+    if (typeof b.webhookVerifyToken === 'string' && b.webhookVerifyToken.trim()) {
+      payload.webhookVerifyTokenEnc = encryptSecret(b.webhookVerifyToken.trim());
+    }
+    if (typeof b.whatsappAppSecret === 'string' && b.whatsappAppSecret.trim()) {
+      payload.whatsappAppSecretEnc = encryptSecret(b.whatsappAppSecret.trim());
+    }
+    if (typeof b.smtpPass === 'string' && b.smtpPass.trim()) {
+      payload.smtpPassEnc = encryptSecret(b.smtpPass.trim());
+    }
+
+    if (b.clearWhatsAppAccessToken) payload.whatsappAccessTokenEnc = '';
+    if (b.clearWebhookVerifyToken) payload.webhookVerifyTokenEnc = '';
+    if (b.clearAppSecret) payload.whatsappAppSecretEnc = '';
+    if (b.clearSmtpPass) payload.smtpPassEnc = '';
+
+    if (existing) {
+      await db
+        .update(communicationSettings)
+        .set(payload)
+        .where(eq(communicationSettings.id, existing.id));
+    } else {
+      await db.insert(communicationSettings).values(payload as typeof communicationSettings.$inferInsert);
+    }
+
+    await logActivity(req, 'comms', 'UPDATE', 'communication_settings', existing?.id ?? 1, 'Updated API/reminder settings');
+    const updatedCfg = await getEffectiveCommsConfig();
+    res.json({ settings: toPublicCommsSettings(updatedCfg) });
+  } catch (err) {
+    sendError(res, err, 'Failed to save communication settings.');
+  }
+});
+
+// Admin test send for WhatsApp or Email SMTP
+app.post('/api/comms/settings/test', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res) || denySupplier(req, res)) return;
+  if (!isCommsAdmin(req)) {
+    res.status(403).json({ error: 'Only the Managing Director (Admin) can run integration tests.' });
+    return;
+  }
+  try {
+    const channel: CommsChannel = req.body?.channel === 'Email' ? 'Email' : 'WhatsApp';
+    const recipient = String(req.body?.recipient ?? '').trim();
+    if (!recipient) {
+      res.status(400).json({ error: `Enter a test ${channel === 'WhatsApp' ? 'mobile number' : 'email address'}.` });
+      return;
+    }
+    const cfg = await getEffectiveCommsConfig();
+    const out =
+      channel === 'WhatsApp'
+        ? await sendWhatsAppMessage(cfg, {
+            toPhone: recipient,
+            messageBody: 'Ayngaran Apparels ERP: Test WhatsApp Business Cloud API connection successful.',
+          })
+        : await sendEmailMessage(cfg, {
+            toEmail: recipient,
+            subject: 'Ayngaran Apparels ERP – SMTP Test Email',
+            bodyText: 'Your SMTP Email integration for Task Manager communications is working properly.',
+          });
+
+    await db.insert(communicationLogs).values({
+      sourceType: 'test',
+      sourceId: null,
+      taskCode: 'TEST',
+      taskTitle: `${channel} Connection Test`,
+      department: 'Management',
+      channel,
+      eventType: 'MANUAL_FOLLOWUP',
+      recipientName: 'Admin Test',
+      recipientContact: channel === 'WhatsApp' ? normalizeWhatsAppPhone(recipient) || recipient : recipient,
+      subject: channel === 'Email' ? 'Ayngaran Apparels ERP – SMTP Test Email' : '',
+      messageBody: `${channel} configuration connectivity test.`,
+      sentByUserId: req.erpUser?.id ?? null,
+      sentBy: req.erpUser?.fullName ?? 'Admin',
+      deliveryStatus: out.status,
+      providerMessageId: out.providerMessageId,
+      apiResponse: out.apiResponse,
+      errorReason: out.errorReason,
+    });
+
+    res.status(out.ok ? 200 : 202).json({
+      ok: out.ok,
+      message: out.ok ? `${channel} test sent successfully.` : out.errorReason,
+      providerMessageId: out.providerMessageId,
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to run communication test.');
+  }
+});
+
+// Trigger manual automatic reminder sweep
+app.post('/api/comms/reminders/run', requireAuth, async (req: AuthRequest, res) => {
+  if (denyBuyer(req, res) || denySupplier(req, res)) return;
+  if (!isCommsAdmin(req)) {
+    res.status(403).json({ error: 'Only the Managing Director (Admin) can trigger a reminder sweep.' });
+    return;
+  }
+  try {
+    const result = await runAutomaticReminderSweep({
+      force: true,
+      triggeredBy: `Manual Sweep (${req.erpUser?.fullName ?? 'Admin'})`,
+    });
+    res.json(result);
+  } catch (err) {
+    sendError(res, err, 'Failed to run reminder sweep.');
+  }
+});
+
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'API endpoint not found.' });
 });
@@ -12705,6 +13587,13 @@ async function startServer() {
 
   app.listen(port, '0.0.0.0', () => {
     console.log(`Ayngaran Apparels ERP server listening on http://0.0.0.0:${port}`);
+    // Run automatic reminder sweep every 15 minutes (no-op unless enabled in API Settings)
+    const sweepTimer = setInterval(() => {
+      runAutomaticReminderSweep().catch((err) => {
+        console.error('Auto-reminder sweep failed:', err);
+      });
+    }, 15 * 60 * 1000);
+    if (typeof sweepTimer.unref === 'function') sweepTimer.unref();
   });
 }
 

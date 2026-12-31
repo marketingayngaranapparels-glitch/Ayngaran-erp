@@ -41,6 +41,7 @@ interface EmployeeRow {
   designation: string;
   joiningDate: string;
   phone: string;
+  email?: string;
   monthlySalary: number | null;
   status: string;
   efficiencyPct: number;
@@ -82,6 +83,7 @@ export function HrView({
     department: 'Sewing',
     designation: 'Tailor',
     phone: '',
+    email: '',
     monthlySalary: 18000,
     efficiencyPct: 85,
     status: 'Active',
@@ -117,6 +119,7 @@ export function HrView({
       department: 'Sewing',
       designation: 'Tailor',
       phone: '',
+      email: '',
       monthlySalary: 18000,
       efficiencyPct: 85,
       status: 'Active',
@@ -132,6 +135,7 @@ export function HrView({
       department: emp.department,
       designation: emp.designation,
       phone: emp.phone,
+      email: emp.email || '',
       monthlySalary: emp.monthlySalary ?? 0,
       efficiencyPct: emp.efficiencyPct,
       status: emp.status,
@@ -320,7 +324,9 @@ export function HrView({
                   <tr key={emp.id}>
                     <td className="px-4 py-3">
                       <div className="font-semibold text-[#0F223D]">{emp.fullName}</div>
-                      <div className="font-mono text-xs text-slate-500">{emp.empCode} · {emp.phone}</div>
+                      <div className="font-mono text-xs text-slate-500">
+                        {emp.empCode} · {emp.phone}{emp.email ? ` · ${emp.email}` : ''}
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-xs text-slate-700">{emp.department}</td>
                     <td className="px-4 py-3 text-xs text-slate-600">{emp.designation}</td>
@@ -452,6 +458,9 @@ export function HrView({
           <FormField label="Phone">
             <input className={inputClass} value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
           </FormField>
+          <FormField label="Email (for Task Alerts)">
+            <input type="email" className={inputClass} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="employee@ayngaranapparels.com" />
+          </FormField>
           {canSeeSalary && (
             <FormField label="Monthly Salary (INR)">
               <input type="number" className={inputClass} value={form.monthlySalary} onChange={(e) => setForm({ ...form, monthlySalary: Number(e.target.value) })} />
@@ -490,6 +499,7 @@ export function HrView({
                 { label: 'Department', value: viewingEmp.department },
                 { label: 'Designation', value: viewingEmp.designation },
                 { label: 'Phone', value: viewingEmp.phone, mono: true },
+                { label: 'Email', value: viewingEmp.email || '—' },
                 { label: 'Joining Date', value: viewingEmp.joiningDate, mono: true },
                 { label: 'Efficiency', value: `${viewingEmp.efficiencyPct}%`, mono: true },
                 ...(canSeeSalary

@@ -34,6 +34,7 @@ import {
   Search,
   HelpCircle,
   Compass,
+  MessageSquare,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo.tsx';
 import { QuickSearchPalette } from './QuickSearchPalette.tsx';
@@ -93,6 +94,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Finance, AI & Admin',
     items: [
+      { key: 'comms', label: 'Task Comms & Alerts', icon: MessageSquare },
       { key: 'alerts', label: 'Alerts & Approvals', icon: Bell },
       { key: 'ocr', label: 'AI OCR Documents', icon: ScanText },
       { key: 'accounts', label: 'Accounts & Finance', icon: Wallet },

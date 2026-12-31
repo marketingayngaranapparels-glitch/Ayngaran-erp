@@ -444,6 +444,7 @@ export const employees = pgTable('employees', {
   designation: text('designation').notNull().default('Tailor'),
   joiningDate: text('joining_date').notNull().default(''),
   phone: text('phone').notNull().default(''),
+  email: text('email').notNull().default(''),
   monthlySalary: doublePrecision('monthly_salary').notNull().default(0),
   status: text('status').notNull().default('Active'),
   efficiencyPct: doublePrecision('efficiency_pct').notNull().default(82),
@@ -891,5 +892,103 @@ export const dppComplianceRecords = pgTable('dpp_compliance_records', {
   status: text('status').notNull().default('Active'),
   createdBy: text('created_by').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+// ================= TASK MANAGER & WHATSAPP / EMAIL COMMUNICATIONS =================
+export const erpTasks = pgTable('erp_tasks', {
+  id: serial('id').primaryKey(),
+  taskCode: text('task_code').notNull().unique(),
+  title: text('title').notNull(),
+  department: text('department').notNull().default('Merchandising'),
+  description: text('description').notNull().default(''),
+  priority: text('priority').notNull().default('Medium'),
+  orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+  assignedEmployeeId: integer('assigned_employee_id').references(() => employees.id, { onDelete: 'set null' }),
+  assignedName: text('assigned_name').notNull().default(''),
+  assignedPhone: text('assigned_phone').notNull().default(''),
+  assignedEmail: text('assigned_email').notNull().default(''),
+  departmentHeadEmployeeId: integer('department_head_employee_id').references(() => employees.id, { onDelete: 'set null' }),
+  assignedDate: text('assigned_date').notNull().default(''),
+  dueDate: text('due_date').notNull().default(''),
+  status: text('status').notNull().default('Pending'),
+  requiresApproval: boolean('requires_approval').notNull().default(false),
+  createdByUserId: integer('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  createdByName: text('created_by_name').notNull().default(''),
+  remarks: text('remarks').notNull().default(''),
+  completedAt: text('completed_at').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const communicationLogs = pgTable('communication_logs', {
+  id: serial('id').primaryKey(),
+  sourceType: text('source_type').notNull().default('task'), // 'task' | 'tna' | 'test'
+  sourceId: integer('source_id'), // intentionally NO cascade delete so audit trail survives task edits/deletes
+  taskCode: text('task_code').notNull().default(''),
+  taskTitle: text('task_title').notNull().default(''),
+  department: text('department').notNull().default(''),
+  channel: text('channel').notNull().default('WhatsApp'), // 'WhatsApp' | 'Email'
+  eventType: text('event_type').notNull().default('TASK_ASSIGNED'),
+  recipientEmployeeId: integer('recipient_employee_id'),
+  recipientName: text('recipient_name').notNull().default(''),
+  recipientContact: text('recipient_contact').notNull().default(''),
+  subject: text('subject').notNull().default(''),
+  messageBody: text('message_body').notNull().default(''),
+  templateName: text('template_name').notNull().default(''),
+  attachmentsJson: text('attachments_json').notNull().default('[]'),
+  sentByUserId: integer('sent_by_user_id'),
+  sentBy: text('sent_by').notNull().default(''),
+  sentAt: timestamp('sent_at').defaultNow().notNull(),
+  deliveryStatus: text('delivery_status').notNull().default('Pending'), // 'Pending' | 'Sent' | 'Delivered' | 'Read' | 'Failed'
+  providerMessageId: text('provider_message_id').notNull().default(''),
+  apiResponse: text('api_response').notNull().default(''),
+  errorReason: text('error_reason').notNull().default(''),
+  dedupKey: text('dedup_key').notNull().default(''),
+  retryCount: integer('retry_count').notNull().default(0),
+});
+
+export const communicationSettings = pgTable('communication_settings', {
+  id: serial('id').primaryKey(),
+  // Meta WhatsApp Business Cloud API (non-secret fields)
+  wabaId: text('waba_id').notNull().default(''),
+  phoneNumberId: text('phone_number_id').notNull().default(''),
+  useTemplate: boolean('use_template').notNull().default(false),
+  defaultTemplateName: text('default_template_name').notNull().default('task_notification'),
+  templateLanguage: text('template_language').notNull().default('en'),
+  // Encrypted write-only server secrets (NEVER returned to client)
+  whatsappAccessTokenEnc: text('whatsapp_access_token_enc').notNull().default(''),
+  webhookVerifyTokenEnc: text('webhook_verify_token_enc').notNull().default(''),
+  whatsappAppSecretEnc: text('whatsapp_app_secret_enc').notNull().default(''),
+  // Email SMTP (non-secret fields)
+  smtpHost: text('smtp_host').notNull().default('smtp.gmail.com'),
+  smtpPort: integer('smtp_port').notNull().default(587),
+  smtpSecure: boolean('smtp_secure').notNull().default(false),
+  smtpUser: text('smtp_user').notNull().default(''),
+  senderEmail: text('sender_email').notNull().default(''),
+  senderName: text('sender_name').notNull().default('Ayngaran Apparels Management'),
+  smtpPassEnc: text('smtp_pass_enc').notNull().default(''),
+  // Automatic Reminder Rules
+  autoRemindersEnabled: boolean('auto_reminders_enabled').notNull().default(false),
+  approachingHoursBefore: integer('approaching_hours_before').notNull().default(24),
+  pendingIntervalHours: integer('pending_interval_hours').notNull().default(24),
+  overdueIntervalHours: integer('overdue_interval_hours').notNull().default(12),
+  enableWhatsApp: boolean('enable_whatsapp').notNull().default(true),
+  enableEmail: boolean('enable_email').notNull().default(true),
+  enabledEventsJson: text('enabled_events_json').notNull().default(
+    JSON.stringify({
+      TASK_ASSIGNED: true,
+      APPROACHING_DEADLINE: true,
+      PENDING_REMINDER: true,
+      OVERDUE: true,
+      AWAITING_APPROVAL: true,
+      COMPLETED: true,
+      REASSIGNED: true,
+    }),
+  ),
+  escalationPhone: text('escalation_phone').notNull().default(''),
+  escalationEmail: text('escalation_email').notNull().default(''),
+  lastSweepAt: text('last_sweep_at').notNull().default(''),
+  updatedBy: text('updated_by').notNull().default(''),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 

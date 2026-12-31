@@ -26,6 +26,7 @@ import { AlertsApprovalsView } from './components/modules/AlertsApprovalsView.ts
 import { MasterSettingsView } from './components/modules/MasterSettingsView.tsx';
 import { AuditLogsView } from './components/modules/AuditLogsView.tsx';
 import { BudgetFixingView } from './components/modules/BudgetFixingView.tsx';
+import { TaskCommsView } from './components/modules/TaskCommsView.tsx';
 
 interface ErpUser {
   id: number;
@@ -442,6 +443,9 @@ export default function App() {
       )}
       {activeModule === 'hr' && (
         <HrView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
+      )}
+      {activeModule === 'comms' && (
+        <TaskCommsView onBackToDashboard={() => setActiveModule('dashboard')} />
       )}
       {activeModule === 'ocr' && (
         <OcrView canCreate={p.canCreate} canApprove={p.canApprove} canDelete={p.canDelete} />

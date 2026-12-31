@@ -7,12 +7,15 @@ import {
   Factory,
   Layers,
   Loader2,
+  Mail,
+  MessageSquare,
   Plus,
   RefreshCw,
   ShoppingBag,
   Sparkles,
   Users,
 } from 'lucide-react';
+import { TaskCommsComposerModal, type CommsEmployee, type ComposerTarget } from './TaskCommsView.tsx';
 import { authFetch } from '../../lib/firebase.ts';
 import { formatNumber, PRODUCTION_STAGES } from '../../lib/erp-constants.ts';
 import { exportToCsv } from '../../lib/export-utils.ts';
@@ -244,6 +247,41 @@ export function TnaView({
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [commsEmployees, setCommsEmployees] = useState<CommsEmployee[]>([]);
+  const [commsTarget, setCommsTarget] = useState<ComposerTarget | null>(null);
+
+  async function openTnaComms(task: TnaTask, channel: 'WhatsApp' | 'Email') {
+    let empList = commsEmployees;
+    if (empList.length === 0) {
+      const resp = await authFetch('/api/comms/tasks');
+      if (resp.ok) {
+        const data = await resp.json();
+        empList = (data.employees ?? []) as CommsEmployee[];
+        setCommsEmployees(empList);
+      }
+    }
+    const matched = empList.find(
+      (e) => task.responsibleName && e.fullName.toLowerCase() === task.responsibleName.toLowerCase(),
+    );
+    setCommsTarget({
+      sourceType: 'tna',
+      sourceId: task.id,
+      taskCode: task.orderNo || `TNA-${task.id}`,
+      taskTitle: task.milestone,
+      department: task.department || 'Merchandising',
+      description: `${task.buyerName || ''} ${task.styleNumber ? `· Style ${task.styleNumber}` : ''} ${task.poNumber ? `· PO ${task.poNumber}` : ''}`.trim(),
+      priority: task.status === 'Delayed' ? 'Urgent' : 'Medium',
+      assignedDate: task.plannedStart || new Date().toISOString().slice(0, 10),
+      dueDate: task.plannedEnd || '',
+      status: task.status,
+      recipientEmployeeId: matched?.id ?? null,
+      recipientName: matched?.fullName || task.responsibleName || '',
+      recipientPhone: matched?.phone || '',
+      recipientEmail: matched?.email || '',
+      defaultChannel: channel,
+      defaultEventType: 'MANUAL_FOLLOWUP',
+    });
+  }
 
   // Filters
   const [filterOrderId, setFilterOrderId] = useState('');
@@ -1173,11 +1211,29 @@ export function TnaView({
                         )}
                       </td>
                       <td className="px-3 py-2 text-right">
-                        <RowActionButtons
-                          label={t.milestone}
-                          onEdit={canEdit ? () => openEditModal(t) : undefined}
-                          onDelete={canDelete ? () => setDeleteTarget(t) : undefined}
-                        />
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void openTnaComms(t, 'WhatsApp')}
+                            className="rounded border border-emerald-200 bg-emerald-50 p-1 text-emerald-700 hover:bg-emerald-100"
+                            title="Send WhatsApp task reminder"
+                          >
+                            <MessageSquare className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void openTnaComms(t, 'Email')}
+                            className="rounded border border-sky-200 bg-sky-50 p-1 text-sky-700 hover:bg-sky-100"
+                            title="Send Email task reminder"
+                          >
+                            <Mail className="h-3.5 w-3.5" />
+                          </button>
+                          <RowActionButtons
+                            label={t.milestone}
+                            onEdit={canEdit ? () => openEditModal(t) : undefined}
+                            onDelete={canDelete ? () => setDeleteTarget(t) : undefined}
+                          />
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -1724,6 +1780,18 @@ export function TnaView({
         onClose={() => setDeleteTarget(null)}
         onConfirm={() => void handleDeleteConfirm()}
       />
+
+      {commsTarget && (
+        <TaskCommsComposerModal
+          target={commsTarget}
+          employees={commsEmployees}
+          onClose={() => setCommsTarget(null)}
+          onSent={(res) => {
+            if (res.ok) setNotice(res.message);
+            else setError(res.message);
+          }}
+        />
+      )}
     </div>
   );
 }
