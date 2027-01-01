@@ -192,6 +192,206 @@ Extract all visible structured billing, invoice, PO, challan, or packing list de
   return parseJsonSafe<ExtractedOcrResult>(text);
 }
 
+export interface ExtractedSupplierBillLine {
+  itemCode: string;
+  description: string;
+  hsnSac: string;
+  qty: number;
+  uom: string;
+  rate: number;
+  discount: number;
+  taxableAmount: number;
+  cgstPct: number;
+  cgstAmount: number;
+  sgstPct: number;
+  sgstAmount: number;
+  igstPct: number;
+  igstAmount: number;
+  lineTotal: number;
+}
+
+export interface ExtractedSupplierBillResult {
+  supplierName: string;
+  supplierCode: string;
+  supplierGstin: string;
+  supplierAddress: string;
+  paymentTerms: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  dueDate: string;
+  poReferences: string[];
+  currency: string;
+  pageCount: number;
+  subtotal: number;
+  discountAmount: number;
+  taxableAmount: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  igstAmount: number;
+  freightAmount: number;
+  otherCharges: number;
+  roundOff: number;
+  totalInvoiceAmount: number;
+  netPayableAmount: number;
+  suggestedCategory: string;
+  isServiceBill: boolean;
+  confidenceScore: number;
+  unclearFields: string[];
+  warnings: string[];
+  items: ExtractedSupplierBillLine[];
+  rawText: string;
+}
+
+export async function extractSupplierBillWithGemini(
+  base64Data: string,
+  mimeType: string,
+  fileName: string,
+): Promise<ExtractedSupplierBillResult> {
+  const ai = getGeminiClient();
+  const isPdf = mimeType === 'application/pdf';
+  const prompt = `You are a strict GST accounting & supplier invoice OCR extractor for Ayngaran Apparels (Tiruppur, Tamil Nadu, India — garment manufacturing ERP).
+File name: ${fileName}.
+
+Extract EVERY visible supplier invoice field from ALL pages of this document accurately:
+1. Supplier details: supplierName, supplierCode (if printed), supplierGstin (15-char Indian GSTIN if visible), supplierAddress, paymentTerms.
+2. Invoice header: invoiceNumber, invoiceDate (YYYY-MM-DD), dueDate (YYYY-MM-DD if stated), poReferences (array of any PO numbers referenced e.g. ["PO-2026-001"]), currency (default "INR" only if ₹/INR/Rs visible else ""), pageCount.
+3. Line items array: itemCode, description, hsnSac, qty, uom (kg, m, pcs, cones, cartons, nos, etc.), rate, discount, taxableAmount, cgstPct, cgstAmount, sgstPct, sgstAmount, igstPct, igstAmount, lineTotal.
+4. Invoice totals: subtotal, discountAmount, taxableAmount, cgstAmount, sgstAmount, igstAmount, freightAmount, otherCharges, roundOff, totalInvoiceAmount, netPayableAmount.
+5. Classification hint: suggestedCategory (one of: Fabric, Yarn, Knitting, Dyeing, Printing, Embroidery, Accessories, Labels, Packing Materials, Cartons, Transport, Job Work, Maintenance, Machinery, Administration, Other Expenses) and isServiceBill (true only if it is a job work/service/freight/maintenance/consultancy invoice without physical store material).
+6. STRICT INTEGRITY RULES:
+   - NEVER assume, calculate, or invent missing invoice numbers, dates, quantities, rates, GST values, or totals.
+   - If a field is blank, blurry, cropped, handwritten and uncertain, or illegible, output "" (for text) or 0 (for numbers) AND add the exact field key name to unclearFields (e.g. ["invoiceNumber", "supplierGstin", "cgstAmount", "items[0].rate"]).
+   - Provide confidenceScore between 0 and 100 based on legibility and completeness.
+   - Add human-readable ambiguities in warnings.`;
+
+  const interaction = await createInteractionWithFallback(
+    ai,
+    {
+      input: [
+        isPdf
+          ? { type: 'document' as const, mime_type: mimeType, data: base64Data }
+          : { type: 'image' as const, mime_type: mimeType, data: base64Data },
+        { type: 'text' as const, text: prompt },
+      ],
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            supplierName: { type: 'string' },
+            supplierCode: { type: 'string' },
+            supplierGstin: { type: 'string' },
+            supplierAddress: { type: 'string' },
+            paymentTerms: { type: 'string' },
+            invoiceNumber: { type: 'string' },
+            invoiceDate: { type: 'string' },
+            dueDate: { type: 'string' },
+            poReferences: { type: 'array', items: { type: 'string' } },
+            currency: { type: 'string' },
+            pageCount: { type: 'number' },
+            subtotal: { type: 'number' },
+            discountAmount: { type: 'number' },
+            taxableAmount: { type: 'number' },
+            cgstAmount: { type: 'number' },
+            sgstAmount: { type: 'number' },
+            igstAmount: { type: 'number' },
+            freightAmount: { type: 'number' },
+            otherCharges: { type: 'number' },
+            roundOff: { type: 'number' },
+            totalInvoiceAmount: { type: 'number' },
+            netPayableAmount: { type: 'number' },
+            suggestedCategory: { type: 'string' },
+            isServiceBill: { type: 'boolean' },
+            confidenceScore: { type: 'number' },
+            unclearFields: { type: 'array', items: { type: 'string' } },
+            warnings: { type: 'array', items: { type: 'string' } },
+            items: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  itemCode: { type: 'string' },
+                  description: { type: 'string' },
+                  hsnSac: { type: 'string' },
+                  qty: { type: 'number' },
+                  uom: { type: 'string' },
+                  rate: { type: 'number' },
+                  discount: { type: 'number' },
+                  taxableAmount: { type: 'number' },
+                  cgstPct: { type: 'number' },
+                  cgstAmount: { type: 'number' },
+                  sgstPct: { type: 'number' },
+                  sgstAmount: { type: 'number' },
+                  igstPct: { type: 'number' },
+                  igstAmount: { type: 'number' },
+                  lineTotal: { type: 'number' },
+                },
+                required: [
+                  'itemCode',
+                  'description',
+                  'hsnSac',
+                  'qty',
+                  'uom',
+                  'rate',
+                  'discount',
+                  'taxableAmount',
+                  'cgstPct',
+                  'cgstAmount',
+                  'sgstPct',
+                  'sgstAmount',
+                  'igstPct',
+                  'igstAmount',
+                  'lineTotal',
+                ],
+              },
+            },
+            rawText: { type: 'string' },
+          },
+          required: [
+            'supplierName',
+            'supplierCode',
+            'supplierGstin',
+            'supplierAddress',
+            'paymentTerms',
+            'invoiceNumber',
+            'invoiceDate',
+            'dueDate',
+            'poReferences',
+            'currency',
+            'pageCount',
+            'subtotal',
+            'discountAmount',
+            'taxableAmount',
+            'cgstAmount',
+            'sgstAmount',
+            'igstAmount',
+            'freightAmount',
+            'otherCharges',
+            'roundOff',
+            'totalInvoiceAmount',
+            'netPayableAmount',
+            'suggestedCategory',
+            'isServiceBill',
+            'confidenceScore',
+            'unclearFields',
+            'warnings',
+            'items',
+            'rawText',
+          ],
+        },
+      },
+    },
+    ['gemini-helium', 'gemini-3.5-flash-lite'],
+  );
+
+  const text = interaction.output_text?.trim();
+  if (!text) {
+    throw new Error('AI extraction did not return structured invoice data. Please verify the uploaded file clarity.');
+  }
+  return parseJsonSafe<ExtractedSupplierBillResult>(text);
+}
+
 export interface ExtractedBuyerOrderResult {
   buyerName: string;
   buyerContact: string;

@@ -35,6 +35,7 @@ import {
   HelpCircle,
   Compass,
   MessageSquare,
+  FileCheck2,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo.tsx';
 import { QuickSearchPalette } from './QuickSearchPalette.tsx';
@@ -97,6 +98,7 @@ const NAV_GROUPS: NavGroup[] = [
       { key: 'comms', label: 'Task Comms & Alerts', icon: MessageSquare },
       { key: 'alerts', label: 'Alerts & Approvals', icon: Bell },
       { key: 'ocr', label: 'AI OCR Documents', icon: ScanText },
+      { key: 'billpass', label: 'Bill Passing & AP', icon: FileCheck2 },
       { key: 'accounts', label: 'Accounts & Finance', icon: Wallet },
       { key: 'pnl', label: 'Order P&L & Closure', icon: TrendingUp },
       { key: 'hr', label: 'HR & Payroll', icon: UserCheck },

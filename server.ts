@@ -51,6 +51,8 @@ import {
   erpTasks,
   communicationLogs,
   communicationSettings,
+  userPermissions,
+  userSessions,
 } from './src/db/schema.ts';
 import {
   dispatchCommunication,
@@ -65,6 +67,7 @@ import {
   verifyMetaWebhookSignature,
   type EnabledEventsMap,
 } from './src/server/comms-service.ts';
+import { registerBillPassingRoutes } from './src/server/bill-passing-routes.ts';
 import {
   buildEmailTaskBody,
   buildEmailTaskSubject,
@@ -82,7 +85,12 @@ import {
   computeEsgFootprint,
   evaluateCertExpiry,
 } from './src/lib/tiruppur-calculations.ts';
-import { parseAssignedBuyerIds, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import {
+  clearSessionTouchCache,
+  parseAssignedBuyerIds,
+  requireAuth,
+  type AuthRequest,
+} from './src/middleware/auth.ts';
 import { seedInitialErpDataIfEmpty, ensureRolePermissionsSeeded } from './src/server/seed.ts';
 import {
   computeCostingTemplate,
@@ -103,11 +111,15 @@ import {
   checkLoginRateLimit,
   generateStrongPassword,
   hashPassword,
+  hashPasswordAsync,
   isValidUsername,
+  parseDeviceLabel,
   recordFailedLogin,
   sanitizeUsername,
+  SESSION_TTL_MS,
   signLocalToken,
   verifyPassword,
+  verifyPasswordAsync,
 } from './src/server/credentials.ts';
 import {
   extractBuyerDetailsWithGemini,
@@ -118,6 +130,7 @@ import {
   generateManagementInsightWithGemini,
 } from './src/server/gemini.ts';
 import {
+  ERP_MODULES,
   ERP_ROLES,
   getDefaultPermissionForRole,
   safeJsonParse,
@@ -128,6 +141,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(
   express.json({
     limit: '16mb',
@@ -179,11 +193,10 @@ async function logActivity(
 
 // Helper: fetch effective permissions for a role
 async function getPermissionsForRole(role: string): Promise<Record<string, PermissionSet>> {
+  const out: Record<string, PermissionSet> = {};
   if (role === 'Managing Director') {
-    const out: Record<string, PermissionSet> = {};
-    const rows = await db.select().from(rolePermissions).where(eq(rolePermissions.role, role));
-    for (const r of rows) {
-      out[r.moduleKey] = {
+    for (const m of ERP_MODULES) {
+      out[m.key] = {
         canView: true,
         canCreate: true,
         canEdit: true,
@@ -195,9 +208,8 @@ async function getPermissionsForRole(role: string): Promise<Record<string, Permi
     return out;
   }
   const rows = await db.select().from(rolePermissions).where(eq(rolePermissions.role, role));
-  const map: Record<string, PermissionSet> = {};
   for (const r of rows) {
-    map[r.moduleKey] = {
+    out[r.moduleKey] = {
       canView: r.canView,
       canCreate: r.canCreate,
       canEdit: r.canEdit,
@@ -206,7 +218,77 @@ async function getPermissionsForRole(role: string): Promise<Record<string, Permi
       canExport: r.canExport,
     };
   }
-  return map;
+  // Ensure every module key has at least its default definition
+  for (const m of ERP_MODULES) {
+    if (!out[m.key]) {
+      out[m.key] = getDefaultPermissionForRole(role, m.key);
+    }
+  }
+  return out;
+}
+
+// Helper: merge role defaults with per-user explicit permission overrides
+async function getEffectivePermissionsForUser(
+  userId: number,
+  role: string,
+): Promise<Record<string, PermissionSet>> {
+  const base = await getPermissionsForRole(role);
+  if (role === 'Managing Director') return base;
+  const overrides = await db
+    .select()
+    .from(userPermissions)
+    .where(eq(userPermissions.userId, userId));
+  for (const o of overrides) {
+    base[o.moduleKey] = {
+      canView: o.canView,
+      canCreate: o.canCreate,
+      canEdit: o.canEdit,
+      canApprove: o.canApprove,
+      canDelete: o.canDelete,
+      canExport: o.canExport,
+    };
+  }
+  return base;
+}
+
+async function getSingleModulePermission(
+  userId: number | undefined,
+  role: string,
+  moduleKey: string,
+): Promise<PermissionSet> {
+  if (role === 'Managing Director') {
+    return {
+      canView: true,
+      canCreate: true,
+      canEdit: true,
+      canApprove: true,
+      canDelete: true,
+      canExport: true,
+    };
+  }
+  if (userId) {
+    const userOverride = await db
+      .select()
+      .from(userPermissions)
+      .where(and(eq(userPermissions.userId, userId), eq(userPermissions.moduleKey, moduleKey)))
+      .limit(1);
+    if (userOverride[0]) {
+      return {
+        canView: userOverride[0].canView,
+        canCreate: userOverride[0].canCreate,
+        canEdit: userOverride[0].canEdit,
+        canApprove: userOverride[0].canApprove,
+        canDelete: userOverride[0].canDelete,
+        canExport: userOverride[0].canExport,
+      };
+    }
+  }
+  const rows = await db
+    .select()
+    .from(rolePermissions)
+    .where(and(eq(rolePermissions.role, role), eq(rolePermissions.moduleKey, moduleKey)))
+    .limit(1);
+  return rows[0] ?? getDefaultPermissionForRole(role, moduleKey);
 }
 
 async function checkPermission(
@@ -217,15 +299,10 @@ async function checkPermission(
 ): Promise<boolean> {
   const role = req.erpUser?.role ?? 'Merchandiser';
   if (role === 'Managing Director') return true;
-  const rows = await db
-    .select()
-    .from(rolePermissions)
-    .where(and(eq(rolePermissions.role, role), eq(rolePermissions.moduleKey, moduleKey)))
-    .limit(1);
-  const perm = rows[0] ?? getDefaultPermissionForRole(role, moduleKey);
+  const perm = await getSingleModulePermission(req.erpUser?.id, role, moduleKey);
   if (!perm[action]) {
     res.status(403).json({
-      error: `Permission denied: your role (${role}) does not have ${action.replace('can', '').toLowerCase()} access for ${moduleKey}.`,
+      error: `Permission denied: your account (${role}) does not have ${action.replace('can', '').toLowerCase()} access for ${moduleKey}.`,
     });
     return false;
   }
@@ -240,12 +317,7 @@ async function checkAnyPermission(
   const role = req.erpUser?.role ?? 'Merchandiser';
   if (role === 'Managing Director') return true;
   for (const c of checks) {
-    const rows = await db
-      .select()
-      .from(rolePermissions)
-      .where(and(eq(rolePermissions.role, role), eq(rolePermissions.moduleKey, c.moduleKey)))
-      .limit(1);
-    const perm = rows[0] ?? getDefaultPermissionForRole(role, c.moduleKey);
+    const perm = await getSingleModulePermission(req.erpUser?.id, role, c.moduleKey);
     if (perm[c.action]) return true;
   }
   res.status(403).json({
@@ -424,9 +496,59 @@ const publicUserColumns = {
   supplierId: users.supplierId,
   authProvider: users.authProvider,
   isActive: users.isActive,
+  mustChangePassword: users.mustChangePassword,
+  lastLoginAt: users.lastLoginAt,
+  lastLogoutAt: users.lastLogoutAt,
+  lastSeenIp: users.lastSeenIp,
+  lastDevice: users.lastDevice,
+  version: users.version,
   createdAt: users.createdAt,
   updatedAt: users.updatedAt,
 };
+
+async function createUserSession(
+  userRow: { id: number; uid: string; username: string | null; email: string; role: string; passwordHash: string },
+  req: express.Request,
+): Promise<{ sessionId: string; token: string; deviceInfo: string; ipAddress: string }> {
+  const sessionId = `sess_${crypto.randomBytes(18).toString('hex')}`;
+  const ipAddress = String(req.ip || req.socket.remoteAddress || '').slice(0, 64);
+  const deviceInfo = parseDeviceLabel(req.headers['user-agent']);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
+
+  await db.insert(userSessions).values({
+    sessionId,
+    userId: userRow.id,
+    username: userRow.username || userRow.email,
+    userRole: userRow.role,
+    deviceInfo,
+    ipAddress,
+    loginAt: now,
+    lastActivityAt: now,
+    expiresAt,
+    status: 'Active',
+  });
+
+  await db
+    .update(users)
+    .set({ lastLoginAt: now, lastSeenIp: ipAddress, lastDevice: deviceInfo })
+    .where(eq(users.id, userRow.id));
+
+  const token = signLocalToken(userRow.id, userRow.uid, userRow.passwordHash, sessionId);
+  return { sessionId, token, deviceInfo, ipAddress };
+}
+
+async function revokeAllSessionsForUser(userId: number, reason: 'Revoked' | 'Logged Out' = 'Revoked') {
+  const rows = await db
+    .update(userSessions)
+    .set({ status: reason, logoutAt: new Date() })
+    .where(and(eq(userSessions.userId, userId), eq(userSessions.status, 'Active')))
+    .returning({ sessionId: userSessions.sessionId });
+  for (const r of rows) {
+    clearSessionTouchCache(r.sessionId);
+  }
+  return rows.length;
+}
 
 // Check whether the single Admin Unique ID & password has been configured yet
 app.get('/api/auth/setup-status', async (_req, res) => {
@@ -556,8 +678,8 @@ app.post('/api/auth/setup-admin', async (req, res) => {
     }
 
     await ensureRolePermissionsSeeded();
-    const permissions = await getPermissionsForRole(adminRow.role);
-    const token = signLocalToken(adminRow.id, adminRow.uid, adminRow.passwordHash);
+    const permissions = await getEffectivePermissionsForUser(adminRow.id, adminRow.role);
+    const { token, deviceInfo, ipAddress } = await createUserSession(adminRow, req);
 
     await db.insert(activityLogs).values({
       userId: adminRow.id,
@@ -567,7 +689,7 @@ app.post('/api/auth/setup-admin', async (req, res) => {
       action: 'SETUP_ADMIN',
       entityType: 'user',
       entityId: String(adminRow.id),
-      details: `Configured single Admin Unique ID: ${username}`,
+      details: `Configured single Admin Unique ID: ${username} (${deviceInfo}, ${ipAddress})`,
     });
 
     res.status(201).json({
@@ -585,6 +707,8 @@ app.post('/api/auth/setup-admin', async (req, res) => {
         supplierId: adminRow.supplierId,
         authProvider: adminRow.authProvider,
         isActive: adminRow.isActive,
+        mustChangePassword: adminRow.mustChangePassword,
+        version: adminRow.version,
       },
       permissions,
     });
@@ -597,7 +721,7 @@ app.post('/api/auth/setup-admin', async (req, res) => {
   }
 });
 
-// Local Unique ID + password login for Admin & Merchandiser / staff accounts
+// Local Unique ID + password login supporting 50–200+ simultaneous concurrent sessions
 app.post('/api/auth/login', async (req, res) => {
   try {
     const rawUser = String(req.body?.username ?? '').trim().toLowerCase();
@@ -623,8 +747,25 @@ app.post('/api/auth/login', async (req, res) => {
       .limit(1);
 
     const userRow = matches[0];
-    if (!userRow || !userRow.passwordHash || !verifyPassword(password, userRow.passwordHash)) {
+    const okPassword =
+      userRow && userRow.passwordHash ? await verifyPasswordAsync(password, userRow.passwordHash) : false;
+
+    if (!userRow || !okPassword) {
       recordFailedLogin(rateKey);
+      const deviceInfo = parseDeviceLabel(req.headers['user-agent']);
+      void db
+        .insert(activityLogs)
+        .values({
+          userId: userRow?.id ?? null,
+          userEmail: rawUser,
+          userRole: userRow?.role ?? 'Unknown',
+          moduleKey: 'auth',
+          action: 'FAILED_LOGIN',
+          entityType: 'user',
+          entityId: userRow ? String(userRow.id) : '',
+          details: `Failed sign-in attempt from ${deviceInfo} (${req.ip || 'unknown'})`,
+        })
+        .catch(() => {});
       res.status(401).json({ error: 'Invalid username or password.' });
       return;
     }
@@ -636,8 +777,10 @@ app.post('/api/auth/login', async (req, res) => {
 
     clearFailedLogins(rateKey);
     await ensureRolePermissionsSeeded();
-    const permissions = await getPermissionsForRole(userRow.role);
-    const token = signLocalToken(userRow.id, userRow.uid, userRow.passwordHash);
+    const [permissions, sessionInfo] = await Promise.all([
+      getEffectivePermissionsForUser(userRow.id, userRow.role),
+      createUserSession(userRow, req),
+    ]);
 
     await db.insert(activityLogs).values({
       userId: userRow.id,
@@ -645,13 +788,13 @@ app.post('/api/auth/login', async (req, res) => {
       userRole: userRow.role,
       moduleKey: 'auth',
       action: 'LOGIN',
-      entityType: 'user',
-      entityId: String(userRow.id),
-      details: 'Password login',
+      entityType: 'session',
+      entityId: sessionInfo.sessionId,
+      details: `Signed in from ${sessionInfo.deviceInfo} (${sessionInfo.ipAddress})`,
     });
 
     res.json({
-      token,
+      token: sessionInfo.token,
       user: {
         id: userRow.id,
         uid: userRow.uid,
@@ -665,6 +808,8 @@ app.post('/api/auth/login', async (req, res) => {
         supplierId: userRow.supplierId,
         authProvider: userRow.authProvider,
         isActive: userRow.isActive,
+        mustChangePassword: userRow.mustChangePassword,
+        version: userRow.version,
       },
       permissions,
     });
@@ -673,11 +818,98 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-// Bootstrap current user session + permissions + optional initial seed
+// Authenticated logout (closes ONLY the caller's device session)
+app.post('/api/auth/logout', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const now = new Date();
+    if (req.sessionId) {
+      await db
+        .update(userSessions)
+        .set({ status: 'Logged Out', logoutAt: now })
+        .where(eq(userSessions.sessionId, req.sessionId));
+      clearSessionTouchCache(req.sessionId);
+    }
+    if (req.erpUser?.id) {
+      await db
+        .update(users)
+        .set({ lastLogoutAt: now })
+        .where(eq(users.id, req.erpUser.id));
+    }
+    await logActivity(
+      req,
+      'auth',
+      'LOGOUT',
+      'session',
+      req.sessionId || String(req.erpUser?.id ?? ''),
+      `Signed out from ${parseDeviceLabel(req.headers['user-agent'])} (${req.ip || 'unknown'})`,
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to record logout.');
+  }
+});
+
+// Self-service password change (used for temporary passwords & regular password rotation)
+app.post('/api/auth/change-password', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const currentPassword = String(req.body?.currentPassword ?? '');
+    const newPassword = String(req.body?.newPassword ?? '');
+    if (!currentPassword || !newPassword) {
+      res.status(400).json({ error: 'Please enter both your current password and a new password.' });
+      return;
+    }
+    if (newPassword.length < 6) {
+      res.status(400).json({ error: 'New password must be at least 6 characters.' });
+      return;
+    }
+    if (newPassword === currentPassword) {
+      res.status(400).json({ error: 'New password must be different from your current password.' });
+      return;
+    }
+    const rows = await db.select().from(users).where(eq(users.id, req.erpUser!.id)).limit(1);
+    const userRow = rows[0];
+    if (!userRow || !(await verifyPasswordAsync(currentPassword, userRow.passwordHash))) {
+      res.status(401).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+
+    const nextHash = await hashPasswordAsync(newPassword);
+    const [updated] = await db
+      .update(users)
+      .set({
+        passwordHash: nextHash,
+        mustChangePassword: false,
+        version: sql`${users.version} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, userRow.id))
+      .returning();
+
+    // Revoke previous active sessions and issue a fresh session token for this device
+    await revokeAllSessionsForUser(userRow.id, 'Revoked');
+    const sessionInfo = await createUserSession(updated, req);
+
+    await logActivity(req, 'auth', 'CHANGE_PASSWORD', 'user', userRow.id, 'User changed own password and refreshed session');
+
+    res.json({
+      ok: true,
+      token: sessionInfo.token,
+      user: {
+        ...req.erpUser,
+        mustChangePassword: false,
+        version: updated.version,
+      },
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to change password.');
+  }
+});
+
+// Bootstrap current user session + effective per-user permissions + optional initial seed
 app.post('/api/bootstrap', requireAuth, async (req: AuthRequest, res) => {
   try {
     const seedResult = await seedInitialErpDataIfEmpty();
-    const permissions = await getPermissionsForRole(req.erpUser!.role);
+    const permissions = await getEffectivePermissionsForUser(req.erpUser!.id, req.erpUser!.role);
     res.json({
       user: req.erpUser,
       permissions,
@@ -8253,45 +8485,94 @@ app.post('/api/ai/insight', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
-// ================= ADMIN: USERS, PERMISSIONS, ACTIVITY LOGS =================
+// ================= ADMIN: USERS, SESSIONS, PERMISSIONS, ACTIVITY LOGS =================
 app.get('/api/admin', requireAuth, async (req: AuthRequest, res) => {
   if (!(await checkPermission(req, res, 'admin', 'canView'))) return;
   try {
     await ensureRolePermissionsSeeded();
-    const [allUsers, allBuyers, allSuppliers, perms, logs] = await Promise.all([
-      db.select(publicUserColumns).from(users).orderBy(users.id),
-      db
-        .select({
-          id: buyers.id,
-          buyerCode: buyers.buyerCode,
-          companyName: buyers.companyName,
-          contactPerson: buyers.contactPerson,
-          email: buyers.email,
-          country: buyers.country,
-        })
-        .from(buyers)
-        .orderBy(buyers.companyName),
-      db
-        .select({
-          id: suppliers.id,
-          supplierCode: suppliers.supplierCode,
-          companyName: suppliers.companyName,
-          category: suppliers.category,
-          contactPerson: suppliers.contactPerson,
-          email: suppliers.email,
-          city: suppliers.city,
-        })
-        .from(suppliers)
-        .orderBy(suppliers.companyName),
-      db.select().from(rolePermissions).orderBy(rolePermissions.role, rolePermissions.moduleKey),
-      db.select().from(activityLogs).orderBy(desc(activityLogs.id)).limit(100),
-    ]);
+    const [allUsers, allBuyers, allSuppliers, perms, userPermRows, activeSessionRows, recentSessionRows, logs] =
+      await Promise.all([
+        db.select(publicUserColumns).from(users).orderBy(users.id),
+        db
+          .select({
+            id: buyers.id,
+            buyerCode: buyers.buyerCode,
+            companyName: buyers.companyName,
+            contactPerson: buyers.contactPerson,
+            email: buyers.email,
+            country: buyers.country,
+          })
+          .from(buyers)
+          .orderBy(buyers.companyName),
+        db
+          .select({
+            id: suppliers.id,
+            supplierCode: suppliers.supplierCode,
+            companyName: suppliers.companyName,
+            category: suppliers.category,
+            contactPerson: suppliers.contactPerson,
+            email: suppliers.email,
+            city: suppliers.city,
+          })
+          .from(suppliers)
+          .orderBy(suppliers.companyName),
+        db.select().from(rolePermissions).orderBy(rolePermissions.role, rolePermissions.moduleKey),
+        db.select().from(userPermissions).orderBy(userPermissions.userId, userPermissions.moduleKey),
+        db
+          .select()
+          .from(userSessions)
+          .where(eq(userSessions.status, 'Active'))
+          .orderBy(desc(userSessions.lastActivityAt)),
+        db
+          .select()
+          .from(userSessions)
+          .orderBy(desc(userSessions.loginAt))
+          .limit(200),
+        db.select().from(activityLogs).orderBy(desc(activityLogs.id)).limit(250),
+      ]);
+
+    const nowMs = Date.now();
+    const validActiveSessions = activeSessionRows.filter((s) => new Date(s.expiresAt).getTime() > nowMs);
+    const activeSessionCountByUser = new Map<number, number>();
+    const onlineUsersSet = new Set<number>();
+    for (const s of validActiveSessions) {
+      activeSessionCountByUser.set(s.userId, (activeSessionCountByUser.get(s.userId) ?? 0) + 1);
+      onlineUsersSet.add(s.userId);
+    }
+
+    const customPermCountByUser = new Map<number, number>();
+    for (const p of userPermRows) {
+      customPermCountByUser.set(p.userId, (customPermCountByUser.get(p.userId) ?? 0) + 1);
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const totalLoginsToday = recentSessionRows.filter(
+      (s) => s.loginAt && new Date(s.loginAt).toISOString().slice(0, 10) === todayStr,
+    ).length;
+
+    const enrichedUsers = allUsers.map((u) => ({
+      ...formatUserResponse(u),
+      activeSessionsCount: activeSessionCountByUser.get(u.id) ?? 0,
+      customPermCount: customPermCountByUser.get(u.id) ?? 0,
+    }));
+
     res.json({
-      users: allUsers.map(formatUserResponse),
+      users: enrichedUsers,
       buyers: allBuyers,
       suppliers: allSuppliers,
       permissions: perms,
+      userPermissions: userPermRows,
+      activeSessions: validActiveSessions,
+      sessionHistory: recentSessionRows,
       activityLogs: logs,
+      stats: {
+        totalUsers: allUsers.length,
+        activeUsers: allUsers.filter((u) => u.isActive).length,
+        inactiveUsers: allUsers.filter((u) => !u.isActive).length,
+        activeSessionsNow: validActiveSessions.length,
+        uniqueUsersOnlineNow: onlineUsersSet.size,
+        totalLoginsToday,
+      },
     });
   } catch (err) {
     sendError(res, err, 'Failed to fetch admin configuration.');
@@ -8430,7 +8711,7 @@ app.post('/api/admin/users', requireAuth, async (req: AuthRequest, res) => {
       .values({
         uid,
         username,
-        passwordHash: hashPassword(plainPassword),
+        passwordHash: await hashPasswordAsync(plainPassword),
         email,
         fullName: fullName || username,
         role,
@@ -8440,6 +8721,8 @@ app.post('/api/admin/users', requireAuth, async (req: AuthRequest, res) => {
         supplierId,
         authProvider: 'local',
         isActive: body.isActive !== false,
+        mustChangePassword: body.mustChangePassword !== false,
+        version: 1,
       })
       .returning(publicUserColumns);
 
@@ -8652,6 +8935,364 @@ app.post('/api/admin/users/generate-buyers', requireAuth, async (req: AuthReques
   }
 });
 
+// One-click 50-user (or custom 1–200) unique ERP account generator across all departments
+const BULK_ROLE_BLUEPRINT: Array<{ role: string; department: string; prefix: string; title: string; count: number }> = [
+  { role: 'General Manager', department: 'Management', prefix: 'gm', title: 'General Manager', count: 2 },
+  { role: 'Merchandising Manager', department: 'Merchandising', prefix: 'mm', title: 'Merchandising Manager', count: 3 },
+  { role: 'Merchandiser', department: 'Merchandising', prefix: 'mer', title: 'Merchandiser', count: 8 },
+  { role: 'Purchase Manager', department: 'Purchasing', prefix: 'pm', title: 'Purchase Manager', count: 2 },
+  { role: 'Purchase Executive', department: 'Purchasing', prefix: 'pur', title: 'Purchase Executive', count: 3 },
+  { role: 'Fabric Manager', department: 'Fabric', prefix: 'fab', title: 'Fabric Manager', count: 3 },
+  { role: 'Stores In-charge', department: 'Stores', prefix: 'str', title: 'Stores In-charge', count: 3 },
+  { role: 'Trims Manager', department: 'Trims', prefix: 'trm', title: 'Trims Manager', count: 2 },
+  { role: 'Sampling Manager', department: 'Sampling', prefix: 'smp', title: 'Sampling Manager', count: 2 },
+  { role: 'Production Manager', department: 'Production', prefix: 'prd', title: 'Production Manager', count: 2 },
+  { role: 'Cutting Supervisor', department: 'Cutting', prefix: 'cut', title: 'Cutting Supervisor', count: 3 },
+  { role: 'Printing Supervisor', department: 'Printing', prefix: 'prt', title: 'Printing Supervisor', count: 2 },
+  { role: 'Embroidery Supervisor', department: 'Embroidery', prefix: 'emb', title: 'Embroidery Supervisor', count: 2 },
+  { role: 'Sewing Supervisor', department: 'Sewing', prefix: 'sew', title: 'Sewing Supervisor', count: 4 },
+  { role: 'Finishing Supervisor', department: 'Finishing', prefix: 'fin', title: 'Finishing Supervisor', count: 2 },
+  { role: 'Quality Manager', department: 'Quality', prefix: 'qc', title: 'Quality Manager', count: 3 },
+  { role: 'Packing & Dispatch Manager', department: 'Packing & Dispatch', prefix: 'pck', title: 'Packing & Dispatch', count: 2 },
+  { role: 'Accounts Manager', department: 'Accounts', prefix: 'acc', title: 'Accounts Manager', count: 1 },
+  { role: 'HR Manager', department: 'HR', prefix: 'hr', title: 'HR Manager', count: 1 },
+];
+
+app.post('/api/admin/users/generate-50', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'admin', 'canCreate'))) return;
+  try {
+    const rawCount = Number(req.body?.count ?? 50);
+    const targetCount = Number.isInteger(rawCount) ? Math.min(200, Math.max(1, rawCount)) : 50;
+    const mode = req.body?.mode === 'topup' ? 'topup' : 'create';
+
+    const existingRows = await db.select({ username: users.username, email: users.email, role: users.role }).from(users);
+    const existingNames = new Set(
+      existingRows.map((r) => String(r.username || '').toLowerCase()).filter(Boolean),
+    );
+    const currentTotal = existingRows.length;
+    const needed = mode === 'topup' ? Math.max(0, targetCount - currentTotal) : targetCount;
+
+    if (needed === 0) {
+      res.json({
+        createdCount: 0,
+        totalUsers: currentTotal,
+        credentials: [],
+        message: `Workspace already has ${currentTotal} user accounts (minimum ${targetCount} met).`,
+      });
+      return;
+    }
+
+    // Build flat role slots scaling blueprint cleanly for 50 to 200 users
+    const slots: Array<{ role: string; department: string; prefix: string; title: string }> = [];
+    while (slots.length < needed) {
+      for (const b of BULK_ROLE_BLUEPRINT) {
+        for (let k = 0; k < b.count && slots.length < needed; k++) {
+          slots.push({ role: b.role, department: b.department, prefix: b.prefix, title: b.title });
+        }
+      }
+    }
+
+    const counters = new Map<string, number>();
+    const pendingToInsert: Array<{
+      slot: (typeof slots)[number];
+      username: string;
+      email: string;
+      fullName: string;
+      tempPassword: string;
+      uid: string;
+    }> = [];
+
+    for (const slot of slots) {
+      let num = (counters.get(slot.prefix) ?? 0) + 1;
+      let candidate = `${slot.prefix}${String(num).padStart(2, '0')}`;
+      while (existingNames.has(candidate)) {
+        num++;
+        candidate = `${slot.prefix}${String(num).padStart(2, '0')}`;
+      }
+      counters.set(slot.prefix, num);
+      existingNames.add(candidate);
+      pendingToInsert.push({
+        slot,
+        username: candidate,
+        email: `${candidate}@ayngaranapparels.local`,
+        fullName: `${slot.title} ${String(num).padStart(2, '0')}`,
+        tempPassword: generateStrongPassword(10),
+        uid: `local_${crypto.randomBytes(12).toString('hex')}`,
+      });
+    }
+
+    // Hash passwords concurrently in batches of 10 using async scrypt (never blocks event loop)
+    const credentials: Array<{
+      username: string;
+      password: string;
+      fullName: string;
+      email: string;
+      role: string;
+      department: string;
+    }> = [];
+
+    for (let i = 0; i < pendingToInsert.length; i += 10) {
+      const batch = pendingToInsert.slice(i, i + 10);
+      const hashedBatch = await Promise.all(
+        batch.map(async (item) => ({
+          ...item,
+          passwordHash: await hashPasswordAsync(item.tempPassword),
+        })),
+      );
+
+      await db.transaction(async (tx) => {
+        await tx.insert(users).values(
+          hashedBatch.map((item) => ({
+            uid: item.uid,
+            username: item.username,
+            passwordHash: item.passwordHash,
+            email: item.email,
+            fullName: item.fullName,
+            role: item.slot.role,
+            department: item.slot.department,
+            assignedBuyerIds: '[]',
+            authProvider: 'local',
+            isActive: true,
+            mustChangePassword: true,
+            version: 1,
+          })),
+        );
+      });
+
+      for (const item of hashedBatch) {
+        credentials.push({
+          username: item.username,
+          password: item.tempPassword,
+          fullName: item.fullName,
+          email: item.email,
+          role: item.slot.role,
+          department: item.slot.department,
+        });
+      }
+    }
+
+    await logActivity(
+      req,
+      'admin',
+      'GENERATE_BULK_USERS',
+      'user',
+      String(credentials.length),
+      `Generated ${credentials.length} unique ERP user accounts across departments (mode: ${mode})`,
+    );
+
+    res.status(201).json({
+      createdCount: credentials.length,
+      totalUsers: currentTotal + credentials.length,
+      credentials,
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to generate bulk user accounts.');
+  }
+});
+
+// Live sessions & login/logout history monitoring
+app.get('/api/admin/sessions', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'admin', 'canView'))) return;
+  try {
+    const statusFilter = String(req.query.status ?? '').trim();
+    const userFilter = String(req.query.search ?? '').trim().toLowerCase();
+    const rows = await db
+      .select()
+      .from(userSessions)
+      .orderBy(desc(userSessions.loginAt))
+      .limit(300);
+
+    const filtered = rows.filter((s) => {
+      if (statusFilter && statusFilter !== 'All' && s.status !== statusFilter) return false;
+      if (userFilter) {
+        const hay = `${s.username} ${s.userRole} ${s.deviceInfo} ${s.ipAddress}`.toLowerCase();
+        if (!hay.includes(userFilter)) return false;
+      }
+      return true;
+    });
+
+    res.json({ sessions: filtered });
+  } catch (err) {
+    sendError(res, err, 'Failed to load session history.');
+  }
+});
+
+app.post('/api/admin/sessions/:sessionId/revoke', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'admin', 'canEdit'))) return;
+  try {
+    const sessionId = String(req.params.sessionId ?? '').trim();
+    if (!sessionId) {
+      res.status(400).json({ error: 'Invalid session ID.' });
+      return;
+    }
+    const [updated] = await db
+      .update(userSessions)
+      .set({ status: 'Revoked', logoutAt: new Date() })
+      .where(and(eq(userSessions.sessionId, sessionId), eq(userSessions.status, 'Active')))
+      .returning();
+    if (!updated) {
+      res.status(404).json({ error: 'Active session not found or already closed.' });
+      return;
+    }
+    clearSessionTouchCache(sessionId);
+    await logActivity(req, 'admin', 'FORCE_LOGOUT', 'session', sessionId, `Force signed out ${updated.username} (${updated.deviceInfo})`);
+    res.json({ revoked: true, session: updated });
+  } catch (err) {
+    sendError(res, err, 'Failed to revoke session.');
+  }
+});
+
+app.post('/api/admin/users/:id/revoke-sessions', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'admin', 'canEdit'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid user ID.' });
+      return;
+    }
+    const count = await revokeAllSessionsForUser(id, 'Revoked');
+    await logActivity(req, 'admin', 'FORCE_LOGOUT_ALL', 'user', id, `Revoked ${count} active session(s)`);
+    res.json({ revokedCount: count });
+  } catch (err) {
+    sendError(res, err, 'Failed to revoke user sessions.');
+  }
+});
+
+// Per-user module permission overrides (Super Admin control)
+app.get('/api/admin/users/:id/permissions', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'admin', 'canView'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid user ID.' });
+      return;
+    }
+    const [target] = await db.select(publicUserColumns).from(users).where(eq(users.id, id)).limit(1);
+    if (!target) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    const [roleDefaults, overrides] = await Promise.all([
+      getPermissionsForRole(target.role),
+      db.select().from(userPermissions).where(eq(userPermissions.userId, id)),
+    ]);
+    const overrideMap = new Map<string, typeof userPermissions.$inferSelect>();
+    for (const o of overrides) overrideMap.set(o.moduleKey, o);
+
+    const modules = ERP_MODULES.map((m) => {
+      const ov = overrideMap.get(m.key);
+      const base = roleDefaults[m.key] ?? getDefaultPermissionForRole(target.role, m.key);
+      return {
+        moduleKey: m.key,
+        label: m.label,
+        isOverridden: Boolean(ov),
+        canView: ov ? ov.canView : base.canView,
+        canCreate: ov ? ov.canCreate : base.canCreate,
+        canEdit: ov ? ov.canEdit : base.canEdit,
+        canApprove: ov ? ov.canApprove : base.canApprove,
+        canDelete: ov ? ov.canDelete : base.canDelete,
+        canExport: ov ? ov.canExport : base.canExport,
+        roleDefault: base,
+      };
+    });
+
+    res.json({ user: formatUserResponse(target), modules });
+  } catch (err) {
+    sendError(res, err, 'Failed to load user permissions.');
+  }
+});
+
+app.put('/api/admin/users/:id/permissions', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'admin', 'canEdit'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid user ID.' });
+      return;
+    }
+    const { moduleKey, canView, canCreate, canEdit, canApprove, canDelete, canExport } = req.body ?? {};
+    const validModule = ERP_MODULES.some((m) => m.key === moduleKey);
+    if (!validModule) {
+      res.status(400).json({ error: 'Invalid module key.' });
+      return;
+    }
+    const [target] = await db.select({ id: users.id, username: users.username, role: users.role }).from(users).where(eq(users.id, id)).limit(1);
+    if (!target) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    const [saved] = await db
+      .insert(userPermissions)
+      .values({
+        userId: id,
+        moduleKey: String(moduleKey),
+        canView: Boolean(canView),
+        canCreate: Boolean(canCreate),
+        canEdit: Boolean(canEdit),
+        canApprove: Boolean(canApprove),
+        canDelete: Boolean(canDelete),
+        canExport: Boolean(canExport),
+        updatedBy: req.erpUser?.username || req.erpUser?.email || 'admin',
+        updatedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: [userPermissions.userId, userPermissions.moduleKey],
+        set: {
+          canView: Boolean(canView),
+          canCreate: Boolean(canCreate),
+          canEdit: Boolean(canEdit),
+          canApprove: Boolean(canApprove),
+          canDelete: Boolean(canDelete),
+          canExport: Boolean(canExport),
+          updatedBy: req.erpUser?.username || req.erpUser?.email || 'admin',
+          updatedAt: new Date(),
+        },
+      })
+      .returning();
+    await logActivity(
+      req,
+      'admin',
+      'UPDATE_USER_PERM',
+      'user_permission',
+      `${id}:${moduleKey}`,
+      `Set custom ${moduleKey} permissions for ${target.username || id}`,
+    );
+    res.json(saved);
+  } catch (err) {
+    sendError(res, err, 'Failed to update user permission.');
+  }
+});
+
+app.delete('/api/admin/users/:id/permissions', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'admin', 'canEdit'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid user ID.' });
+      return;
+    }
+    const moduleKey = String(req.query.moduleKey ?? '').trim();
+    if (moduleKey) {
+      await db
+        .delete(userPermissions)
+        .where(and(eq(userPermissions.userId, id), eq(userPermissions.moduleKey, moduleKey)));
+    } else {
+      await db.delete(userPermissions).where(eq(userPermissions.userId, id));
+    }
+    await logActivity(
+      req,
+      'admin',
+      'CLEAR_USER_PERM',
+      'user_permission',
+      moduleKey ? `${id}:${moduleKey}` : String(id),
+      moduleKey ? `Reset ${moduleKey} override to role default` : 'Reset all custom overrides to role defaults',
+    );
+    res.json({ cleared: true });
+  } catch (err) {
+    sendError(res, err, 'Failed to clear user permission overrides.');
+  }
+});
+
 app.put('/api/admin/users/:id', requireAuth, async (req: AuthRequest, res) => {
   if (!(await checkPermission(req, res, 'admin', 'canEdit'))) return;
   try {
@@ -8789,7 +9430,7 @@ app.put('/api/admin/users/:id', requireAuth, async (req: AuthRequest, res) => {
         : parseAssignedBuyerIds(existing.assignedBuyerIds)
       : [];
 
-    const updateSet: Partial<typeof users.$inferInsert> = {
+    const updateSet: Record<string, unknown> = {
       role: nextRole,
       department: department !== undefined ? String(department) : existing.department,
       isActive: isActive !== undefined ? Boolean(isActive) : existing.isActive,
@@ -8799,22 +9440,44 @@ app.put('/api/admin/users/:id', requireAuth, async (req: AuthRequest, res) => {
       buyerId: nextBuyerId,
       assignedBuyerIds: JSON.stringify(nextAssignedBuyerIds),
       supplierId: nextSupplierId,
+      version: sql`${users.version} + 1`,
       updatedAt: new Date(),
     };
 
-    if (typeof password === 'string' && password.trim().length > 0) {
+    const passwordWasChanged = typeof password === 'string' && password.trim().length > 0;
+    if (passwordWasChanged) {
       if (password.trim().length < 6) {
         res.status(400).json({ error: 'New password must be at least 6 characters.' });
         return;
       }
-      updateSet.passwordHash = hashPassword(password.trim());
+      updateSet.passwordHash = await hashPasswordAsync(password.trim());
+      updateSet.mustChangePassword = true;
     }
+
+    const expectedVersion =
+      req.body?.expectedVersion !== undefined ? Number(req.body.expectedVersion) : null;
+    const whereClause =
+      expectedVersion && Number.isInteger(expectedVersion) && expectedVersion > 0
+        ? and(eq(users.id, id), eq(users.version, expectedVersion))
+        : eq(users.id, id);
 
     const updated = await db
       .update(users)
       .set(updateSet)
-      .where(eq(users.id, id))
+      .where(whereClause)
       .returning(publicUserColumns);
+
+    if (updated.length === 0) {
+      res.status(409).json({
+        error: 'This user record was modified by another administrator at the same time. Please refresh and try again.',
+      });
+      return;
+    }
+
+    // Revoke all active sessions if account deactivated or password changed
+    if (isActive === false || passwordWasChanged) {
+      await revokeAllSessionsForUser(id, 'Revoked');
+    }
 
     if (isMerchRole && nextAssignedBuyerIds.length > 0) {
       const merchDisplayName = (updated[0].fullName || updated[0].username || '').trim();
@@ -8834,7 +9497,7 @@ app.put('/api/admin/users/:id', requireAuth, async (req: AuthRequest, res) => {
       'UPDATE_USER',
       'user',
       id,
-      `Updated ${updated[0].username || updated[0].email} (${nextRole})${nextAssignedBuyerIds.length ? ` · Buyers: ${nextAssignedBuyerIds.join(', ')}` : ''}`,
+      `Updated ${updated[0].username || updated[0].email} (${nextRole})${isActive === false ? ' [Deactivated]' : ''}${passwordWasChanged ? ' [Password Reset]' : ''}${nextAssignedBuyerIds.length ? ` · Buyers: ${nextAssignedBuyerIds.join(', ')}` : ''}`,
     );
     res.json(formatUserResponse(updated[0]));
   } catch (err) {
@@ -8868,14 +9531,18 @@ app.post('/api/admin/users/:id/reset-password', requireAuth, async (req: AuthReq
     const [updated] = await db
       .update(users)
       .set({
-        passwordHash: hashPassword(plainPassword),
+        passwordHash: await hashPasswordAsync(plainPassword),
+        mustChangePassword: true,
+        version: sql`${users.version} + 1`,
         updatedAt: new Date(),
       })
       .where(eq(users.id, id))
       .returning(publicUserColumns);
 
-    await logActivity(req, 'admin', 'RESET_PASSWORD', 'user', id, `Reset password for ${updated.username || updated.email}`);
-    res.json({ user: updated, generatedPassword: plainPassword });
+    await revokeAllSessionsForUser(id, 'Revoked');
+
+    await logActivity(req, 'admin', 'RESET_PASSWORD', 'user', id, `Reset password & revoked active sessions for ${updated.username || updated.email}`);
+    res.json({ user: formatUserResponse(updated), generatedPassword: plainPassword });
   } catch (err) {
     sendError(res, err, 'Failed to reset password.');
   }
@@ -13559,6 +14226,15 @@ app.post('/api/comms/reminders/run', requireAuth, async (req: AuthRequest, res) 
   } catch (err) {
     sendError(res, err, 'Failed to run reminder sweep.');
   }
+});
+
+registerBillPassingRoutes(app, {
+  requireAuth,
+  denyBuyer,
+  denySupplier,
+  checkPermission,
+  logActivity,
+  sendError,
 });
 
 app.use('/api', (_req, res) => {

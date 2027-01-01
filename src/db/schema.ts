@@ -1,6 +1,7 @@
 import {
   boolean,
   doublePrecision,
+  index,
   integer,
   pgTable,
   serial,
@@ -23,9 +24,61 @@ export const users = pgTable('users', {
   supplierId: integer('supplier_id'),
   authProvider: text('auth_provider').notNull().default('google'),
   isActive: boolean('is_active').notNull().default(true),
+  mustChangePassword: boolean('must_change_password').notNull().default(false),
+  lastLoginAt: timestamp('last_login_at'),
+  lastLogoutAt: timestamp('last_logout_at'),
+  lastSeenIp: text('last_seen_ip').notNull().default(''),
+  lastDevice: text('last_device').notNull().default(''),
+  version: integer('version').notNull().default(1),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
+
+// Per-user module permission overrides (layered on top of role_permissions)
+export const userPermissions = pgTable(
+  'user_permissions',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    moduleKey: text('module_key').notNull(),
+    canView: boolean('can_view').notNull().default(false),
+    canCreate: boolean('can_create').notNull().default(false),
+    canEdit: boolean('can_edit').notNull().default(false),
+    canApprove: boolean('can_approve').notNull().default(false),
+    canDelete: boolean('can_delete').notNull().default(false),
+    canExport: boolean('can_export').notNull().default(false),
+    updatedBy: text('updated_by').notNull().default(''),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('user_module_perm_idx').on(table.userId, table.moduleKey)],
+);
+
+// Concurrent multi-device sessions & complete login/logout history
+export const userSessions = pgTable(
+  'user_sessions',
+  {
+    id: serial('id').primaryKey(),
+    sessionId: text('session_id').notNull().unique(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    username: text('username').notNull().default(''),
+    userRole: text('user_role').notNull().default(''),
+    deviceInfo: text('device_info').notNull().default(''),
+    ipAddress: text('ip_address').notNull().default(''),
+    loginAt: timestamp('login_at').defaultNow().notNull(),
+    lastActivityAt: timestamp('last_activity_at').defaultNow().notNull(),
+    logoutAt: timestamp('logout_at'),
+    expiresAt: timestamp('expires_at').notNull(),
+    status: text('status').notNull().default('Active'), // 'Active' | 'Logged Out' | 'Revoked' | 'Expired'
+  },
+  (table) => [
+    index('user_sessions_user_idx').on(table.userId),
+    index('user_sessions_status_idx').on(table.status),
+  ],
+);
 
 export const rolePermissions = pgTable(
   'role_permissions',
@@ -991,4 +1044,320 @@ export const communicationSettings = pgTable('communication_settings', {
   updatedBy: text('updated_by').notNull().default(''),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
+
+// ================= SMART PURCHASE BILL AUTOMATION, PO, BUDGET & P&L MAPPING =================
+
+export const ledgerMappingMaster = pgTable('ledger_mapping_master', {
+  id: serial('id').primaryKey(),
+  categoryKey: text('category_key').notNull().unique(),
+  budgetHead: text('budget_head').notNull(),
+  itemPattern: text('item_pattern').notNull().default(''),
+  purchaseLedger: text('purchase_ledger').notNull(),
+  inventoryLedger: text('inventory_ledger').notNull().default(''),
+  expenseLedger: text('expense_ledger').notNull(),
+  inputGstLedger: text('input_gst_ledger').notNull().default('Input GST Receivable'),
+  payableLedger: text('payable_ledger').notNull().default('Sundry Creditors - Suppliers'),
+  advanceLedger: text('advance_ledger').notNull().default('Supplier Advances'),
+  accountType: text('account_type').notNull().default('Direct Expense'), // Direct Expense | Indirect Expense | Inventory | Fixed Asset | Operating Expense
+  pnlGroup: text('pnl_group').notNull().default('Direct Manufacturing Cost'),
+  costCentre: text('cost_centre').notNull().default('Production'),
+  department: text('department').notNull().default('Fabric'),
+  requiresGrn: boolean('requires_grn').notNull().default(true),
+  defaultHsnSac: text('default_hsn_sac').notNull().default(''),
+  defaultGstPct: doublePrecision('default_gst_pct').notNull().default(5),
+  isActive: boolean('is_active').notNull().default(true),
+  updatedBy: text('updated_by').notNull().default(''),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const billApprovalRules = pgTable('bill_approval_rules', {
+  id: serial('id').primaryKey(),
+  stepOrder: integer('step_order').notNull().default(1),
+  stepName: text('step_name').notNull(),
+  requiredRole: text('required_role').notNull(),
+  minAmount: doublePrecision('min_amount').notNull().default(0),
+  maxAmount: doublePrecision('max_amount').notNull().default(999999999),
+  allowSelfApproval: boolean('allow_self_approval').notNull().default(false),
+  requiresOverrideForException: boolean('requires_override_for_exception').notNull().default(false),
+  isActive: boolean('is_active').notNull().default(true),
+  updatedBy: text('updated_by').notNull().default(''),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const supplierBills = pgTable(
+  'supplier_bills',
+  {
+    id: serial('id').primaryKey(),
+    billNumber: text('bill_number').notNull().unique(),
+    // Uploaded document metadata
+    fileName: text('file_name').notNull().default(''),
+    mimeType: text('mime_type').notNull().default(''),
+    fileSize: integer('file_size').notNull().default(0),
+    fileHash: text('file_hash').notNull().default(''),
+    fileDataBase64: text('file_data_base64').notNull().default(''),
+    pageCount: integer('page_count').notNull().default(1),
+    ocrDocId: integer('ocr_doc_id').references(() => ocrDocuments.id, { onDelete: 'set null' }),
+    // Supplier details (extracted + matched)
+    supplierId: integer('supplier_id').references(() => suppliers.id, { onDelete: 'set null' }),
+    supplierName: text('supplier_name').notNull().default(''),
+    supplierCode: text('supplier_code').notNull().default(''),
+    supplierGstin: text('supplier_gstin').notNull().default(''),
+    supplierAddress: text('supplier_address').notNull().default(''),
+    paymentTerms: text('payment_terms').notNull().default('Net 30'),
+    // Invoice details
+    invoiceNumber: text('invoice_number').notNull().default(''),
+    invoiceDate: text('invoice_date').notNull().default(''),
+    dueDate: text('due_date').notNull().default(''),
+    poReferencesJson: text('po_references_json').notNull().default('[]'),
+    currency: text('currency').notNull().default('INR'),
+    exchangeRate: doublePrecision('exchange_rate').notNull().default(1),
+    subtotal: doublePrecision('subtotal').notNull().default(0),
+    discountAmount: doublePrecision('discount_amount').notNull().default(0),
+    taxableAmount: doublePrecision('taxable_amount').notNull().default(0),
+    cgstAmount: doublePrecision('cgst_amount').notNull().default(0),
+    sgstAmount: doublePrecision('sgst_amount').notNull().default(0),
+    igstAmount: doublePrecision('igst_amount').notNull().default(0),
+    freightAmount: doublePrecision('freight_amount').notNull().default(0),
+    otherCharges: doublePrecision('other_charges').notNull().default(0),
+    roundOff: doublePrecision('round_off').notNull().default(0),
+    totalInvoiceAmount: doublePrecision('total_invoice_amount').notNull().default(0),
+    netPayableAmount: doublePrecision('net_payable_amount').notNull().default(0),
+    // Extraction quality & raw payload
+    extractionStatus: text('extraction_status').notNull().default('Pending'), // Pending | Extracted | Failed | Manual
+    confidenceScore: doublePrecision('confidence_score').notNull().default(0),
+    unclearFieldsJson: text('unclear_fields_json').notNull().default('[]'),
+    warningsJson: text('warnings_json').notNull().default('[]'),
+    rawExtractedJson: text('raw_extracted_json').notNull().default('{}'),
+    extractionError: text('extraction_error').notNull().default(''),
+    // Workflow & verification statuses
+    status: text('status').notNull().default('Uploaded'),
+    // Uploaded | Extracted | Purchase Verified | PO Matched | GRN Verified | Budget Checked | Accounts Verified | Pending MD Approval | Approved | Bill Passed | Returned | Rejected | Partially Paid | Paid | Duplicate Blocked
+    poMatchStatus: text('po_match_status').notNull().default('Pending'), // Pending | Matched | Partial | Mismatch | Missing PO | Multi-PO
+    grnMatchStatus: text('grn_match_status').notNull().default('Pending'), // Pending | Matched | Partial | Mismatch | Missing GRN | Not Required
+    budgetStatus: text('budget_status').notNull().default('Pending'), // Pending | Within Budget | Overrun | No Budget
+    requiresGrn: boolean('requires_grn').notNull().default(true),
+    isServiceBill: boolean('is_service_bill').notNull().default(false),
+    duplicateOfBillId: integer('duplicate_of_bill_id'),
+    duplicateReason: text('duplicate_reason').notNull().default(''),
+    // Order, Budget, Ledger & P&L mapping
+    orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+    budgetCategory: text('budget_category').notNull().default('Fabric'),
+    approvedBudgetSnapshot: doublePrecision('approved_budget_snapshot').notNull().default(0),
+    committedBudgetSnapshot: doublePrecision('committed_budget_snapshot').notNull().default(0),
+    actualPurchasedSnapshot: doublePrecision('actual_purchased_snapshot').notNull().default(0),
+    availableBudgetSnapshot: doublePrecision('available_budget_snapshot').notNull().default(0),
+    budgetOverrunAmount: doublePrecision('budget_overrun_amount').notNull().default(0),
+    purchaseLedger: text('purchase_ledger').notNull().default(''),
+    inventoryLedger: text('inventory_ledger').notNull().default(''),
+    expenseLedger: text('expense_ledger').notNull().default(''),
+    inputGstLedger: text('input_gst_ledger').notNull().default('Input GST Receivable'),
+    payableLedger: text('payable_ledger').notNull().default('Sundry Creditors - Suppliers'),
+    accountClassification: text('account_classification').notNull().default('Direct Expense'),
+    pnlGroup: text('pnl_group').notNull().default('Direct Manufacturing Cost'),
+    costCentre: text('cost_centre').notNull().default('Production'),
+    department: text('department').notNull().default('Fabric'),
+    productionUnit: text('production_unit').notNull().default('Unit 1 - Tiruppur'),
+    // Posting & AP Payment tracking
+    isPostedToAccounts: boolean('is_posted_to_accounts').notNull().default(false),
+    postedJournalId: integer('posted_journal_id'),
+    postedFinanceTxnId: integer('posted_finance_txn_id'),
+    postedAt: timestamp('posted_at'),
+    postedBy: text('posted_by').notNull().default(''),
+    advanceAdjusted: doublePrecision('advance_adjusted').notNull().default(0),
+    creditNoteAmount: doublePrecision('credit_note_amount').notNull().default(0),
+    debitNoteAmount: doublePrecision('debit_note_amount').notNull().default(0),
+    paidAmount: doublePrecision('paid_amount').notNull().default(0),
+    outstandingAmount: doublePrecision('outstanding_amount').notNull().default(0),
+    // Audit & optimistic concurrency
+    remarks: text('remarks').notNull().default(''),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdByUsername: text('created_by_username').notNull().default(''),
+    lastUpdatedBy: text('last_updated_by').notNull().default(''),
+    version: integer('version').notNull().default(1),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (t) => [
+    index('supplier_bills_supplier_idx').on(t.supplierId),
+    index('supplier_bills_invoice_idx').on(t.invoiceNumber),
+    index('supplier_bills_hash_idx').on(t.fileHash),
+    index('supplier_bills_status_idx').on(t.status),
+  ],
+);
+
+export const supplierBillLines = pgTable(
+  'supplier_bill_lines',
+  {
+    id: serial('id').primaryKey(),
+    billId: integer('bill_id')
+      .references(() => supplierBills.id, { onDelete: 'cascade' })
+      .notNull(),
+    lineNo: integer('line_no').notNull().default(1),
+    itemCode: text('item_code').notNull().default(''),
+    description: text('description').notNull().default(''),
+    hsnSac: text('hsn_sac').notNull().default(''),
+    qty: doublePrecision('qty').notNull().default(0),
+    uom: text('uom').notNull().default('kg'),
+    rate: doublePrecision('rate').notNull().default(0),
+    discount: doublePrecision('discount').notNull().default(0),
+    taxableAmount: doublePrecision('taxable_amount').notNull().default(0),
+    cgstPct: doublePrecision('cgst_pct').notNull().default(0),
+    cgstAmount: doublePrecision('cgst_amount').notNull().default(0),
+    sgstPct: doublePrecision('sgst_pct').notNull().default(0),
+    sgstAmount: doublePrecision('sgst_amount').notNull().default(0),
+    igstPct: doublePrecision('igst_pct').notNull().default(0),
+    igstAmount: doublePrecision('igst_amount').notNull().default(0),
+    lineTotal: doublePrecision('line_total').notNull().default(0),
+    // 3-Way Match computed fields
+    linkedPoId: integer('linked_po_id').references(() => purchaseOrders.id, { onDelete: 'set null' }),
+    linkedPoNumber: text('linked_po_number').notNull().default(''),
+    linkedPoLineKey: text('linked_po_line_key').notNull().default(''),
+    poQty: doublePrecision('po_qty').notNull().default(0),
+    prevBilledQty: doublePrecision('prev_billed_qty').notNull().default(0),
+    balanceQty: doublePrecision('balance_qty').notNull().default(0),
+    poRate: doublePrecision('po_rate').notNull().default(0),
+    poValue: doublePrecision('po_value').notNull().default(0),
+    grnReceivedQty: doublePrecision('grn_received_qty').notNull().default(0),
+    grnAcceptedQty: doublePrecision('grn_accepted_qty').notNull().default(0),
+    grnRejectedQty: doublePrecision('grn_rejected_qty').notNull().default(0),
+    varianceQty: doublePrecision('variance_qty').notNull().default(0),
+    varianceRate: doublePrecision('variance_rate').notNull().default(0),
+    varianceAmount: doublePrecision('variance_amount').notNull().default(0),
+    mismatchFlag: text('mismatch_flag').notNull().default('None'),
+  },
+  (t) => [index('supplier_bill_lines_bill_idx').on(t.billId)],
+);
+
+export const supplierBillPoLinks = pgTable(
+  'supplier_bill_po_links',
+  {
+    id: serial('id').primaryKey(),
+    billId: integer('bill_id')
+      .references(() => supplierBills.id, { onDelete: 'cascade' })
+      .notNull(),
+    poId: integer('po_id')
+      .references(() => purchaseOrders.id, { onDelete: 'restrict' })
+      .notNull(),
+    poNumber: text('po_number').notNull().default(''),
+    poTotalAmount: doublePrecision('po_total_amount').notNull().default(0),
+    allocatedQty: doublePrecision('allocated_qty').notNull().default(0),
+    allocatedAmount: doublePrecision('allocated_amount').notNull().default(0),
+    prevBilledQty: doublePrecision('prev_billed_qty').notNull().default(0),
+    prevBilledAmount: doublePrecision('prev_billed_amount').notNull().default(0),
+    balanceAmount: doublePrecision('balance_amount').notNull().default(0),
+    matchStatus: text('match_status').notNull().default('Matched'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('supplier_bill_po_links_uniq').on(t.billId, t.poId),
+    index('supplier_bill_po_links_po_idx').on(t.poId),
+  ],
+);
+
+export const supplierBillExceptions = pgTable(
+  'supplier_bill_exceptions',
+  {
+    id: serial('id').primaryKey(),
+    billId: integer('bill_id')
+      .references(() => supplierBills.id, { onDelete: 'cascade' })
+      .notNull(),
+    exceptionType: text('exception_type').notNull(),
+    severity: text('severity').notNull().default('High'), // Low | Medium | High | Critical
+    reason: text('reason').notNull(),
+    differenceAmount: doublePrecision('difference_amount').notNull().default(0),
+    responsibleDepartment: text('responsible_department').notNull().default('Purchase'),
+    assignedTo: text('assigned_to').notNull().default(''),
+    status: text('status').notNull().default('Open'), // Open | Resolved | Approved Override
+    resolutionComments: text('resolution_comments').notNull().default(''),
+    resolvedBy: text('resolved_by').notNull().default(''),
+    resolvedAt: timestamp('resolved_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [index('supplier_bill_exceptions_bill_idx').on(t.billId)],
+);
+
+export const supplierBillApprovals = pgTable(
+  'supplier_bill_approvals',
+  {
+    id: serial('id').primaryKey(),
+    billId: integer('bill_id')
+      .references(() => supplierBills.id, { onDelete: 'cascade' })
+      .notNull(),
+    stepName: text('step_name').notNull(),
+    action: text('action').notNull(), // Uploaded | Verified | Approved | Returned | Rejected | Bill Passed | Override | Payment Recorded
+    fromStatus: text('from_status').notNull().default(''),
+    toStatus: text('to_status').notNull().default(''),
+    actorUserId: integer('actor_user_id'),
+    actorUsername: text('actor_username').notNull().default(''),
+    actorRole: text('actor_role').notNull().default(''),
+    comments: text('comments').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [index('supplier_bill_approvals_bill_idx').on(t.billId)],
+);
+
+export const journalEntries = pgTable(
+  'journal_entries',
+  {
+    id: serial('id').primaryKey(),
+    voucherNo: text('voucher_no').notNull().unique(),
+    sourceKey: text('source_key').notNull().unique(), // Guarantees NO duplicate posting: bill_post:${billId} or payment_post:${paymentId}
+    sourceType: text('source_type').notNull().default('SUPPLIER_BILL'), // SUPPLIER_BILL | BILL_PAYMENT | ADJUSTMENT
+    billId: integer('bill_id').references(() => supplierBills.id, { onDelete: 'set null' }),
+    entryDate: text('entry_date').notNull(),
+    description: text('description').notNull().default(''),
+    totalDebit: doublePrecision('total_debit').notNull().default(0),
+    totalCredit: doublePrecision('total_credit').notNull().default(0),
+    currency: text('currency').notNull().default('INR'),
+    status: text('status').notNull().default('Posted'),
+    createdByUserId: integer('created_by_user_id'),
+    createdByUsername: text('created_by_username').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [index('journal_entries_bill_idx').on(t.billId)],
+);
+
+export const journalEntryLines = pgTable(
+  'journal_entry_lines',
+  {
+    id: serial('id').primaryKey(),
+    journalId: integer('journal_id')
+      .references(() => journalEntries.id, { onDelete: 'cascade' })
+      .notNull(),
+    lineNo: integer('line_no').notNull().default(1),
+    ledgerName: text('ledger_name').notNull(),
+    accountType: text('account_type').notNull().default('Direct Expense'), // Direct Expense | Indirect Expense | Inventory | Fixed Asset | Asset | Liability | Operating Expense
+    pnlGroup: text('pnl_group').notNull().default(''),
+    costCentre: text('cost_centre').notNull().default(''),
+    orderId: integer('order_id'),
+    debitAmount: doublePrecision('debit_amount').notNull().default(0),
+    creditAmount: doublePrecision('credit_amount').notNull().default(0),
+    narration: text('narration').notNull().default(''),
+  },
+  (t) => [index('journal_entry_lines_journal_idx').on(t.journalId)],
+);
+
+export const supplierBillPayments = pgTable(
+  'supplier_bill_payments',
+  {
+    id: serial('id').primaryKey(),
+    billId: integer('bill_id')
+      .references(() => supplierBills.id, { onDelete: 'cascade' })
+      .notNull(),
+    paymentType: text('payment_type').notNull().default('Payment'), // Payment | Advance Adjustment | Credit Note | Debit Note
+    paymentDate: text('payment_date').notNull(),
+    amount: doublePrecision('amount').notNull().default(0),
+    paymentMode: text('payment_mode').notNull().default('NEFT / RTGS'),
+    referenceNo: text('reference_no').notNull().default(''),
+    bankAccount: text('bank_account').notNull().default(''),
+    notes: text('notes').notNull().default(''),
+    journalId: integer('journal_id').references(() => journalEntries.id, { onDelete: 'set null' }),
+    recordedByUserId: integer('recorded_by_user_id'),
+    recordedByUsername: text('recorded_by_username').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [index('supplier_bill_payments_bill_idx').on(t.billId)],
+);
+
 

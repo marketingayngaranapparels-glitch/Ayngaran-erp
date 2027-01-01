@@ -10,8 +10,17 @@ import {
   Users,
   UserPlus,
   Loader2,
+  Sliders,
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
+import {
+  AdminSessionsPanel,
+  AdminStatsCards,
+  AdminUserPermissionsModal,
+  Generate50UsersModal,
+  type AdminStats,
+  type SessionRow,
+} from './AdminDashboardPanels.tsx';
 import {
   ERP_MODULES,
   ERP_ROLES,
@@ -698,6 +707,14 @@ interface AdminUserRow {
   supplierId: number | null;
   authProvider: string;
   isActive: boolean;
+  mustChangePassword?: boolean;
+  lastLoginAt?: string | null;
+  lastLogoutAt?: string | null;
+  lastSeenIp?: string;
+  lastDevice?: string;
+  version?: number;
+  activeSessionsCount?: number;
+  customPermCount?: number;
   createdAt?: string;
 }
 
@@ -772,6 +789,19 @@ export function AdminView() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [roleFilter, setRoleFilter] = useState<'All' | 'Merchandiser' | 'Buyer' | 'Supplier' | 'Staff'>('All');
+  const [adminTab, setAdminTab] = useState<'users' | 'sessions' | 'matrix' | 'activity'>('users');
+  const [stats, setStats] = useState<AdminStats>({
+    totalUsers: 0,
+    activeUsers: 0,
+    inactiveUsers: 0,
+    activeSessionsNow: 0,
+    uniqueUsersOnlineNow: 0,
+    totalLoginsToday: 0,
+  });
+  const [activeSessions, setActiveSessions] = useState<SessionRow[]>([]);
+  const [sessionHistory, setSessionHistory] = useState<SessionRow[]>([]);
+  const [gen50Open, setGen50Open] = useState(false);
+  const [permModalUser, setPermModalUser] = useState<AdminUserRow | null>(null);
 
   // Create / Edit User modal
   const [userModalOpen, setUserModalOpen] = useState(false);
@@ -813,6 +843,11 @@ export function AdminView() {
       setSuppliers(json.suppliers ?? []);
       setPerms(json.permissions ?? []);
       setLogs(json.activityLogs ?? []);
+      setActiveSessions(json.activeSessions ?? []);
+      setSessionHistory(json.sessionHistory ?? []);
+      if (json.stats) {
+        setStats(json.stats);
+      }
     } else {
       const json = await res.json().catch(() => ({}));
       setError(json.error || 'Failed to load admin configuration.');
@@ -982,6 +1017,7 @@ export function AdminView() {
         assignedBuyerIds: isMerch ? form.assignedBuyerIds : [],
         supplierId: form.role === 'Supplier' && form.supplierId ? Number(form.supplierId) : null,
         isActive: form.isActive,
+        ...(editingUser?.version ? { expectedVersion: editingUser.version } : {}),
         ...(form.password.trim() ? { password: form.password.trim() } : {}),
       };
       const res = await authFetch(editingUser ? `/api/admin/users/${editingUser.id}` : '/api/admin/users', {
@@ -1210,25 +1246,34 @@ export function AdminView() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Admin & Merchandiser Unique IDs & Permissions"
-        subtitle="Manage Admin and Merchandiser accounts and role permissions."
+        title="Multi-User Access & Permissions (50+ Concurrent Users)"
+        subtitle="Manage user logins, live concurrent sessions, login/logout history, per-user module permissions, and role defaults."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={bulkBusy}
-              onClick={openMerchBulkModal}
+              onClick={() => setGen50Open(true)}
               className={`${btnTeal} whitespace-nowrap shrink-0`}
             >
+              <Users className="w-3.5 h-3.5" />
+              {users.length < 50 ? `Generate ${50 - users.length} Users (50 Total)` : 'Generate Bulk Users'}
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={openMerchBulkModal}
+              className={`${btnSecondary} whitespace-nowrap shrink-0`}
+            >
               {bulkBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Users className="w-3.5 h-3.5" />}
-              {merchUsersCount < 15 ? `Generate ${15 - merchUsersCount} Merch IDs` : 'Generate Merch IDs'}
+              Generate Merch IDs
             </button>
             <button
               type="button"
               onClick={() => openCreateUser('Merchandiser')}
               className={`${btnPrimary} whitespace-nowrap shrink-0`}
             >
-              <UserPlus className="w-3.5 h-3.5" /> Add Merch ID
+              <UserPlus className="w-3.5 h-3.5" /> Add User Login
             </button>
             <button
               type="button"
@@ -1269,34 +1314,43 @@ export function AdminView() {
         </div>
       )}
 
-      {/* Admin Control Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <div className="text-xs text-slate-500">Total Login Accounts</div>
-          <div className="mt-1 font-mono text-2xl font-semibold text-[#0F223D] tabular-nums">{users.length}</div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <div className="text-xs text-slate-500">Admin Account</div>
-          <div className="mt-1 font-mono text-2xl font-semibold text-[#0F223D] tabular-nums">
-            {adminUsersCount}
-            <span className="text-xs font-normal text-slate-500"> / 1 max</span>
-          </div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <div className="text-xs text-slate-500">Merchandiser Unique IDs</div>
-          <div className="mt-1 font-mono text-2xl font-semibold text-[#0F766E] tabular-nums">
-            {merchUsersCount}
-            <span className="text-xs font-normal text-slate-500"> / 15 target</span>
-          </div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <div className="text-xs text-slate-500">Active Accounts</div>
-          <div className="mt-1 font-mono text-2xl font-semibold text-emerald-700 tabular-nums">{activeCount}</div>
-        </div>
+      {/* Multi-User Live Stats Strip */}
+      <AdminStatsCards stats={stats} />
+
+      {/* Admin Sub-Navigation Tabs */}
+      <div className="flex flex-wrap gap-1 border-b border-slate-200">
+        {([
+          { key: 'users', label: `Users & Accounts (${users.length})` },
+          { key: 'sessions', label: `Live Sessions (${stats.activeSessionsNow}) & History` },
+          { key: 'matrix', label: 'Role Permission Matrix' },
+          { key: 'activity', label: `Activity Logs (${logs.length})` },
+        ] as const).map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            onClick={() => setAdminTab(tab.key)}
+            className={`border-b-2 px-4 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+              adminTab === tab.key
+                ? 'border-[#0F223D] text-[#0F223D]'
+                : 'border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-700'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
       </div>
 
+      {adminTab === 'sessions' && (
+        <AdminSessionsPanel
+          activeSessions={activeSessions}
+          sessionHistory={sessionHistory}
+          onRevoked={(msg) => setNotice(msg)}
+          onRefresh={load}
+        />
+      )}
+
       {/* Buyer-Assigned Merchandiser Logins Quick Access */}
-      {(() => {
+      {adminTab === 'users' && (() => {
         const assignedMerch = users.filter(
           (u) =>
             (u.role === 'Merchandiser' || u.role === 'Merchandising Manager') &&
@@ -1357,7 +1411,7 @@ export function AdminView() {
       })()}
 
       {/* User Directory */}
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+      {adminTab === 'users' && <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <h2 className="font-display text-sm font-semibold text-[#0F223D]">Registered Admin &amp; Merchandiser Logins</h2>
           <div className="flex items-center gap-1 p-1 bg-slate-50 border border-slate-200 rounded-md text-xs">
@@ -1383,7 +1437,7 @@ export function AdminView() {
                 <th className="px-4 py-2.5 text-left">Username / Email</th>
                 <th className="px-4 py-2.5 text-left">Linked Party / Dept</th>
                 <th className="px-4 py-2.5 text-left">Assigned Role</th>
-                <th className="px-4 py-2.5 text-left">Status</th>
+                <th className="px-4 py-2.5 text-left">Status &amp; Last Login</th>
                 <th className="px-4 py-2.5 text-right">Actions</th>
               </tr>
             </thead>
@@ -1442,7 +1496,29 @@ export function AdminView() {
                     </select>
                   </td>
                   <td className="px-4 py-3">
-                    <StatusText status={u.isActive ? 'Active' : 'Inactive'} />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusText status={u.isActive ? 'Active' : 'Inactive'} />
+                      {(u.activeSessionsCount ?? 0) > 0 && (
+                        <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                          {u.activeSessionsCount} online
+                        </span>
+                      )}
+                      {u.mustChangePassword && (
+                        <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
+                          Temp pwd
+                        </span>
+                      )}
+                      {(u.customPermCount ?? 0) > 0 && (
+                        <span className="rounded border border-teal-200 bg-teal-50 px-1.5 py-0.5 text-[10px] font-medium text-teal-700">
+                          {u.customPermCount} custom
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-400">
+                      {u.lastLoginAt
+                        ? `Last: ${new Date(u.lastLoginAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}`
+                        : 'Never signed in'}
+                    </div>
                   </td>
                   <td className="px-4 py-3 text-right whitespace-nowrap">
                     <RowActionButtons
@@ -1451,15 +1527,28 @@ export function AdminView() {
                       onEdit={() => openEditUser(u)}
                       onDelete={u.role !== 'Managing Director' ? () => setDeleteTarget(u) : undefined}
                       extra={
-                        <button
-                          type="button"
-                          onClick={() => void handleResetPassword(u)}
-                          title="Reset password & share"
-                          aria-label={`Reset password for ${u.username || u.email}`}
-                          className="p-1.5 rounded-md border border-slate-200 text-amber-700 hover:bg-amber-50 hover:border-amber-300 transition-colors cursor-pointer"
-                        >
-                          <KeyRound className="w-3.5 h-3.5" />
-                        </button>
+                        <>
+                          {u.role !== 'Managing Director' && (
+                            <button
+                              type="button"
+                              onClick={() => setPermModalUser(u)}
+                              title="Assign individual module permissions"
+                              aria-label={`Customize permissions for ${u.username || u.email}`}
+                              className="p-1.5 rounded-md border border-slate-200 text-[#0F766E] hover:bg-teal-50 hover:border-teal-300 transition-colors cursor-pointer"
+                            >
+                              <Sliders className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleResetPassword(u)}
+                            title="Reset password & share"
+                            aria-label={`Reset password for ${u.username || u.email}`}
+                            className="p-1.5 rounded-md border border-slate-200 text-amber-700 hover:bg-amber-50 hover:border-amber-300 transition-colors cursor-pointer"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                          </button>
+                        </>
                       }
                     />
                   </td>
@@ -1468,10 +1557,10 @@ export function AdminView() {
             </tbody>
           </table>
         </div>
-      </div>
+      </div>}
 
       {/* Role Permission Matrix */}
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+      {adminTab === 'matrix' && <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-[#0F766E]" />
@@ -1526,10 +1615,10 @@ export function AdminView() {
             </tbody>
           </table>
         </div>
-      </div>
+      </div>}
 
       {/* Activity Logs */}
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+      {adminTab === 'activity' && <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200">
           <h2 className="font-display text-sm font-semibold text-[#0F223D]">User Activity & Approval History</h2>
         </div>
@@ -1559,7 +1648,7 @@ export function AdminView() {
             </tbody>
           </table>
         </div>
-      </div>
+      </div>}
 
       {/* Bulk Generate Merchandiser Unique IDs Modal */}
       <Modal
@@ -2002,6 +2091,38 @@ export function AdminView() {
         onClose={() => setDeleteTarget(null)}
         onConfirm={() => void confirmDeleteUser()}
       />
+
+      {gen50Open && (
+        <Generate50UsersModal
+          currentCount={users.length}
+          onClose={() => setGen50Open(false)}
+          onGenerated={(creds, msg) => {
+            setNotice(msg);
+            if (creds.length > 0) {
+              setIssuedList(
+                creds.map((c) => ({
+                  fullName: c.fullName,
+                  email: c.email,
+                  role: c.role,
+                  username: c.username,
+                  password: c.password,
+                })),
+              );
+            }
+            void load();
+          }}
+        />
+      )}
+
+      {permModalUser && (
+        <AdminUserPermissionsModal
+          userId={permModalUser.id}
+          username={permModalUser.username || permModalUser.email}
+          role={permModalUser.role}
+          onClose={() => setPermModalUser(null)}
+          onChanged={() => void load()}
+        />
+      )}
     </div>
   );
 }

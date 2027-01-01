@@ -8,12 +8,15 @@ declare global {
 
 export const createPool = () => {
   if (!global._postgresPool) {
+    const requestedMax = Number(process.env['SQL_POOL_MAX'] || 30);
+    const safeMax = Number.isFinite(requestedMax) ? Math.min(50, Math.max(10, Math.floor(requestedMax))) : 30;
     global._postgresPool = new Pool({
       host: process.env['SQL_HOST'],
       user: process.env['SQL_USER'],
       password: process.env['SQL_PASSWORD'],
       database: process.env['SQL_DB_NAME'],
-      max: 10,
+      max: safeMax,
+      idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 15000,
     });
 

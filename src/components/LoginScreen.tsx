@@ -14,6 +14,7 @@ export interface LoginSuccessPayload {
     username?: string | null;
     buyerId?: number | null;
     assignedBuyerIds?: number[];
+    mustChangePassword?: boolean;
   };
   permissions: Record<string, PermissionSet>;
 }

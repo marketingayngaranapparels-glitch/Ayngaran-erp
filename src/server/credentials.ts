@@ -1,13 +1,14 @@
 import crypto from 'crypto';
 
 const SESSION_SECRET = process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+export const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const SESSION_PREFIX = 'aa_local_';
 
 export interface LocalTokenPayload {
   uid: string;
   userId: number;
   pwdFp: string; // short fingerprint of passwordHash so password resets revoke old sessions
+  sid?: string; // unique per-login session ID enabling concurrent multi-device logins & forced logout
   exp: number;
 }
 
@@ -15,6 +16,17 @@ export function hashPassword(plain: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(plain, salt, 64).toString('hex');
   return `scrypt:${salt}:${derived}`;
+}
+
+export async function hashPasswordAsync(plain: string): Promise<string> {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = await new Promise<Buffer>((resolve, reject) => {
+    crypto.scrypt(plain, salt, 64, (err, buf) => {
+      if (err) reject(err);
+      else resolve(buf);
+    });
+  });
+  return `scrypt:${salt}:${derived.toString('hex')}`;
 }
 
 export function verifyPassword(plain: string, storedHash: string): boolean {
@@ -26,6 +38,27 @@ export function verifyPassword(plain: string, storedHash: string): boolean {
   try {
     const expected = Buffer.from(hexHash, 'hex');
     const actual = crypto.scryptSync(plain, salt, expected.length);
+    if (expected.length !== actual.length) return false;
+    return crypto.timingSafeEqual(expected, actual);
+  } catch {
+    return false;
+  }
+}
+
+export async function verifyPasswordAsync(plain: string, storedHash: string): Promise<boolean> {
+  if (!plain || !storedHash || !storedHash.startsWith('scrypt:')) return false;
+  const parts = storedHash.split(':');
+  if (parts.length !== 3) return false;
+  const [, salt, hexHash] = parts;
+  if (!salt || !hexHash) return false;
+  try {
+    const expected = Buffer.from(hexHash, 'hex');
+    const actual = await new Promise<Buffer>((resolve, reject) => {
+      crypto.scrypt(plain, salt, expected.length, (err, buf) => {
+        if (err) reject(err);
+        else resolve(buf);
+      });
+    });
     if (expected.length !== actual.length) return false;
     return crypto.timingSafeEqual(expected, actual);
   } catch {
@@ -62,16 +95,52 @@ export function isValidUsername(username: string): boolean {
   return /^[a-z0-9][a-z0-9._-]{2,47}$/.test(username);
 }
 
-export function signLocalToken(userId: number, uid: string, passwordHash: string): string {
+export function signLocalToken(
+  userId: number,
+  uid: string,
+  passwordHash: string,
+  sessionId?: string,
+): string {
   const payload: LocalTokenPayload = {
     uid,
     userId,
     pwdFp: passwordFingerprint(passwordHash),
+    ...(sessionId ? { sid: sessionId } : {}),
     exp: Date.now() + SESSION_TTL_MS,
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
   return `${SESSION_PREFIX}${encoded}.${sig}`;
+}
+
+export function parseDeviceLabel(userAgent: string | undefined): string {
+  const ua = String(userAgent ?? '').trim();
+  if (!ua) return 'Unknown Device';
+  const browser = /Edg\//i.test(ua)
+    ? 'Edge'
+    : /Chrome\//i.test(ua)
+      ? 'Chrome'
+      : /Firefox\//i.test(ua)
+        ? 'Firefox'
+        : /Safari\//i.test(ua) && !/Chrome\//i.test(ua)
+          ? 'Safari'
+          : /curl/i.test(ua)
+            ? 'API Client'
+            : 'Browser';
+  const os = /iPhone/i.test(ua)
+    ? 'iPhone'
+    : /iPad/i.test(ua)
+      ? 'iPad'
+      : /Android/i.test(ua)
+        ? 'Android'
+        : /Windows/i.test(ua)
+          ? 'Windows'
+          : /Mac OS X|Macintosh/i.test(ua)
+            ? 'macOS'
+            : /Linux/i.test(ua)
+              ? 'Linux'
+              : 'Device';
+  return `${browser} on ${os}`;
 }
 
 export function isLocalToken(token: string): boolean {

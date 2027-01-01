@@ -27,6 +27,8 @@ import { MasterSettingsView } from './components/modules/MasterSettingsView.tsx'
 import { AuditLogsView } from './components/modules/AuditLogsView.tsx';
 import { BudgetFixingView } from './components/modules/BudgetFixingView.tsx';
 import { TaskCommsView } from './components/modules/TaskCommsView.tsx';
+import { BillPassingView } from './components/modules/BillPassingView.tsx';
+import { ChangePasswordModal } from './components/modules/AdminDashboardPanels.tsx';
 
 interface ErpUser {
   id: number;
@@ -38,6 +40,7 @@ interface ErpUser {
   buyerId?: number | null;
   assignedBuyerIds?: number[];
   supplierId?: number | null;
+  mustChangePassword?: boolean;
 }
 
 const ACTIVE_BUYER_STORAGE_KEY = 'ayngaran_active_buyer_id';
@@ -430,6 +433,15 @@ export default function App() {
       {activeModule === 'shipments' && (
         <ShipmentsView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
       )}
+      {activeModule === 'billpass' && (
+        <BillPassingView
+          canCreate={p.canCreate}
+          canEdit={p.canEdit}
+          canApprove={p.canApprove}
+          userRole={erpUser.role}
+          currentUsername={erpUser.username || erpUser.email || ''}
+        />
+      )}
       {activeModule === 'accounts' && (
         <FinanceView canCreate={p.canCreate} canEdit={p.canEdit} canDelete={p.canDelete} />
       )}
@@ -475,6 +487,15 @@ export default function App() {
       {activeModule === 'reports' && <ReportsView />}
       {activeModule === 'admin' && <AdminView />}
       {activeModule === 'audit' && <AuditLogsView />}
+      {erpUser.mustChangePassword && (
+        <ChangePasswordModal
+          mandatory
+          username={erpUser.username || erpUser.email}
+          onSuccess={() =>
+            setErpUser((prev) => (prev ? { ...prev, mustChangePassword: false } : prev))
+          }
+        />
+      )}
     </ErpLayout>
   );
 }
