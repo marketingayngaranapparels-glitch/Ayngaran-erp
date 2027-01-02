@@ -33,6 +33,17 @@ export function LoginScreen({
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showForgotHelp, setShowForgotHelp] = useState(false);
+  const [forgotIdentifier, setForgotIdentifier] = useState('');
+  const [forgotBusy, setForgotBusy] = useState(false);
+  const [forgotStatus, setForgotStatus] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [resetToken, setResetToken] = useState('');
+  const [resetTokenValid, setResetTokenValid] = useState<boolean | null>(null);
+  const [resetUsername, setResetUsername] = useState('');
+  const [resetNewPw, setResetNewPw] = useState('');
+  const [resetConfirmPw, setResetConfirmPw] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetSuccessMsg, setResetSuccessMsg] = useState('');
   const [localError, setLocalError] = useState('');
 
   // First-run Admin Setup fields (only shown once when no Admin password exists yet)
@@ -43,6 +54,27 @@ export function LoginScreen({
   const [setupConfirm, setSetupConfirm] = useState('');
 
   useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const tok = params.get('reset_token');
+      if (tok) {
+        setResetToken(tok);
+        // Strip sensitive token from address bar & browser history immediately
+        params.delete('reset_token');
+        const nextSearch = params.toString();
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+        fetch(`/api/auth/reset-password/verify?token=${encodeURIComponent(tok)}`)
+          .then((r) => r.json())
+          .then((j) => {
+            setResetTokenValid(Boolean(j?.valid));
+            if (j?.username) setResetUsername(String(j.username));
+          })
+          .catch(() => setResetTokenValid(false));
+      }
+    } catch {
+      // ignore URL parsing errors
+    }
     let active = true;
     fetch('/api/auth/setup-status')
       .then((res) => res.json())
@@ -61,6 +93,73 @@ export function LoginScreen({
       active = false;
     };
   }, []);
+
+  async function handleForgotSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setForgotStatus(null);
+    const idVal = (forgotIdentifier || username).trim();
+    if (!idVal) {
+      setForgotStatus({ tone: 'err', text: 'Enter your Unique ID or email address above.' });
+      return;
+    }
+    setForgotBusy(true);
+    try {
+      const res = await fetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: idVal }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setForgotStatus({ tone: 'err', text: json.error || 'Could not send password reset link.' });
+        return;
+      }
+      setForgotStatus({
+        tone: 'ok',
+        text: json.message || 'If that account exists, a password reset link has been emailed.',
+      });
+    } catch {
+      setForgotStatus({ tone: 'err', text: 'Unable to reach the server. Please try again.' });
+    } finally {
+      setForgotBusy(false);
+    }
+  }
+
+  async function handleConsumeResetToken(e: React.FormEvent) {
+    e.preventDefault();
+    setLocalError('');
+    if (resetNewPw.length < 6) {
+      setLocalError('New password must be at least 6 characters.');
+      return;
+    }
+    if (resetNewPw !== resetConfirmPw) {
+      setLocalError('New passwords do not match.');
+      return;
+    }
+    setResetBusy(true);
+    try {
+      const res = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: resetToken, newPassword: resetNewPw }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setLocalError(json.error || 'Reset link is invalid or expired.');
+        return;
+      }
+      if (json.username) setUsername(String(json.username));
+      setResetToken('');
+      setResetTokenValid(null);
+      setResetNewPw('');
+      setResetConfirmPw('');
+      setResetSuccessMsg('Password updated successfully! Sign in below with your new password.');
+    } catch {
+      setLocalError('Unable to reach the server. Please try again.');
+    } finally {
+      setResetBusy(false);
+    }
+  }
 
   async function handlePasswordSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -166,8 +265,83 @@ export function LoginScreen({
               {error || localError}
             </div>
           )}
+          {resetSuccessMsg && (
+            <div className="mb-4 p-3 rounded-md bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+              {resetSuccessMsg}
+            </div>
+          )}
 
-          {checkingSetup ? (
+          {resetToken ? (
+            resetTokenValid === null ? (
+              <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-500">
+                <Loader2 className="w-4 h-4 animate-spin text-[#0F766E]" />
+                Verifying password reset link...
+              </div>
+            ) : !resetTokenValid ? (
+              <div className="space-y-4">
+                <div className="p-3 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                  This password reset link is invalid, expired, or has already been used.
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetToken('');
+                    setResetTokenValid(null);
+                    setShowForgotHelp(true);
+                  }}
+                  className="w-full h-10 px-4 bg-[#0F766E] hover:bg-[#0D655E] text-white text-sm font-semibold rounded-md cursor-pointer"
+                >
+                  Back to Sign In
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={(e) => void handleConsumeResetToken(e)} className="space-y-3.5">
+                <div className="p-3 rounded-md bg-teal-50 border border-teal-200 text-xs text-teal-900">
+                  Set a new password for <strong className="font-mono">{resetUsername || 'your account'}</strong>. All previous sessions will be signed out.
+                </div>
+                <div>
+                  <label htmlFor="reset-new-pw" className="block text-xs font-medium text-slate-700 mb-1">
+                    New Password
+                  </label>
+                  <input
+                    id="reset-new-pw"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    placeholder="Minimum 6 characters"
+                    value={resetNewPw}
+                    onChange={(e) => setResetNewPw(e.target.value)}
+                    className="w-full h-10 px-3 text-sm rounded-md border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="reset-confirm-pw" className="block text-xs font-medium text-slate-700 mb-1">
+                    Confirm New Password
+                  </label>
+                  <input
+                    id="reset-confirm-pw"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    placeholder="Re-enter new password"
+                    value={resetConfirmPw}
+                    onChange={(e) => setResetConfirmPw(e.target.value)}
+                    className="w-full h-10 px-3 text-sm rounded-md border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={resetBusy}
+                  className="w-full h-10 px-4 flex items-center justify-center gap-2 bg-[#0F766E] hover:bg-[#0D655E] text-white text-sm font-semibold rounded-md cursor-pointer disabled:opacity-60"
+                >
+                  {resetBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
+                  <span>{resetBusy ? 'Updating...' : 'Save New Password'}</span>
+                </button>
+              </form>
+            )
+          ) : checkingSetup ? (
             <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-500">
               <Loader2 className="w-4 h-4 animate-spin text-[#0F766E]" />
               Checking workspace login setup...
@@ -319,6 +493,52 @@ export function LoginScreen({
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
+                <div className="mt-1.5 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForgotIdentifier((prev) => prev || username);
+                      setForgotStatus(null);
+                      setShowForgotHelp((v) => !v);
+                    }}
+                    className="text-xs font-medium text-[#0F766E] hover:underline cursor-pointer"
+                  >
+                    Forgot / Reset password?
+                  </button>
+                </div>
+                {showForgotHelp && (
+                  <div className="mt-2 p-3 rounded-md bg-slate-50 border border-slate-200 space-y-2 text-xs">
+                    <div className="font-semibold text-slate-800">Send Password Reset Link</div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        placeholder="Unique ID or email"
+                        value={forgotIdentifier}
+                        onChange={(e) => setForgotIdentifier(e.target.value)}
+                        className="flex-1 h-9 px-2.5 text-xs rounded-md border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
+                      />
+                      <button
+                        type="button"
+                        disabled={forgotBusy}
+                        onClick={(e) => void handleForgotSubmit(e)}
+                        className="h-9 px-3 rounded-md bg-[#0F223D] hover:bg-[#173054] text-white text-xs font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      >
+                        {forgotBusy ? 'Sending...' : 'Send Link'}
+                      </button>
+                    </div>
+                    {forgotStatus && (
+                      <div
+                        className={`p-2 rounded border ${
+                          forgotStatus.tone === 'ok'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-amber-50 border-amber-200 text-amber-900'
+                        }`}
+                      >
+                        {forgotStatus.text}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <button

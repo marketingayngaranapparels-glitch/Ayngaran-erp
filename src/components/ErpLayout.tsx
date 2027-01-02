@@ -36,6 +36,7 @@ import {
   Compass,
   MessageSquare,
   FileCheck2,
+  KeyRound,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo.tsx';
 import { QuickSearchPalette } from './QuickSearchPalette.tsx';
@@ -121,6 +122,7 @@ export function ErpLayout({
   isBuyerLocked = false,
   isMerchMultiBuyer = false,
   onSelectActiveBuyer,
+  onChangePassword,
   onLogout,
   children,
 }: {
@@ -134,6 +136,7 @@ export function ErpLayout({
   isBuyerLocked?: boolean;
   isMerchMultiBuyer?: boolean;
   onSelectActiveBuyer?: (buyerId: number | null, jumpToModule?: NavModuleKey) => void;
+  onChangePassword?: () => void;
   onLogout: () => void;
   children: React.ReactNode;
 }) {
@@ -242,7 +245,20 @@ export function ErpLayout({
         })}
       </nav>
 
-      <div className="p-3.5 border-t border-white/10">
+      <div className="p-3.5 border-t border-white/10 space-y-2.5">
+        {onChangePassword && (
+          <button
+            type="button"
+            onClick={() => {
+              setDrawerOpen(false);
+              onChangePassword();
+            }}
+            className="w-full flex items-center justify-center gap-2 px-2.5 py-1.5 text-xs font-semibold text-teal-200 bg-white/5 hover:bg-white/15 border border-white/15 rounded-md transition-colors cursor-pointer"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>Change Password</span>
+          </button>
+        )}
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-xs font-semibold text-white truncate">
@@ -253,7 +269,7 @@ export function ErpLayout({
           <button
             type="button"
             onClick={onLogout}
-            className="p-2 text-slate-300 hover:text-white hover:bg-white/10 rounded-md transition-colors shrink-0 cursor-pointer"
+            className="p-2 text-slate-300 hover:text-white hover:bg-white/10 rounded-md transition-colors cursor-pointer shrink-0"
             title="Sign out"
             aria-label="Sign out"
           >
@@ -328,6 +344,17 @@ export function ErpLayout({
               <HelpCircle className="w-3.5 h-3.5 text-[#0F766E]" />
               <span className="hidden md:inline">Manual</span>
             </button>
+            {onChangePassword && (
+              <button
+                type="button"
+                onClick={onChangePassword}
+                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                title="Change or Reset Your Password"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Change Password</span>
+              </button>
+            )}
             {canOpenTna && user.role !== 'Buyer' && user.role !== 'Supplier' && (
               <button
                 type="button"

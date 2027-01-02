@@ -53,6 +53,7 @@ import {
   communicationSettings,
   userPermissions,
   userSessions,
+  passwordResetTokens,
 } from './src/db/schema.ts';
 import {
   dispatchCommunication,
@@ -67,6 +68,15 @@ import {
   verifyMetaWebhookSignature,
   type EnabledEventsMap,
 } from './src/server/comms-service.ts';
+import {
+  getTnaDelayAlertLogs,
+  getTnaDelayCommsReadiness,
+  getTnaDelaySettings,
+  listDelayedTnaMilestones,
+  runTnaDelayAlertSweep,
+  saveTnaDelaySettings,
+  sendSingleTnaDelayAlert,
+} from './src/server/tna-delay-alerts.ts';
 import { registerBillPassingRoutes } from './src/server/bill-passing-routes.ts';
 import {
   buildEmailTaskBody,
@@ -902,6 +912,235 @@ app.post('/api/auth/change-password', requireAuth, async (req: AuthRequest, res)
     });
   } catch (err) {
     sendError(res, err, 'Failed to change password.');
+  }
+});
+
+// Rate-limit map for unauthenticated forgot-password requests (max 6 per 15 min per IP)
+const forgotPwHits = new Map<string, { count: number; resetAt: number }>();
+
+function checkForgotPwRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const entry = forgotPwHits.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    forgotPwHits.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+    return true;
+  }
+  if (entry.count >= 6) return false;
+  entry.count += 1;
+  return true;
+}
+
+function hashResetToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+function resolveRequestOrigin(req: AuthRequest): string {
+  const configured = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (configured && /^https?:\/\//i.test(configured)) return configured;
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000').split(',')[0].trim();
+  return `${proto}://${host}`;
+}
+
+// Public: Request a password reset link by email (requires SMTP configured)
+app.post('/api/auth/forgot-password', async (req: AuthRequest, res) => {
+  try {
+    const ip = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
+    if (!checkForgotPwRateLimit(ip)) {
+      res.status(429).json({ error: 'Too many reset requests. Please wait a few minutes and try again.' });
+      return;
+    }
+
+    const identifier = String(req.body?.identifier ?? '').trim().toLowerCase();
+    if (!identifier) {
+      res.status(400).json({ error: 'Please enter your Unique ID or registered email address.' });
+      return;
+    }
+
+    const cfg = await getEffectiveCommsConfig();
+    const smtpConfigured = Boolean(cfg.smtpHost && cfg.smtpUser && cfg.smtpPass && cfg.senderEmail);
+    if (!smtpConfigured) {
+      res.status(503).json({
+        ok: false,
+        smtpConfigured: false,
+        error:
+          'Email delivery (SMTP) is not configured yet, so reset emails cannot be sent automatically. Ask your Managing Director / Admin to open Users & Permissions, view your account, and click Generate Reset Link (works immediately without email setup).',
+      });
+      return;
+    }
+
+    // Always return the same neutral message to avoid disclosing which accounts exist
+    const neutralMsg =
+      'If an active account with a deliverable email matches that ID, a single-use password reset link (valid 30 minutes) has been emailed.';
+
+    const rows = await db
+      .select({
+        id: users.id,
+        username: users.username,
+        email: users.email,
+        fullName: users.fullName,
+        isActive: users.isActive,
+      })
+      .from(users)
+      .where(sql`LOWER(${users.username}) = ${identifier} OR LOWER(${users.email}) = ${identifier}`)
+      .limit(1);
+
+    const userRow = rows[0];
+    if (
+      userRow &&
+      userRow.isActive &&
+      userRow.email &&
+      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(userRow.email) &&
+      !userRow.email.toLowerCase().endsWith('.local')
+    ) {
+      const rawToken = crypto.randomBytes(32).toString('base64url');
+      const tokenHash = hashResetToken(rawToken);
+      const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+
+      await db.insert(passwordResetTokens).values({
+        userId: userRow.id,
+        tokenHash,
+        expiresAt,
+      });
+
+      const resetUrl = `${resolveRequestOrigin(req)}/?reset_token=${encodeURIComponent(rawToken)}`;
+      const bodyText = [
+        `Dear ${userRow.fullName || userRow.username || 'User'},`,
+        '',
+        'We received a request to reset your Ayngaran Apparels ERP password.',
+        '',
+        'Open the single-use link below within 30 minutes to set a new password:',
+        resetUrl,
+        '',
+        'If you did not request this, you can safely ignore this email.',
+        '',
+        'Regards,',
+        'Ayngaran Apparels Management',
+      ].join('\n');
+
+      const mailResult = await sendEmailMessage(cfg, {
+        toEmail: userRow.email,
+        subject: 'Ayngaran Apparels ERP — Password Reset Link',
+        bodyText,
+      }).catch((err) => {
+        console.error('Password reset email send error:', err);
+        return null;
+      });
+      if (mailResult && !mailResult.ok) {
+        console.error('Password reset email failed:', mailResult.errorReason);
+      }
+    }
+
+    res.json({ ok: true, smtpConfigured: true, message: neutralMsg });
+  } catch (err) {
+    sendError(res, err, 'Failed to process password reset request.');
+  }
+});
+
+// Public: Verify whether a reset link token is valid before showing the new password form
+app.get('/api/auth/reset-password/verify', async (req: AuthRequest, res) => {
+  try {
+    const rawToken = String(req.query.token ?? '').trim();
+    if (!rawToken || rawToken.length < 20) {
+      res.json({ valid: false });
+      return;
+    }
+    const tokenHash = hashResetToken(rawToken);
+    const rows = await db
+      .select({
+        id: passwordResetTokens.id,
+        expiresAt: passwordResetTokens.expiresAt,
+        usedAt: passwordResetTokens.usedAt,
+        username: users.username,
+        email: users.email,
+        isActive: users.isActive,
+      })
+      .from(passwordResetTokens)
+      .innerJoin(users, eq(users.id, passwordResetTokens.userId))
+      .where(eq(passwordResetTokens.tokenHash, tokenHash))
+      .limit(1);
+
+    const row = rows[0];
+    if (!row || !row.isActive || row.usedAt || new Date(row.expiresAt).getTime() <= Date.now()) {
+      res.json({ valid: false });
+      return;
+    }
+    res.json({ valid: true, username: row.username || row.email });
+  } catch {
+    res.json({ valid: false });
+  }
+});
+
+// Public: Consume a valid single-use reset token and update password
+app.post('/api/auth/reset-password', async (req: AuthRequest, res) => {
+  try {
+    const rawToken = String(req.body?.token ?? '').trim();
+    const newPassword = String(req.body?.newPassword ?? '');
+    if (!rawToken || rawToken.length < 20) {
+      res.status(400).json({ error: 'Invalid or missing password reset token.' });
+      return;
+    }
+    if (newPassword.length < 6) {
+      res.status(400).json({ error: 'New password must be at least 6 characters.' });
+      return;
+    }
+
+    const tokenHash = hashResetToken(rawToken);
+    const nextHash = await hashPasswordAsync(newPassword);
+
+    const result = await db.transaction(async (tx) => {
+      const [tokenRow] = await tx
+        .select()
+        .from(passwordResetTokens)
+        .where(and(eq(passwordResetTokens.tokenHash, tokenHash), isNull(passwordResetTokens.usedAt)))
+        .limit(1);
+
+      if (!tokenRow || new Date(tokenRow.expiresAt).getTime() <= Date.now()) {
+        return null;
+      }
+
+      const [consumed] = await tx
+        .update(passwordResetTokens)
+        .set({ usedAt: new Date() })
+        .where(and(eq(passwordResetTokens.id, tokenRow.id), isNull(passwordResetTokens.usedAt)))
+        .returning();
+
+      if (!consumed) return null;
+
+      const [updatedUser] = await tx
+        .update(users)
+        .set({
+          passwordHash: nextHash,
+          mustChangePassword: false,
+          version: sql`${users.version} + 1`,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, tokenRow.userId))
+        .returning({ id: users.id, username: users.username, email: users.email, role: users.role });
+
+      return updatedUser ?? null;
+    });
+
+    if (!result) {
+      res.status(400).json({ error: 'This password reset link is invalid, expired, or has already been used.' });
+      return;
+    }
+
+    await revokeAllSessionsForUser(result.id, 'Revoked');
+    await db.insert(activityLogs).values({
+      userId: result.id,
+      userEmail: result.username || result.email,
+      userRole: result.role,
+      moduleKey: 'auth',
+      action: 'PASSWORD_RESET_LINK',
+      entityType: 'user',
+      entityId: String(result.id),
+      details: 'Password reset using single-use reset link; previous sessions revoked',
+    });
+
+    res.json({ ok: true, username: result.username || result.email });
+  } catch (err) {
+    sendError(res, err, 'Failed to reset password.');
   }
 });
 
@@ -9548,6 +9787,55 @@ app.post('/api/admin/users/:id/reset-password', requireAuth, async (req: AuthReq
   }
 });
 
+// Admin / MD: Generate a copyable single-use 24-hour password reset link (works even without SMTP)
+app.post('/api/admin/users/:id/reset-link', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'admin', 'canEdit'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid user ID.' });
+      return;
+    }
+    const existingRows = await db.select().from(users).where(eq(users.id, id)).limit(1);
+    const existing = existingRows[0];
+    if (!existing) {
+      res.status(404).json({ error: 'User account not found.' });
+      return;
+    }
+
+    const rawToken = crypto.randomBytes(32).toString('base64url');
+    const tokenHash = hashResetToken(rawToken);
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
+    await db.insert(passwordResetTokens).values({
+      userId: existing.id,
+      tokenHash,
+      createdByUserId: req.erpUser?.id ?? null,
+      expiresAt,
+    });
+
+    const resetUrl = `${resolveRequestOrigin(req)}/?reset_token=${encodeURIComponent(rawToken)}`;
+    await logActivity(
+      req,
+      'admin',
+      'CREATE_RESET_LINK',
+      'user',
+      existing.id,
+      `Generated 24-hour one-time password reset link for ${existing.username || existing.email}`,
+    );
+
+    res.json({
+      ok: true,
+      resetUrl,
+      expiresAt: expiresAt.toISOString(),
+      username: existing.username || existing.email,
+      email: existing.email,
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to generate password reset link.');
+  }
+});
+
 app.delete('/api/admin/users/:id', requireAuth, async (req: AuthRequest, res) => {
   if (!(await checkPermission(req, res, 'admin', 'canDelete'))) return;
   try {
@@ -10928,9 +11216,25 @@ app.post('/api/tna', requireAuth, async (req: AuthRequest, res) => {
         dependency: String(b.dependency ?? ''),
         sortOrder: Number(b.sortOrder ?? 99),
         remarks: String(b.remarks ?? ''),
+        managerPhone: String(b.managerPhone ?? '').trim().slice(0, 30),
+        managerEmail: String(b.managerEmail ?? '').trim().slice(0, 200),
       })
       .returning();
     await logActivity(req, 'tna', 'CREATE', 'tna_task', inserted.id, inserted.milestone);
+    if (inserted.status === 'Delayed') {
+      getTnaDelaySettings()
+        .then((s) => {
+          if (s.triggerOnDelayedStatus) {
+            return sendSingleTnaDelayAlert(inserted.id, {
+              force: false,
+              triggeredBy: req.erpUser?.fullName || req.erpUser?.username || 'T&A Delay Trigger',
+              triggeredByUserId: req.erpUser?.id ?? null,
+            });
+          }
+          return null;
+        })
+        .catch((err) => console.error('T&A delayed-create alert error:', err));
+    }
     res.status(201).json(inserted);
   } catch (err) {
     sendError(res, err, 'Failed to create T&A milestone.');
@@ -10942,6 +11246,7 @@ app.put('/api/tna/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
     const id = Number(req.params.id);
     const b = req.body ?? {};
+    const [existing] = await db.select({ status: tnaTasks.status }).from(tnaTasks).where(eq(tnaTasks.id, id)).limit(1);
     const updateData: Record<string, unknown> = {};
     if (b.milestone !== undefined) updateData.milestone = String(b.milestone).trim();
     if (b.department !== undefined) updateData.department = String(b.department);
@@ -10960,6 +11265,8 @@ app.put('/api/tna/:id', requireAuth, async (req: AuthRequest, res) => {
     if (b.actualEnd !== undefined) updateData.actualEnd = String(b.actualEnd);
     if (b.status !== undefined) updateData.status = String(b.status);
     if (b.remarks !== undefined) updateData.remarks = String(b.remarks);
+    if (b.managerPhone !== undefined) updateData.managerPhone = String(b.managerPhone).trim().slice(0, 30);
+    if (b.managerEmail !== undefined) updateData.managerEmail = String(b.managerEmail).trim().slice(0, 200);
 
     const [updated] = await db.update(tnaTasks).set(updateData).where(eq(tnaTasks.id, id)).returning();
     if (!updated) {
@@ -10967,9 +11274,111 @@ app.put('/api/tna/:id', requireAuth, async (req: AuthRequest, res) => {
       return;
     }
     await logActivity(req, 'tna', 'UPDATE', 'tna_task', id, `${updated.milestone}: ${updated.status}`);
+    if (updated.status === 'Delayed' && existing?.status !== 'Delayed') {
+      getTnaDelaySettings()
+        .then((s) => {
+          if (s.triggerOnDelayedStatus) {
+            return sendSingleTnaDelayAlert(updated.id, {
+              force: false,
+              triggeredBy: req.erpUser?.fullName || req.erpUser?.username || 'T&A Delay Trigger',
+              triggeredByUserId: req.erpUser?.id ?? null,
+            });
+          }
+          return null;
+        })
+        .catch((err) => console.error('T&A delayed-status alert error:', err));
+    }
     res.json(updated);
   } catch (err) {
     sendError(res, err, 'Failed to update T&A task.');
+  }
+});
+
+// ================= T&A-ONLY DELAY ALERT ROUTES =================
+app.get('/api/tna/delay-alerts/settings', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'tna', 'canView'))) return;
+  try {
+    const [settings, readiness, delayed] = await Promise.all([
+      getTnaDelaySettings(),
+      getTnaDelayCommsReadiness(),
+      listDelayedTnaMilestones(),
+    ]);
+    res.json({ settings, readiness, delayedCount: delayed.items.length });
+  } catch (err) {
+    sendError(res, err, 'Failed to fetch T&A delay alert settings.');
+  }
+});
+
+app.put('/api/tna/delay-alerts/settings', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'tna', 'canEdit'))) return;
+  try {
+    const updatedBy = req.erpUser?.fullName || req.erpUser?.username || req.erpUser?.email || 'Admin';
+    const settings = await saveTnaDelaySettings(req.body ?? {}, updatedBy);
+    await logActivity(req, 'tna', 'UPDATE', 'tna_delay_alert_settings', settings.id ?? 1, `enabled=${settings.enabled}`);
+    res.json({ ok: true, settings });
+  } catch (err) {
+    sendError(res, err, 'Failed to save T&A delay alert settings.');
+  }
+});
+
+app.get('/api/tna/delay-alerts/delayed', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'tna', 'canView'))) return;
+  try {
+    const data = await listDelayedTnaMilestones();
+    res.json(data);
+  } catch (err) {
+    sendError(res, err, 'Failed to list delayed T&A milestones.');
+  }
+});
+
+app.get('/api/tna/delay-alerts/logs', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'tna', 'canView'))) return;
+  try {
+    const limit = Number(req.query.limit || 150);
+    const logs = await getTnaDelayAlertLogs(limit);
+    res.json({ logs });
+  } catch (err) {
+    sendError(res, err, 'Failed to fetch T&A delay alert logs.');
+  }
+});
+
+app.post('/api/tna/delay-alerts/send/:id', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'tna', 'canEdit'))) return;
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid T&A milestone ID.' });
+      return;
+    }
+    const rawChannels = Array.isArray(req.body?.channels) ? req.body.channels : undefined;
+    const channels = rawChannels
+      ? (rawChannels.filter((c: unknown) => c === 'WhatsApp' || c === 'Email') as Array<'WhatsApp' | 'Email'>)
+      : undefined;
+    const result = await sendSingleTnaDelayAlert(id, {
+      channels,
+      force: req.body?.force !== false,
+      triggeredBy: req.erpUser?.fullName || req.erpUser?.username || 'T&A User',
+      triggeredByUserId: req.erpUser?.id ?? null,
+    });
+    await logActivity(req, 'tna', 'SEND_DELAY_ALERT', 'tna_task', id, `${result.sentCount} sent / ${result.failedCount} failed`);
+    res.json(result);
+  } catch (err) {
+    sendError(res, err, 'Failed to send T&A delay alert.');
+  }
+});
+
+app.post('/api/tna/delay-alerts/run', requireAuth, async (req: AuthRequest, res) => {
+  if (!(await checkPermission(req, res, 'tna', 'canEdit'))) return;
+  try {
+    const result = await runTnaDelayAlertSweep({
+      force: Boolean(req.body?.force),
+      triggeredBy: req.erpUser?.fullName || req.erpUser?.username || 'T&A User',
+      triggeredByUserId: req.erpUser?.id ?? null,
+    });
+    await logActivity(req, 'tna', 'RUN_DELAY_ALERTS', 'tna_delay_alert_settings', 1, `${result.sentCount} sent / ${result.checkedDelayed} checked`);
+    res.json(result);
+  } catch (err) {
+    sendError(res, err, 'Failed to run T&A delay alerts.');
   }
 });
 
@@ -14263,10 +14672,13 @@ async function startServer() {
 
   app.listen(port, '0.0.0.0', () => {
     console.log(`Ayngaran Apparels ERP server listening on http://0.0.0.0:${port}`);
-    // Run automatic reminder sweep every 15 minutes (no-op unless enabled in API Settings)
+    // Run automatic reminder sweep + T&A-only delay alert sweep every 15 minutes (no-ops unless enabled)
     const sweepTimer = setInterval(() => {
       runAutomaticReminderSweep().catch((err) => {
         console.error('Auto-reminder sweep failed:', err);
+      });
+      runTnaDelayAlertSweep().catch((err) => {
+        console.error('T&A delay alert sweep failed:', err);
       });
     }, 15 * 60 * 1000);
     if (typeof sweepTimer.unref === 'function') sweepTimer.unref();

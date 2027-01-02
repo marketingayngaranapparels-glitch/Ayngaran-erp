@@ -55,6 +55,8 @@ export default function App() {
   const [bootError, setBootError] = useState('');
   const [activeModule, setActiveModule] = useState<NavModuleKey>('dashboard');
   const [costingTarget, setCostingTarget] = useState<{ buyerId: number; orderId: number } | null>(null);
+  const [changePwOpen, setChangePwOpen] = useState(false);
+  const [pwUpdatedNotice, setPwUpdatedNotice] = useState(false);
   const [workspaceBuyers, setWorkspaceBuyers] = useState<Array<{ id: number; buyerCode: string; companyName: string }>>([]);
   const [activeBuyerId, setActiveBuyerId] = useState<number | null>(() => {
     try {
@@ -280,10 +282,23 @@ export default function App() {
       isBuyerLocked={isBuyerLocked}
       isMerchMultiBuyer={isMerchMultiBuyer}
       onSelectActiveBuyer={(buyerId, jumpToModule) => selectActiveBuyer(buyerId, jumpToModule)}
+      onChangePassword={() => setChangePwOpen(true)}
       onLogout={() => {
         void logOut().finally(clearSessionState);
       }}
     >
+      {pwUpdatedNotice && (
+        <div className="mb-4 flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">
+          <span>Your password has been updated successfully.</span>
+          <button
+            type="button"
+            onClick={() => setPwUpdatedNotice(false)}
+            className="text-xs font-medium underline cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {activeModule === 'dashboard' && (
         <DashboardView
           onNavigate={(k) => setActiveModule(k as NavModuleKey)}
@@ -487,13 +502,17 @@ export default function App() {
       {activeModule === 'reports' && <ReportsView />}
       {activeModule === 'admin' && <AdminView />}
       {activeModule === 'audit' && <AuditLogsView />}
-      {erpUser.mustChangePassword && (
+      {(erpUser.mustChangePassword || changePwOpen) && (
         <ChangePasswordModal
-          mandatory
+          mandatory={Boolean(erpUser.mustChangePassword)}
           username={erpUser.username || erpUser.email}
-          onSuccess={() =>
-            setErpUser((prev) => (prev ? { ...prev, mustChangePassword: false } : prev))
-          }
+          onClose={erpUser.mustChangePassword ? undefined : () => setChangePwOpen(false)}
+          onSuccess={() => {
+            setErpUser((prev) => (prev ? { ...prev, mustChangePassword: false } : prev));
+            setChangePwOpen(false);
+            setPwUpdatedNotice(true);
+            setTimeout(() => setPwUpdatedNotice(false), 5000);
+          }}
         />
       )}
     </ErpLayout>

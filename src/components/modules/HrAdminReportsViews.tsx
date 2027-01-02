@@ -807,6 +807,12 @@ export function AdminView() {
   const [userModalOpen, setUserModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<AdminUserRow | null>(null);
   const [viewingUser, setViewingUser] = useState<AdminUserRow | null>(null);
+  const [resetLinkModal, setResetLinkModal] = useState<{
+    username: string;
+    email: string;
+    resetUrl: string;
+    expiresAt: string;
+  } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AdminUserRow | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -1097,6 +1103,26 @@ export function AdminView() {
       },
     ]);
     setNotice(`New password generated for "${u.username || u.email}". Previous sessions have been signed out.`);
+  }
+
+  async function handleGenerateResetLink(u: AdminUserRow) {
+    setError('');
+    setNotice('');
+    const res = await authFetch(`/api/admin/users/${u.id}/reset-link`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.resetUrl) {
+      setError(json.error || 'Failed to generate password reset link.');
+      return;
+    }
+    setResetLinkModal({
+      username: json.username || u.username || u.email,
+      email: json.email || u.email,
+      resetUrl: json.resetUrl,
+      expiresAt: json.expiresAt,
+    });
   }
 
   async function handleGenerateBuyerLogins() {
@@ -1544,9 +1570,9 @@ export function AdminView() {
                             onClick={() => void handleResetPassword(u)}
                             title="Reset password & share"
                             aria-label={`Reset password for ${u.username || u.email}`}
-                            className="p-1.5 rounded-md border border-slate-200 text-amber-700 hover:bg-amber-50 hover:border-amber-300 transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 text-[11px] font-semibold transition-colors cursor-pointer"
                           >
-                            <KeyRound className="w-3.5 h-3.5" />
+                            <KeyRound className="w-3 h-3" /> Reset PW
                           </button>
                         </>
                       }
@@ -1967,7 +1993,18 @@ export function AdminView() {
                 { label: 'Status', value: <StatusText status={viewingUser.isActive ? 'Active' : 'Inactive'} /> },
               ]}
             />
-            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+            <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => {
+                  const u = viewingUser;
+                  setViewingUser(null);
+                  void handleGenerateResetLink(u);
+                }}
+                className={btnSecondary}
+              >
+                <KeyRound className="w-3.5 h-3.5" /> Generate Reset Link
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -1989,6 +2026,45 @@ export function AdminView() {
                 className={btnPrimary}
               >
                 Edit User
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* One-time Reset Link Modal */}
+      <Modal
+        open={Boolean(resetLinkModal)}
+        title={`One-Time Reset Link — ${resetLinkModal?.username ?? ''}`}
+        onClose={() => setResetLinkModal(null)}
+        maxWidth="max-w-xl"
+      >
+        {resetLinkModal && (
+          <div className="space-y-3 text-xs">
+            <div className="p-3 rounded-md bg-amber-50 border border-amber-200 text-amber-900">
+              Share this single-use link privately with <strong>{resetLinkModal.username}</strong>. It expires on{' '}
+              <strong>{new Date(resetLinkModal.expiresAt).toLocaleString('en-IN')}</strong> and stops working once used.
+            </div>
+            <input
+              type="text"
+              readOnly
+              value={resetLinkModal.resetUrl}
+              onFocus={(e) => e.currentTarget.select()}
+              className={`${inputClass} font-mono text-[11px]`}
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(resetLinkModal.resetUrl);
+                  setNotice(`Reset link copied for "${resetLinkModal.username}".`);
+                }}
+                className={btnPrimary}
+              >
+                Copy Reset Link
+              </button>
+              <button type="button" onClick={() => setResetLinkModal(null)} className={btnSecondary}>
+                Close
               </button>
             </div>
           </div>

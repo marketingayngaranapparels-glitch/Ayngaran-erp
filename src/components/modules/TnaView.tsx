@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  BellRing,
   CalendarClock,
   CalendarPlus,
   Download,
@@ -16,6 +17,7 @@ import {
   Users,
 } from 'lucide-react';
 import { TaskCommsComposerModal, type CommsEmployee, type ComposerTarget } from './TaskCommsView.tsx';
+import { TnaDelayAlertsModal } from './TnaDelayAlertsModal.tsx';
 import { authFetch } from '../../lib/firebase.ts';
 import { formatNumber, PRODUCTION_STAGES } from '../../lib/erp-constants.ts';
 import { exportToCsv } from '../../lib/export-utils.ts';
@@ -100,6 +102,8 @@ interface TnaTask {
   dependency: string;
   sortOrder: number;
   remarks: string;
+  managerPhone?: string;
+  managerEmail?: string;
   isOverdue: boolean;
 }
 
@@ -249,6 +253,39 @@ export function TnaView({
   const [notice, setNotice] = useState('');
   const [commsEmployees, setCommsEmployees] = useState<CommsEmployee[]>([]);
   const [commsTarget, setCommsTarget] = useState<ComposerTarget | null>(null);
+  const [delayModalOpen, setDelayModalOpen] = useState(false);
+  const [delayModalTab, setDelayModalTab] = useState<'delayed' | 'setup' | 'history'>('delayed');
+  const [alertingTaskId, setAlertingTaskId] = useState<number | null>(null);
+
+  async function handleQuickDelayAlert(task: TnaTask) {
+    if (!canEdit) return;
+    setAlertingTaskId(task.id);
+    setError('');
+    setNotice('');
+    try {
+      const res = await authFetch(`/api/tna/delay-alerts/send/${task.id}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to send T&A delay alert.');
+      if (data.missingContact) {
+        setError(`No manager WhatsApp or Email configured for "${task.milestone}". Opening Manager Setup...`);
+        setDelayModalTab('setup');
+        setDelayModalOpen(true);
+      } else if (data.sentCount > 0 && data.failedCount === 0) {
+        setNotice(`Delay alert sent (${data.sentCount}) for "${task.milestone}".`);
+      } else {
+        const firstErr = data.details?.find((d: { error?: string }) => d.error)?.error;
+        setError(firstErr || `Sent ${data.sentCount}, failed ${data.failedCount} for "${task.milestone}". Open Delay Alerts → History for details.`);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to send delay alert.');
+    } finally {
+      setAlertingTaskId(null);
+    }
+  }
 
   async function openTnaComms(task: TnaTask, channel: 'WhatsApp' | 'Email') {
     let empList = commsEmployees;
@@ -319,6 +356,8 @@ export function TnaView({
     status: 'Pending',
     dependency: '',
     remarks: '',
+    managerPhone: '',
+    managerEmail: '',
   });
 
   // Quick Daily Production modal
@@ -576,6 +615,8 @@ export function TnaView({
       status: 'Pending',
       dependency: '',
       remarks: '',
+      managerPhone: '',
+      managerEmail: '',
     });
     setModalOpen(true);
   }
@@ -597,6 +638,8 @@ export function TnaView({
       status: task.status || 'Pending',
       dependency: task.dependency || '',
       remarks: task.remarks || '',
+      managerPhone: task.managerPhone || '',
+      managerEmail: task.managerEmail || '',
     });
     setModalOpen(true);
   }
@@ -826,6 +869,17 @@ export function TnaView({
         subtitle="Live-synced across Purchase Orders, Suppliers, Job Work Challans, GRNs, Quality, Shipments, and Daily Production Status."
         actions={
           <>
+            <button
+              type="button"
+              onClick={() => {
+                setDelayModalTab(kpis.overdue > 0 ? 'delayed' : 'setup');
+                setDelayModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+            >
+              <BellRing className="w-3.5 h-3.5" />
+              Delay Alerts{kpis.overdue > 0 ? ` (${kpis.overdue})` : ''}
+            </button>
             {canEdit && (
               <button
                 type="button"
@@ -854,6 +908,39 @@ export function TnaView({
       )}
       {notice && (
         <div className="p-3 rounded-md bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">{notice}</div>
+      )}
+      {kpis.overdue > 0 && (
+        <div className="p-3 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-900 flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>
+              <strong>{kpis.overdue}</strong> T&amp;A milestone(s) are overdue or delayed. Send WhatsApp &amp; Email delay alerts to the concerned task managers (T&amp;A only).
+            </span>
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setDelayModalTab('setup');
+                setDelayModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-rose-300 bg-white text-rose-800 font-semibold hover:bg-rose-100 cursor-pointer"
+            >
+              Manager Setup
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDelayModalTab('delayed');
+                setDelayModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-rose-600 text-white font-semibold hover:bg-rose-700 cursor-pointer"
+            >
+              <BellRing className="w-3.5 h-3.5" />
+              Send Delay Alerts
+            </button>
+          </div>
+        </div>
       )}
       {ordersMissingTna > 0 && canEdit && (
         <div className="p-3 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
@@ -1212,6 +1299,21 @@ export function TnaView({
                       </td>
                       <td className="px-3 py-2 text-right">
                         <div className="inline-flex items-center gap-1">
+                          {(t.isOverdue || t.status === 'Delayed') && canEdit && (
+                            <button
+                              type="button"
+                              disabled={alertingTaskId === t.id}
+                              onClick={() => void handleQuickDelayAlert(t)}
+                              className="rounded border border-rose-200 bg-rose-50 p-1 text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                              title="Send T&A Delay Alert (WhatsApp + Email) to concerned manager"
+                            >
+                              {alertingTaskId === t.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <BellRing className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => void openTnaComms(t, 'WhatsApp')}
@@ -1660,6 +1762,23 @@ export function TnaView({
             <FormField label="Actual End">
               <input type="date" value={form.actualEnd} onChange={(e) => setForm((f) => ({ ...f, actualEnd: e.target.value }))} className={inputClass} />
             </FormField>
+            <FormField label="Manager WhatsApp (Optional override)">
+              <input
+                value={form.managerPhone}
+                onChange={(e) => setForm((f) => ({ ...f, managerPhone: e.target.value }))}
+                placeholder="+9198XXXXXXXX"
+                className={inputClass}
+              />
+            </FormField>
+            <FormField label="Manager Email (Optional override)">
+              <input
+                type="email"
+                value={form.managerEmail}
+                onChange={(e) => setForm((f) => ({ ...f, managerEmail: e.target.value }))}
+                placeholder="manager@company.com"
+                className={inputClass}
+              />
+            </FormField>
             <FormField label="Dependency (Previous Milestone)" className="sm:col-span-2">
               <input value={form.dependency} onChange={(e) => setForm((f) => ({ ...f, dependency: e.target.value }))} className={inputClass} />
             </FormField>
@@ -1792,6 +1911,13 @@ export function TnaView({
           }}
         />
       )}
+
+      <TnaDelayAlertsModal
+        open={delayModalOpen}
+        initialTab={delayModalTab}
+        canEdit={canEdit}
+        onClose={() => setDelayModalOpen(false)}
+      />
     </div>
   );
 }

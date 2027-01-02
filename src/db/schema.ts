@@ -80,6 +80,23 @@ export const userSessions = pgTable(
   ],
 );
 
+// Single-use expiring password reset tokens (raw token is NEVER stored — only SHA-256 hash)
+export const passwordResetTokens = pgTable(
+  'password_reset_tokens',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    createdByUserId: integer('created_by_user_id'),
+    expiresAt: timestamp('expires_at').notNull(),
+    usedAt: timestamp('used_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('password_reset_tokens_user_idx').on(table.userId)],
+);
+
 export const rolePermissions = pgTable(
   'role_permissions',
   {
@@ -580,7 +597,27 @@ export const tnaTasks = pgTable('tna_tasks', {
   dependency: text('dependency').notNull().default(''),
   sortOrder: integer('sort_order').notNull().default(0),
   remarks: text('remarks').notNull().default(''),
+  managerPhone: text('manager_phone').notNull().default(''),
+  managerEmail: text('manager_email').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+// Dedicated Delay Alert Settings scoped STRICTLY to Time & Action (T&A) milestones
+export const tnaDelayAlertSettings = pgTable('tna_delay_alert_settings', {
+  id: serial('id').primaryKey(),
+  enabled: boolean('enabled').notNull().default(false),
+  enableWhatsApp: boolean('enable_whatsapp').notNull().default(true),
+  enableEmail: boolean('enable_email').notNull().default(true),
+  repeatIntervalHours: integer('repeat_interval_hours').notNull().default(24),
+  triggerOnDelayedStatus: boolean('trigger_on_delayed_status').notNull().default(true),
+  alsoNotifyDefaultManager: boolean('also_notify_default_manager').notNull().default(true),
+  defaultManagerName: text('default_manager_name').notNull().default(''),
+  defaultManagerPhone: text('default_manager_phone').notNull().default(''),
+  defaultManagerEmail: text('default_manager_email').notNull().default(''),
+  deptManagersJson: text('dept_managers_json').notNull().default('{}'),
+  lastSweepAt: text('last_sweep_at').notNull().default(''),
+  updatedBy: text('updated_by').notNull().default(''),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
 export const jobWorkChallans = pgTable('job_work_challans', {
